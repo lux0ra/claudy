@@ -1,0 +1,25 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Compiled binaries
+macshot-api
+macshot-api.new
+macshot-api.prev
+
+# Local runtime data, backups & SQLite
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend build artifacts & dependencies
+web/node_modules/
+web/dist/
+
+# OS files
+.DS_Store

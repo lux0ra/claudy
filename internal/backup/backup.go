@@ -1,0 +1,150 @@
+package backup
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"macshot-go/internal/db"
+	"macshot-go/internal/storage"
+)
+
+type BackupInfo struct {
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Manager struct {
+	db           *db.DB
+	backupDir    string
+	keepCount    int
+	minFreeBytes int64
+	interval     time.Duration
+	oci          *storage.OCIStorage
+	ociBucket    string
+	logger       *slog.Logger
+}
+
+func NewManager(database *db.DB, backupDir string, keepCount int, minFreeBytes int64, interval time.Duration, oci *storage.OCIStorage, ociBucket string, logger *slog.Logger) *Manager {
+	_ = os.MkdirAll(backupDir, 0o700)
+	return &Manager{
+		db:           database,
+		backupDir:    backupDir,
+		keepCount:    keepCount,
+		minFreeBytes: minFreeBytes,
+		interval:     interval,
+		oci:          oci,
+		ociBucket:    ociBucket,
+		logger:       logger,
+	}
+}
+
+func (m *Manager) Run(ctx context.Context) {
+	if m.interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(m.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := m.CreateBackup(ctx); err != nil {
+				m.logger.Warn("scheduled sqlite backup failed", "error", err)
+			}
+		}
+	}
+}
+
+func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
+	if err := os.MkdirAll(m.backupDir, 0o700); err != nil {
+		return BackupInfo{}, err
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(m.backupDir, &st); err == nil {
+		avail := int64(st.Bavail) * int64(st.Bsize)
+		if avail < m.minFreeBytes {
+			return BackupInfo{}, fmt.Errorf("insufficient disk space for backup")
+		}
+	}
+
+	name := fmt.Sprintf("claudy-%s.db", time.Now().UTC().Format("20060102-150405"))
+	dest := filepath.Join(m.backupDir, name)
+	if err := m.db.Backup(ctx, dest); err != nil {
+		return BackupInfo{}, err
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+
+	// Optional upload to private OCI backup bucket if configured
+	if m.oci != nil && m.ociBucket != "" {
+		if f, err := os.Open(dest); err == nil {
+			_, upErr := m.oci.Put(ctx, m.ociBucket, "db-backups/"+name, f, info.Size(), "application/vnd.sqlite3")
+			_ = f.Close()
+			if upErr != nil {
+				m.logger.Warn("oci backup upload failed", "name", name, "error", upErr)
+			}
+		}
+	}
+
+	m.pruneOld()
+	m.logger.Info("sqlite backup created", "name", name, "size", info.Size())
+	return BackupInfo{
+		Name:      name,
+		Size:      info.Size(),
+		CreatedAt: info.ModTime().UTC(),
+	}, nil
+}
+
+func (m *Manager) List() ([]BackupInfo, error) {
+	entries, err := os.ReadDir(m.backupDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []BackupInfo{}, nil
+		}
+		return nil, err
+	}
+	out := make([]BackupInfo, 0)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".db") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, BackupInfo{
+			Name:      e.Name(),
+			Size:      info.Size(),
+			CreatedAt: info.ModTime().UTC(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (m *Manager) pruneOld() {
+	list, err := m.List()
+	if err != nil || len(list) <= m.keepCount {
+		return
+	}
+	for _, old := range list[m.keepCount:] {
+		p := filepath.Join(m.backupDir, filepath.Base(old.Name))
+		if strings.HasPrefix(p, m.backupDir+string(filepath.Separator)) {
+			_ = os.Remove(p)
+		}
+	}
+}

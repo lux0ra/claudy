@@ -1,0 +1,34 @@
+{
+  "name": "claudy-web",
+  "private": true,
+  "version": "2.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/markdown.test.ts"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "dompurify": "^3.5.1",
+    "katex": "^0.19.1",
+    "lucide-svelte": "^0.511.0",
+    "marked": "^18.4.2",
+    "mermaid": "^12.4.1",
+    "tailwind-merge": "^3.2.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/dompurify": "^3.0.5",
+    "@types/katex": "^0.16.8",
+    "happy-dom": "^21.0.4",
+    "svelte": "^5.28.0",
+    "svelte-check": "^4.1.6",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

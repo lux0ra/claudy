@@ -1,0 +1,51 @@
+name: CI & Release Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Frontend tests, typecheck & build
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run check
+          npm run build
+
+      - name: Go vet & race tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build Linux AMD64 & ARM64 static binaries
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy-linux-arm64 .
+          sha256sum claudy-linux-amd64 claudy-linux-arm64 > checksums.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claudy-binaries
+          path: |
+            claudy-linux-amd64
+            claudy-linux-arm64
+            checksums.txt

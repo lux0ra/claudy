@@ -1,0 +1,216 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-card: var(--card);
+  --color-card-foreground: var(--fg);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-fg);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--fg);
+  --color-destructive: var(--destructive);
+}
+
+:root {
+  --bg: #fafafa;
+  --fg: #0a0a0a;
+  --card: #ffffff;
+  --muted: #f4f4f5;
+  --muted-fg: #737373;
+  --border: #e5e5e5;
+  --accent: #f0f0f0;
+  --destructive: #dc2626;
+}
+
+.dark {
+  --bg: #0a0a0a;
+  --fg: #ededed;
+  --card: #0f0f0f;
+  --muted: #141414;
+  --muted-fg: #888888;
+  --border: #1f1f1f;
+  --accent: #1a1a1a;
+  --destructive: #ef4444;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html, body {
+  background-color: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  color-scheme: light;
+}
+
+html.dark, html.dark body {
+  color-scheme: dark;
+}
+
+/* Claudy Markdown Prose Typography (GitHub / Notion inspired, monochrome) */
+.md-prose {
+  color: var(--fg);
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  word-wrap: break-word;
+}
+
+.md-prose > *:first-child { margin-top: 0; }
+.md-prose > *:last-child { margin-bottom: 0; }
+
+.md-prose h1, .md-prose h2, .md-prose h3, .md-prose h4, .md-prose h5, .md-prose h6 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  margin-top: 1.5em;
+  margin-bottom: 0.6em;
+  scroll-margin-top: 4.5rem;
+}
+.md-prose h1 { font-size: 1.75rem; padding-bottom: 0.35em; border-bottom: 1px solid var(--border); }
+.md-prose h2 { font-size: 1.35rem; padding-bottom: 0.25em; border-bottom: 1px solid var(--border); }
+.md-prose h3 { font-size: 1.125rem; }
+.md-prose h4 { font-size: 1rem; }
+
+.md-prose .md-anchor { color: inherit; text-decoration: none; }
+.md-prose .md-anchor:hover { text-decoration: underline; text-underline-offset: 4px; }
+
+.md-prose p { margin: 0.85em 0; }
+.md-prose a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--muted-fg); }
+.md-prose a:hover { text-decoration-color: var(--fg); }
+
+.md-prose ul, .md-prose ol { margin: 0.75em 0; padding-left: 1.5rem; }
+.md-prose ul { list-style-type: disc; }
+.md-prose ol { list-style-type: decimal; }
+.md-prose li { margin: 0.3em 0; }
+.md-prose li > ul, .md-prose li > ol { margin: 0.25em 0; }
+.md-prose li:has(> input[type="checkbox"]) { list-style-type: none; margin-left: -1.25rem; }
+.md-prose input[type="checkbox"] { margin-right: 0.5rem; vertical-align: middle; accent-color: var(--fg); }
+
+.md-prose blockquote {
+  margin: 1em 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid var(--border);
+  color: var(--muted-fg);
+}
+
+.md-prose hr { border: 0; border-top: 1px solid var(--border); margin: 1.75em 0; }
+
+.md-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  padding: 0.12em 0.38em;
+}
+
+.md-prose .md-code-wrap {
+  margin: 1.1em 0;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background: var(--muted);
+}
+
+.md-prose .md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-fg);
+}
+
+.md-prose .md-code-copy {
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 0.7rem;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.md-prose .md-code-copy:hover { background: var(--accent); }
+
+.md-prose .md-pre {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+.md-prose .md-pre code { background: transparent; border: 0; padding: 0; font-size: inherit; }
+
+.md-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.875rem;
+  display: block;
+  overflow-x: auto;
+}
+.md-prose th, .md-prose td {
+  border: 1px solid var(--border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.md-prose thead th { background: var(--muted); font-weight: 600; }
+
+.md-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  margin: 1em 0;
+}
+
+.md-prose del { color: var(--muted-fg); }
+
+.md-prose .md-mermaid-slot {
+  margin: 1.25em 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+}
+.md-prose .md-mermaid-slot svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-prose .md-math-block {
+  margin: 1.1em 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--muted);
+  overflow-x: auto;
+  text-align: center;
+}
+
+.md-prose .md-error {
+  border: 1px solid color-mix(in srgb, var(--destructive) 40%, transparent);
+  background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  color: var(--destructive);
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  margin: 0.75em 0;
+}
+

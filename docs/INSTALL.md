@@ -1,0 +1,87 @@
+# Installation Guide
+
+**English** · [Русский](ru/INSTALL.md)
+
+Claudy runs on any Linux VPS (Ubuntu, Debian, Rocky, Alma, Fedora) on **AMD64** or **ARM64** as a single static binary — without Docker or server-side Node.js.
+
+## 1. Build the Static Binary
+
+Run on your local machine (Go 1.26+ and Node.js 22+):
+
+```bash
+cd web && npm ci && npm run build && cd ..
+
+# Linux AMD64
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy .
+
+# Linux ARM64
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy .
+```
+
+## 2. Install on the Linux Server
+
+Copy `claudy` and `install.sh` to the server, then run:
+
+```bash
+sudo bash install.sh ./claudy
+```
+
+`install.sh` performs the following automatically:
+- Creates a dedicated system user (`claudy`).
+- Installs the binary to `/opt/claudy/claudy`.
+- Creates `/var/lib/claudy/{files,backups}` with `0700` permissions and a default `local`-mode `.env`.
+- Registers and starts the `claudy` systemd unit on `127.0.0.1:8081`.
+
+### Optional: Video Thumbnails (FFmpeg)
+
+Claudy works without FFmpeg. To enable automatic video frame thumbnails and duration detection:
+
+```bash
+sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+```
+
+## 3. Configure HTTPS with Caddy
+
+Copy `Caddyfile.example` to `/etc/caddy/Caddyfile`, replace `files.example.com` with your domain, and reload Caddy:
+
+```caddyfile
+files.example.com {
+    request_body {
+        max_size 2100MB
+    }
+
+    reverse_proxy 127.0.0.1:8081 {
+        flush_interval -1
+    }
+}
+```
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+## 4. Complete Initial Setup
+
+### Option A: Web Setup Wizard
+
+Read your one-time Setup Token from the systemd journal:
+
+```bash
+sudo journalctl -u claudy -n 20 --no-pager
+```
+
+Open `https://your-domain/setup`, enter the Setup Token, choose your admin password and storage mode (`Local`, `Object`, or `Hybrid`), and complete setup. All `/api/setup/*` endpoints lock permanently once finished.
+
+### Option B: Headless `.env` Configuration
+
+Edit `/var/lib/claudy/.env` (see `.env.example`), set `BASE_URL`, `UPLOAD_TOKEN` (32+ chars), `ADMIN_PASSWORD` (12+ chars, different from `UPLOAD_TOKEN`), and `STORAGE_MODE`, then restart:
+
+```bash
+sudo systemctl restart claudy
+```
+
+## 5. Client Integrations
+
+- **MacShot**: Endpoint `POST https://your-domain/api/upload`, header `X-Upload-Token: <token>`, multipart field `file`, URL template `{json:url}`.
+- **OBS Studio (macOS)**: Load `scripts/obs-luxora-cdn.lua` in **Tools → Scripts**, set URL to `https://your-domain/api/upload` and your token.

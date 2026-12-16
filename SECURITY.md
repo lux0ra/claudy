@@ -1,0 +1,14 @@
+# Security Policy
+
+## Security Architecture
+
+- **Authentication & Sessions**: Admin sessions use `HttpOnly`, `SameSite=Strict`, `Secure` (over HTTPS) HMAC-SHA256 cookies with 7-day expiry. Passwords created in the Setup Wizard are hashed with `scrypt`.
+- **CSRF Protection**: All mutating `/api/admin/*` and `/api/auth/logout` endpoints enforce `Origin` / `Sec-Fetch-Site` validation and a session-bound `X-CSRF-Token` double-submit header.
+- **Setup Wizard Hardening**: Initial setup requires a one-time cryptographic `X-Setup-Token` printed to server logs on first start. All `/api/setup/*` endpoints are permanently locked (`403 Forbidden`) once setup completes.
+- **Safe File Delivery**: Active formats (`.html`, `.htm`, `.svg`, `.js`, `.xml`) are served with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
+- **Markdown XSS Defense**: Raw HTML inside Markdown is stripped, generated HTML is sanitized with `DOMPurify`, dangerous URL schemes (`javascript:`, `data:`, `vbscript:`, `//`) are blocked, Mermaid uses `securityLevel: 'strict'` + `htmlLabels: false`, and KaTeX uses `trust: false`.
+- **API Tokens & Secrets**: Scoped upload tokens are stored as SHA-256 hashes and shown once at creation. Secrets are never logged or returned via API.
+
+## Reporting a Vulnerability
+
+If you discover a security vulnerability, please report it privately to the repository maintainer instead of opening a public issue. Include reproduction steps and affected versions.

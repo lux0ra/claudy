@@ -1,0 +1,277 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"macshot-go/internal/analytics"
+	"macshot-go/internal/auth"
+	"macshot-go/internal/backup"
+	"macshot-go/internal/cleaner"
+	"macshot-go/internal/config"
+	"macshot-go/internal/db"
+	"macshot-go/internal/media"
+	"macshot-go/internal/server"
+	"macshot-go/internal/storage"
+	"macshot-go/internal/sysstats"
+)
+
+func main() {
+	backupOut := flag.String("backup", "", "Create a consistent SQLite VACUUM INTO backup at the given path and exit")
+	flag.Parse()
+
+	if *backupOut != "" {
+		dbPath := os.Getenv("DB_PATH")
+		if dbPath == "" {
+			if _, err := os.Stat("./data/luxora.db"); err == nil {
+				dbPath = "./data/luxora.db"
+			} else {
+				dbPath = "./data/claudy.db"
+			}
+		}
+		database, err := db.Open(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "backup open db failed: %v\n", err)
+			os.Exit(1)
+		}
+		defer database.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := database.Backup(ctx, *backupOut); err != nil {
+			fmt.Fprintf(os.Stderr, "backup failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("SQLite backup verified: %s\n", *backupOut)
+		return
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+
+	var handler slog.Handler
+	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	if cfg.LogFormat == "text" {
+		handler = slog.NewTextHandler(os.Stdout, opts)
+	} else {
+		handler = slog.NewJSONHandler(os.Stdout, opts)
+	}
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
+
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		logger.Error("database init failed", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close()
+
+	// Merge persisted Setup Wizard / Storage settings from SQLite if present
+	applyPersistedSettings(rootCtx, database, &cfg)
+
+	localStore, err := storage.NewLocalStorage(cfg.LocalStorageDir, cfg.LocalStorageLimitBytes, cfg.MinFreeDiskBytes)
+	if err != nil {
+		logger.Error("local storage init failed", "error", err)
+		os.Exit(1)
+	}
+
+	// Only initialize Oracle SDK when storage mode is object or hybrid (never in local mode!)
+	var ociStore *storage.OCIStorage
+	ociLifecycleWarn := false
+	if !cfg.SetupMode && cfg.UsesOCI() {
+		ociStore, err = storage.NewOCIStorage(rootCtx, storage.OCIConfig{
+			AuthMode:          cfg.OCIAuthMode,
+			ConfigPath:        cfg.OCIConfigPath,
+			Profile:           cfg.OCIProfile,
+			Region:            cfg.OCIRegion,
+			CompartmentOCID:   cfg.OCICompartmentOCID,
+			TenancyOCID:       cfg.OCITenancyOCID,
+			UserOCID:          cfg.OCIUserOCID,
+			Fingerprint:       cfg.OCIFingerprint,
+			KeyFile:           cfg.OCIKeyFile,
+			ScreenshotsBucket: cfg.OCIScreenshotsBucket,
+			VideosBucket:      cfg.OCIVideosBucket,
+			FilesBucket:       cfg.OCIFilesBucket,
+		})
+		if err != nil {
+			logger.Error("oci storage init failed", "mode", cfg.StorageMode, "error", err)
+			os.Exit(1)
+		}
+		if ociStore.HasLifecycleDeleteRules(rootCtx, cfg.OCIScreenshotsBucket) || ociStore.HasLifecycleDeleteRules(rootCtx, cfg.OCIVideosBucket) {
+			ociLifecycleWarn = true
+			logger.Warn("oci bucket has active lifecycle delete rules that may conflict with pinned files")
+		}
+		logger.Info("oci object storage connected",
+			"storage_mode", cfg.StorageMode,
+			"auth_mode", cfg.OCIAuthMode,
+			"screenshots_bucket", cfg.OCIScreenshotsBucket,
+			"videos_bucket", cfg.OCIVideosBucket,
+		)
+	} else {
+		logger.Info("running without oracle object storage", "storage_mode", cfg.StorageMode, "setup_mode", cfg.SetupMode)
+	}
+
+	authMgr := auth.NewManager(cfg.UploadToken, cfg.AdminPassword, cfg.SessionSecret, cfg.IsHTTPS())
+	if cfg.AdminPasswordHash != "" {
+		authMgr.Configure(cfg.UploadToken, "", cfg.AdminPasswordHash, cfg.SessionSecret, cfg.IsHTTPS())
+	}
+
+	statsCollector := sysstats.NewCollector(localStore.BaseDir())
+	bgCleaner := cleaner.New(database, localStore, ociStore, cfg.RetentionDays, cfg.CleanupInterval, logger)
+	mediaProc := media.NewProcessor(database, localStore, ociStore, logger)
+	tracker := analytics.NewTracker(database, logger, cfg.LocalStorageLimitBytes, cfg.AlertWarnPct, cfg.AlertHighPct, cfg.AlertCritPct, cfg.AlertWebhookURL)
+	backupMgr := backup.NewManager(database, cfg.BackupDir, cfg.BackupKeepCount, cfg.MinFreeDiskBytes, cfg.BackupInterval, ociStore, cfg.BackupOCIBucket, logger)
+
+	if !cfg.SetupMode {
+		go func() {
+			syncCtx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
+			defer cancel()
+			if _, err := bgCleaner.SyncExistingFiles(syncCtx); err != nil {
+				logger.Warn("initial metadata sync error", "error", err)
+			}
+		}()
+	} else {
+		// Print one-time setup token to stderr once for the server operator
+		fmt.Fprintf(os.Stderr, "\n==> Claudy Initial Setup Mode Active\n==> Open %s/setup and enter one-time Setup Token: %s\n\n", cfg.ListenAddr, cfg.SetupToken)
+	}
+
+	go bgCleaner.Run(rootCtx)
+	go mediaProc.Run(rootCtx)
+	go tracker.Run(rootCtx)
+	go backupMgr.Run(rootCtx)
+
+	srv := server.New(server.Dependencies{
+		Config:           cfg,
+		DB:               database,
+		Local:            localStore,
+		OCI:              ociStore,
+		Auth:             authMgr,
+		Stats:            statsCollector,
+		Cleaner:          bgCleaner,
+		Media:            mediaProc,
+		Analytics:        tracker,
+		Backups:          backupMgr,
+		Logger:           logger,
+		WebFS:            webDistFS(),
+		OCILifecycleWarn: ociLifecycleWarn,
+	})
+
+	httpServer := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Minute,
+		WriteTimeout:      30 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16384,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("claudy listening",
+			"version", config.Version,
+			"addr", cfg.ListenAddr,
+			"storage_mode", cfg.StorageMode,
+			"setup_mode", cfg.SetupMode,
+		)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-rootCtx.Done():
+		logger.Info("shutdown signal received, draining connections")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			logger.Error("graceful shutdown error", "error", err)
+		} else {
+			logger.Info("claudy stopped cleanly")
+		}
+	case err := <-errCh:
+		if err != nil {
+			logger.Error("http server error", "error", err)
+			os.Exit(1)
+		}
+	}
+}
+
+func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Config) {
+	settings, err := database.GetAllSettings(ctx)
+	if err != nil || len(settings) == 0 {
+		return
+	}
+	if settings["setup_completed"] == "true" && cfg.SetupMode {
+		cfg.SetupMode = false
+		cfg.SetupToken = ""
+		if v := settings["base_url"]; v != "" {
+			cfg.BaseURL = strings.TrimRight(v, "/")
+		}
+		if v := settings["admin_password_hash"]; v != "" {
+			cfg.AdminPasswordHash = v
+			mac := hmac.New(sha256.New, []byte(v))
+			mac.Write([]byte("claudy-session-key-v2"))
+			cfg.SessionSecret = mac.Sum(nil)
+		}
+	}
+	if os.Getenv("STORAGE_MODE") == "" && settings["storage_mode"] != "" {
+		cfg.StorageMode = settings["storage_mode"]
+		cfg.OCIDisabled = cfg.StorageMode == config.ModeLocal
+	}
+	if v := settings["routing_images"]; v != "" {
+		cfg.RoutingImages = v
+	}
+	if v := settings["routing_videos"]; v != "" {
+		cfg.RoutingVideos = v
+	}
+	if v := settings["routing_files"]; v != "" {
+		cfg.RoutingFiles = v
+	}
+	if v := settings["local_storage_limit"]; v != "" && os.Getenv("LOCAL_STORAGE_LIMIT") == "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			cfg.LocalStorageLimitBytes = n
+		}
+	}
+	if v := settings["retention_days"]; v != "" && os.Getenv("RETENTION_DAYS") == "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.RetentionDays = n
+		}
+	}
+	if v := settings["oci_auth_mode"]; v != "" && os.Getenv("OCI_AUTH_MODE") == "" {
+		cfg.OCIAuthMode = v
+	}
+	if v := settings["oci_region"]; v != "" && os.Getenv("OCI_REGION") == "" {
+		cfg.OCIRegion = v
+	}
+	if v := settings["oci_compartment_ocid"]; v != "" && os.Getenv("OCI_COMPARTMENT_OCID") == "" {
+		cfg.OCICompartmentOCID = v
+	}
+	if v := settings["oci_screenshots_bucket"]; v != "" && os.Getenv("OCI_SCREENSHOTS_BUCKET") == "" {
+		cfg.OCIScreenshotsBucket = v
+	}
+	if v := settings["oci_videos_bucket"]; v != "" && os.Getenv("OCI_VIDEOS_BUCKET") == "" {
+		cfg.OCIVideosBucket = v
+	}
+	if v := settings["oci_files_bucket"]; v != "" && os.Getenv("OCI_FILES_BUCKET") == "" {
+		cfg.OCIFilesBucket = v
+	}
+}

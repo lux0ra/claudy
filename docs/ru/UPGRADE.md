@@ -1,0 +1,41 @@
+# Обновление, резервное копирование и откат
+
+[English](../UPGRADE.md) · **Русский**
+
+## Автоматические бэкапы SQLite
+
+Claudy ежедневно создаёт консистентную резервную копию базы через `VACUUM INTO` с последующей проверкой `PRAGMA integrity_check` в директории `BACKUP_DIR` (по умолчанию `./data/backups`, хранятся последние 7 копий).
+
+> [!WARNING]
+> Бэкап SQLite сохраняет метаданные файлов, короткие ссылки, заметки, токены и аналитику, но **не** копирует сами медиафайлы на локальном диске или в Oracle Object Storage.
+
+Ручное создание бэкапа через CLI:
+
+```bash
+DB_PATH=/var/lib/claudy/claudy.db /opt/claudy/claudy --backup /var/lib/claudy/backups/manual.db
+```
+
+## Безопасное обновление через `deploy.sh`
+
+Скрипт `deploy.sh` локально собирает фронтенд, прогоняет тесты фронтенда и `go test -race`, кросс-компилирует бинарник, делает резервные копии `.env`, предыдущего бинарника (`claudy.prev`) и SQLite (`--backup`), перезапускает systemd и проверяет `/api/health`:
+
+```bash
+DEPLOY_USER=ubuntu \
+DEPLOY_DIR=/var/lib/claudy \
+DEPLOY_SERVICE=claudy \
+DEPLOY_BIN=claudy \
+DEPLOY_DB=./claudy.db \
+bash deploy.sh /path/to/ssh.key your.server.ip amd64
+```
+
+При неудачной проверке `/api/health` скрипт автоматически останавливает сервис, восстанавливает резервную копию SQLite и предыдущий бинарник, после чего снова запускает сервис.
+
+## Ручной откат и восстановление базы
+
+```bash
+sudo systemctl stop claudy
+cp /var/lib/claudy/backups/db.<TIMESTAMP>.db /var/lib/claudy/claudy.db
+rm -f /var/lib/claudy/claudy.db-wal /var/lib/claudy/claudy.db-shm
+mv -f /opt/claudy/claudy.prev /opt/claudy/claudy
+sudo systemctl start claudy
+```

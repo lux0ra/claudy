@@ -1,0 +1,554 @@
+export interface FileItem {
+  id: string;
+  bucket: string;
+  filename: string;
+  ext: string;
+  kind: 'image' | 'video' | 'audio' | 'text' | 'code' | 'pdf' | 'archive' | 'file';
+  original_name: string;
+  mime_type: string;
+  size: number;
+  uploaded_at: string;
+  expires_at?: string;
+  storage_type: 'local' | 'oci';
+  storage_path: string;
+  pinned: boolean;
+  sha256?: string;
+  width?: number;
+  height?: number;
+  duration_ms?: number;
+  thumb_url?: string;
+  language?: string;
+  is_note: boolean;
+  views: number;
+  downloads: number;
+  url: string;
+  raw_url: string;
+  view_url: string;
+}
+
+export interface StorageAlert {
+  level: 'info' | 'warning' | 'critical';
+  percent: number;
+  message: string;
+}
+
+export interface AdminStats {
+  storage: {
+    local_bytes: number;
+    local_physical_bytes: number;
+    local_count: number;
+    local_limit_bytes: number;
+    min_free_disk: number;
+    oci_bytes: number;
+    oci_physical_bytes: number;
+    oci_count: number;
+    oci_enabled: boolean;
+    oci_lifecycle_warn: boolean;
+    total_bytes: number;
+    total_physical_bytes: number;
+    total_count: number;
+    thumb_bytes: number;
+    pinned_bytes: number;
+    pinned_count: number;
+    expiring_soon_bytes: number;
+    expiring_soon_count: number;
+    temp_upload_bytes: number;
+    by_kind: Record<string, number>;
+    by_kind_bytes: Record<string, number>;
+    retention_days: number;
+    max_image_bytes: number;
+    max_video_bytes: number;
+    max_file_bytes: number;
+    chunk_size_bytes: number;
+  };
+  system: {
+    cpu_percent: number;
+    cpu_cores: number;
+    mem_total_bytes: number;
+    mem_used_bytes: number;
+    mem_avail_bytes: number;
+    mem_percent: number;
+    go_alloc_bytes: number;
+    disk_total_bytes: number;
+    disk_free_bytes: number;
+    disk_used_bytes: number;
+    uptime_seconds: number;
+  };
+  alert?: StorageAlert | null;
+  active_uploads: number;
+}
+
+export interface TrafficBucket {
+  bucket_ts: number;
+  bytes_in: number;
+  bytes_out: number;
+  uploads: number;
+  downloads: number;
+  views: number;
+  errors: number;
+  local_bytes: number;
+  oci_bytes: number;
+}
+
+export interface AnalyticsResponse {
+  range: string;
+  series: TrafficBucket[];
+  top: FileItem[];
+  storage: AdminStats['storage'];
+  system: AdminStats['system'];
+  note: string;
+}
+
+export interface APIToken {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+  revoked: boolean;
+}
+
+export interface BackupInfo {
+  name: string;
+  size: number;
+  created_at: string;
+}
+
+export interface ServerInfo {
+  app: string;
+  version: string;
+  api_version: string;
+  license?: string;
+  source_url?: string;
+  max_file_size: number;
+  features: string[];
+}
+
+export interface StorageSettings {
+  mode: 'local' | 'object' | 'hybrid';
+  oci_connected: boolean;
+  oci_auth_mode: string;
+  oci_namespace: string;
+  oci_region: string;
+  oci_compartment_ocid: string;
+  oci_screenshots_bucket: string;
+  oci_videos_bucket: string;
+  oci_files_bucket: string;
+  oci_lifecycle_warn: boolean;
+  local_dir: string;
+  local_limit_bytes: number;
+  min_free_disk: number;
+  routing: {
+    images: string;
+    videos: string;
+    files: string;
+  };
+  usage: AdminStats['storage'];
+}
+
+export interface OCIDiscoverResult {
+  ok: boolean;
+  namespace?: string;
+  region?: string;
+  compartments: Array<{ id: string; name: string }>;
+  buckets: Array<{ name: string; namespace: string; compartment_id: string }>;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface OCITestResult {
+  ok: boolean;
+  namespace?: string;
+  region?: string;
+  can_read: boolean;
+  can_write: boolean;
+  error?: string;
+}
+
+let csrfToken = '';
+
+function readCSRFCookie(): string {
+  const match = document.cookie.match(/(?:^|;\s*)claudy_csrf=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+export function getCSRFToken(): string {
+  return csrfToken || readCSRFCookie();
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const headers = new Headers(init?.headers);
+  if (method !== 'GET' && method !== 'HEAD') {
+    const token = getCSRFToken();
+    if (token) headers.set('X-CSRF-Token', token);
+  }
+  const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+  speedBps: number;
+  etaSeconds: number;
+}
+
+export interface ResumableHandle {
+  promise: Promise<FileItem>;
+  cancel: () => void;
+}
+
+export const api = {
+  getPublicFile(id: string) {
+    return request<FileItem>(`/api/files/${encodeURIComponent(id)}`);
+  },
+  async getPublicText(id: string): Promise<string> {
+    const res = await fetch(`/api/files/${encodeURIComponent(id)}/text`, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('Failed to load text content');
+    return res.text();
+  },
+  async me() {
+    const res = await request<{ authenticated: boolean; csrf_token?: string }>('/api/auth/me');
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
+  },
+  async login(password: string) {
+    const res = await request<{ authenticated: boolean; csrf_token?: string }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
+  },
+  async logout() {
+    const res = await request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' });
+    csrfToken = '';
+    return res;
+  },
+  listFiles(
+    params: {
+      q?: string;
+      kind?: string;
+      storage?: string;
+      pinned?: boolean;
+      sort?: string;
+      dir?: string;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal
+  ) {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set('q', params.q);
+    if (params.kind && params.kind !== 'all') sp.set('kind', params.kind);
+    if (params.storage && params.storage !== 'all') sp.set('storage', params.storage);
+    if (params.pinned) sp.set('pinned', '1');
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.dir) sp.set('dir', params.dir);
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.offset) sp.set('offset', String(params.offset));
+    return request<{ files: FileItem[]; total: number }>(`/api/admin/files?${sp.toString()}`, { signal });
+  },
+  updateFile(
+    id: string,
+    payload: { original_name?: string; pinned?: boolean; retention_days?: number; expires_at?: string }
+  ) {
+    return request<FileItem>(`/api/admin/files/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteFile(id: string) {
+    return request<{ deleted: boolean; id: string }>(`/api/admin/files/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  moveFile(id: string, target: 'local' | 'oci') {
+    return request<FileItem>(`/api/admin/files/${encodeURIComponent(id)}/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target }),
+    });
+  },
+  bulkFiles(action: 'delete' | 'pin' | 'unpin' | 'retention', ids: string[], retentionDays?: number) {
+    return request<{ affected: number }>('/api/admin/files/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ids, retention_days: retentionDays }),
+    });
+  },
+  async downloadZip(ids: string[]) {
+    const res = await fetch('/api/admin/files/zip', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': getCSRFToken(),
+      },
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'ZIP download failed');
+    }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `claudy-${Date.now()}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  },
+  createNote(payload: {
+    title: string;
+    content: string;
+    language: string;
+    retention_days?: number;
+    pinned?: boolean;
+  }) {
+    return request<FileItem>('/api/admin/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  stats() {
+    return request<AdminStats>('/api/admin/stats');
+  },
+  analytics(range: '24h' | '7d' | '30d') {
+    return request<AnalyticsResponse>(`/api/admin/analytics?range=${range}`);
+  },
+  sync() {
+    return request<{ added: number }>('/api/admin/sync', { method: 'POST' });
+  },
+  listTokens() {
+    return request<{ tokens: APIToken[] }>('/api/admin/tokens');
+  },
+  createToken(payload: { name: string; scopes: string; expire_days?: number }) {
+    return request<{ token: APIToken; secret: string }>('/api/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  renameToken(id: string, name: string) {
+    return request<{ updated: boolean }>(`/api/admin/tokens/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  },
+  revokeToken(id: string) {
+    return request<{ revoked: boolean }>(`/api/admin/tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  listBackups() {
+    return request<{ backups: BackupInfo[] }>('/api/admin/backups');
+  },
+  createBackup() {
+    return request<BackupInfo>('/api/admin/backups', { method: 'POST' });
+  },
+  setupStatus() {
+    return request<{ needed: boolean }>('/api/setup/status');
+  },
+  info() {
+    return request<ServerInfo>('/api/info');
+  },
+  setupDiscoverOCI(setupToken: string, payload: Record<string, unknown>) {
+    return request<OCIDiscoverResult>('/api/setup/oci/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Token': setupToken },
+      body: JSON.stringify(payload),
+    });
+  },
+  setupTestOCI(setupToken: string, payload: Record<string, unknown>) {
+    return request<OCITestResult>('/api/setup/oci/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Token': setupToken },
+      body: JSON.stringify(payload),
+    });
+  },
+  async setupComplete(setupToken: string, payload: Record<string, unknown>) {
+    const res = await request<{
+      completed: boolean;
+      authenticated: boolean;
+      csrf_token?: string;
+      upload_token?: string;
+    }>('/api/setup/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Token': setupToken },
+      body: JSON.stringify(payload),
+    });
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
+  },
+  getStorageSettings() {
+    return request<StorageSettings>('/api/admin/storage');
+  },
+  updateStorageSettings(payload: {
+    mode?: string;
+    routing_images?: string;
+    routing_videos?: string;
+    routing_files?: string;
+  }) {
+    return request<{ mode: string; routing: StorageSettings['routing'] }>('/api/admin/storage', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /**
+   * Resumable chunked upload for files > 8 MB (with retry & cancel),
+   * falling back to single-shot multipart for small files.
+   */
+  uploadSmart(
+    file: File,
+    opts: { storage?: string; retentionDays?: number; pinned?: boolean },
+    onProgress?: (p: UploadProgress) => void
+  ): ResumableHandle {
+    const controller = new AbortController();
+    let activeXhr: XMLHttpRequest | null = null;
+    let sessionId = '';
+    let cancelled = false;
+
+    const cancel = () => {
+      cancelled = true;
+      controller.abort();
+      if (activeXhr) activeXhr.abort();
+      if (sessionId) {
+        fetch(`/api/uploads/${encodeURIComponent(sessionId)}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': getCSRFToken() },
+        }).catch(() => {});
+      }
+    };
+
+    const startTime = performance.now();
+    const emit = (loaded: number, total: number) => {
+      if (!onProgress) return;
+      const elapsed = Math.max(0.05, (performance.now() - startTime) / 1000);
+      const speedBps = loaded / elapsed;
+      const etaSeconds = speedBps > 0 ? Math.max(0, (total - loaded) / speedBps) : 0;
+      onProgress({
+        loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0,
+        speedBps,
+        etaSeconds,
+      });
+    };
+
+    // Small files (<= 8 MB): direct multipart POST /api/admin/upload
+    if (file.size <= 8 * 1024 * 1024) {
+      const promise = new Promise<FileItem>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        const sp = new URLSearchParams();
+        if (opts.storage) sp.set('storage', opts.storage);
+        if (opts.retentionDays !== undefined) sp.set('retention_days', String(opts.retentionDays));
+        if (opts.pinned) sp.set('pinned', '1');
+        xhr.open('POST', `/api/admin/upload?${sp.toString()}`);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('X-CSRF-Token', getCSRFToken());
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) emit(e.loaded, e.total);
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data as FileItem);
+            else reject(new Error(data.error || `Upload failed (${xhr.status})`));
+          } catch {
+            reject(new Error(`Upload failed (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error during upload'));
+        xhr.onabort = () => reject(new Error('Upload cancelled'));
+        const fd = new FormData();
+        fd.append('file', file);
+        xhr.send(fd);
+      });
+      return { promise, cancel };
+    }
+
+    // Large files (> 8 MB): Resumable chunked upload via /api/uploads
+    const promise = (async (): Promise<FileItem> => {
+      const initRes = await request<{ id: string; chunk_size: number; offset: number }>('/api/uploads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          size: file.size,
+          storage: opts.storage || '',
+          retention_days: opts.retentionDays,
+          pinned: !!opts.pinned,
+        }),
+        signal: controller.signal,
+      });
+      sessionId = initRes.id;
+      const chunkSize = initRes.chunk_size || 8 * 1024 * 1024;
+      let offset = initRes.offset || 0;
+
+      while (offset < file.size) {
+        if (cancelled) throw new Error('Upload cancelled');
+        const end = Math.min(file.size, offset + chunkSize);
+        const slice = file.slice(offset, end);
+
+        let attempts = 0;
+        while (true) {
+          if (cancelled) throw new Error('Upload cancelled');
+          attempts++;
+          try {
+            const res = await fetch(`/api/uploads/${encodeURIComponent(sessionId)}`, {
+              method: 'PATCH',
+              credentials: 'same-origin',
+              headers: {
+                'X-CSRF-Token': getCSRFToken(),
+                'Upload-Offset': String(offset),
+                'Content-Type': 'application/octet-stream',
+              },
+              body: slice,
+              signal: controller.signal,
+            });
+            if (res.status === 409) {
+              const serverOff = Number(res.headers.get('Upload-Offset') || offset);
+              offset = serverOff;
+              break;
+            }
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              throw new Error(err.error || `Chunk failed (${res.status})`);
+            }
+            offset = end;
+            emit(offset, file.size);
+            break;
+          } catch (err) {
+            if (cancelled || attempts >= 3) throw err;
+            await new Promise((r) => setTimeout(r, 800 * attempts));
+          }
+        }
+      }
+
+      return request<FileItem>(`/api/uploads/${encodeURIComponent(sessionId)}/complete`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+    })();
+
+    return { promise, cancel };
+  },
+};
