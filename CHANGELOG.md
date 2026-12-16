@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.1.1] — 2026-12-16
+
+### Security & Authentication
+- **Argon2id Password Hashing**: Migrated admin password hashing to `golang.org/x/crypto/argon2` (`m=64 MiB`, `t=3`, `p=1`, 16-byte random salt, 32-byte key) in standard PHC format (`$argon2id$v=19$m=65536,t=3,p=1$...`).
+- **Transparent Hash Migration**: Legacy `scrypt` hashes and plaintext `.env` `ADMIN_PASSWORD` values automatically upgrade to Argon2id on successful login without resetting passwords or breaking existing sessions.
+- **RAM-Exhaustion Protection**: Added a concurrency limiter for password hashing (`MAX_CONCURRENT_HASHES=1` by default for low-RAM servers) and a global authentication rate limiter alongside per-IP rate limiting, returning HTTP `429` with `Retry-After` under load.
+- **Independent Session Secret**: Removed password-derived session signing keys; Claudy now uses an independent 32-byte cryptographically random `SessionSecret` stored in a dedicated `0600` file (`SESSION_SECRET_FILE`, default `./data/session.key`) outside SQLite and its backups (explicit `SESSION_SECRET` env var still takes precedence).
+- **Unchanged Fast Hashes**: Kept SHA-256 for high-entropy API tokens and file deduplication.
+
 ## [2.1.0] — 2026-12-16
 
 ### Added

@@ -2,9 +2,8 @@ package server
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"macshot-go/internal/auth"
 	"macshot-go/internal/config"
 	"macshot-go/internal/db"
+	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
 )
 
@@ -183,6 +183,12 @@ func (s *Server) handleOCITest(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/setup/complete — Completes initial Setup Wizard and locks setup endpoints permanently.
 func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
+	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
+	if !s.authLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
+		w.Header().Set("Retry-After", "60")
+		jsonError(w, http.StatusTooManyRequests, "Too many setup attempts")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var body struct {
 		AdminPassword     string          `json:"admin_password"`
@@ -225,10 +231,29 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	pwHash, err := auth.HashPassword(body.AdminPassword)
+	pwHash, err := s.auth.HashPassword(r.Context(), body.AdminPassword)
 	if err != nil {
+		if errors.Is(err, auth.ErrHashBusy) {
+			w.Header().Set("Retry-After", "2")
+			jsonError(w, http.StatusTooManyRequests, "Server busy, please retry")
+			return
+		}
 		jsonError(w, http.StatusInternalServerError, "Failed hashing password")
 		return
+	}
+
+	// Independent 32-byte cryptographically random secret for HMAC-SHA256 session signing,
+	// persisted in a dedicated 0600 file outside SQLite and its backups.
+	sessSecret, err := auth.GenerateSessionSecret()
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Failed generating session secret")
+		return
+	}
+	if s.cfg.SessionSecretFile != "" {
+		if err := auth.WriteSessionSecretFile(s.cfg.SessionSecretFile, sessSecret); err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed persisting session secret")
+			return
+		}
 	}
 
 	// Generate initial API upload token (returned once!)
@@ -258,7 +283,7 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		retDays = 0
 	}
 
-	// Persist setup configuration in SQLite app_settings (never store plaintext admin password)
+	// Persist setup configuration in SQLite app_settings (never store plaintext admin password or session secret)
 	settings := map[string]string{
 		"setup_completed":        "true",
 		"admin_password_hash":    pwHash,
@@ -282,11 +307,6 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
-	// Derive stable session secret from password hash
-	mac := hmac.New(sha256.New, []byte(pwHash))
-	mac.Write([]byte("claudy-session-key-v2"))
-	sessSecret := mac.Sum(nil)
 
 	s.cfgMu.Lock()
 	s.cfg.SetupMode = false

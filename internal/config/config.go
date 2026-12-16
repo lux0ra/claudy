@@ -1,9 +1,7 @@
 package config
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,7 +13,7 @@ import (
 )
 
 const (
-	Version    = "2.1.0"
+	Version    = "2.1.1"
 	APIVersion = "2"
 
 	ModeLocal  = "local"
@@ -33,6 +31,8 @@ type Config struct {
 	AdminPassword          string
 	AdminPasswordHash      string
 	SessionSecret          []byte
+	SessionSecretFromEnv   bool
+	SessionSecretFile      string
 	SetupMode              bool
 	SetupToken             string
 	DBPath                 string
@@ -46,6 +46,7 @@ type Config struct {
 	MaxNoteSizeBytes       int64
 	UploadChunkSizeBytes   int64
 	MaxConcurrentUploads   int
+	MaxConcurrentHashes    int
 	RetentionDays          int
 	CleanupInterval        time.Duration
 	BackupInterval         time.Duration
@@ -89,6 +90,8 @@ func Load() (Config, error) {
 		BaseURL:                strings.TrimRight(os.Getenv("BASE_URL"), "/"),
 		UploadToken:            os.Getenv("UPLOAD_TOKEN"),
 		AdminPassword:          os.Getenv("ADMIN_PASSWORD"),
+		AdminPasswordHash:      strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
+		SessionSecretFile:      strings.TrimSpace(os.Getenv("SESSION_SECRET_FILE")),
 		SetupToken:             strings.TrimSpace(os.Getenv("SETUP_TOKEN")),
 		DBPath:                 envStr("DB_PATH", "./data/claudy.db"),
 		LocalStorageDir:        envStr("LOCAL_STORAGE_DIR", "./data/files"),
@@ -101,6 +104,7 @@ func Load() (Config, error) {
 		MaxNoteSizeBytes:       2 << 20,  // 2 MiB
 		UploadChunkSizeBytes:   8 << 20,  // 8 MiB
 		MaxConcurrentUploads:   envInt("MAX_CONCURRENT_UPLOADS", 3),
+		MaxConcurrentHashes:    envInt("MAX_CONCURRENT_HASHES", 1),
 		RetentionDays:          envInt("RETENTION_DAYS", 30),
 		CleanupInterval:        envDuration("CLEANUP_INTERVAL", 30*time.Minute),
 		BackupInterval:         envDuration("BACKUP_INTERVAL", 24*time.Hour),
@@ -205,9 +209,15 @@ func Load() (Config, error) {
 	if abs, err := filepath.Abs(cfg.BackupDir); err == nil {
 		cfg.BackupDir = abs
 	}
+	if cfg.SessionSecretFile == "" {
+		cfg.SessionSecretFile = filepath.Join(filepath.Dir(cfg.DBPath), "session.key")
+	}
+	if abs, err := filepath.Abs(cfg.SessionSecretFile); err == nil {
+		cfg.SessionSecretFile = abs
+	}
 
 	// Determine if headless env configuration is provided or if we should allow SetupMode
-	hasAnyEnvAuth := cfg.UploadToken != "" || cfg.AdminPassword != "" || cfg.BaseURL != ""
+	hasAnyEnvAuth := cfg.UploadToken != "" || cfg.AdminPassword != "" || cfg.AdminPasswordHash != "" || cfg.BaseURL != ""
 	if !hasAnyEnvAuth {
 		cfg.SetupMode = true
 		if cfg.SetupToken == "" {
@@ -215,7 +225,16 @@ func Load() (Config, error) {
 		}
 		cfg.StorageMode = normalizeMode(os.Getenv("STORAGE_MODE"), ModeLocal)
 		cfg.OCIDisabled = cfg.StorageMode == ModeLocal
-		cfg.SessionSecret = []byte(randomHex(32))
+		if sec := os.Getenv("SESSION_SECRET"); sec != "" {
+			cfg.SessionSecret = []byte(sec)
+			cfg.SessionSecretFromEnv = true
+		} else {
+			secBytes, err := randomBytes(32)
+			if err != nil {
+				return cfg, fmt.Errorf("generate session secret: %w", err)
+			}
+			cfg.SessionSecret = secBytes
+		}
 		return cfg, nil
 	}
 
@@ -227,11 +246,17 @@ func Load() (Config, error) {
 	if !strings.HasPrefix(cfg.BaseURL, "https://") && !(allowInsecure && strings.HasPrefix(cfg.BaseURL, "http://")) {
 		return cfg, errors.New("BASE_URL must start with https://")
 	}
-	if len(cfg.AdminPassword) < 12 {
-		return cfg, errors.New("ADMIN_PASSWORD is required and must be at least 12 characters")
+	if cfg.AdminPasswordHash == "" && (strings.HasPrefix(cfg.AdminPassword, "$argon2id$") || strings.HasPrefix(cfg.AdminPassword, "scrypt$")) {
+		cfg.AdminPasswordHash = cfg.AdminPassword
+		cfg.AdminPassword = ""
 	}
-	if cfg.AdminPassword == cfg.UploadToken {
-		return cfg, errors.New("ADMIN_PASSWORD must be different from UPLOAD_TOKEN")
+	if cfg.AdminPasswordHash == "" {
+		if len(cfg.AdminPassword) < 12 {
+			return cfg, errors.New("ADMIN_PASSWORD is required and must be at least 12 characters")
+		}
+		if cfg.AdminPassword == cfg.UploadToken {
+			return cfg, errors.New("ADMIN_PASSWORD must be different from UPLOAD_TOKEN")
+		}
 	}
 
 	// Resolve STORAGE_MODE with 100% backward compatibility for existing production servers:
@@ -253,12 +278,23 @@ func Load() (Config, error) {
 		cfg.OCIDisabled = true
 	}
 
+	// Clamp concurrent password hashing slots to bound Argon2id RAM usage.
+	if cfg.MaxConcurrentHashes < 1 {
+		cfg.MaxConcurrentHashes = 1
+	} else if cfg.MaxConcurrentHashes > 8 {
+		cfg.MaxConcurrentHashes = 8
+	}
+
+	// Independent 32-byte cryptographically random SessionSecret (never derived from password or hash).
 	if sec := os.Getenv("SESSION_SECRET"); sec != "" {
 		cfg.SessionSecret = []byte(sec)
+		cfg.SessionSecretFromEnv = true
 	} else {
-		mac := hmac.New(sha256.New, []byte(cfg.AdminPassword))
-		mac.Write([]byte("claudy-session-key-v2"))
-		cfg.SessionSecret = mac.Sum(nil)
+		secBytes, err := randomBytes(32)
+		if err != nil {
+			return cfg, fmt.Errorf("generate session secret: %w", err)
+		}
+		cfg.SessionSecret = secBytes
 	}
 
 	return cfg, nil
@@ -296,9 +332,16 @@ func normalizeMode(raw, def string) string {
 	}
 }
 
-func randomHex(nBytes int) string {
+func randomBytes(nBytes int) ([]byte, error) {
 	b := make([]byte, nBytes)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func randomHex(nBytes int) string {
+	b, _ := randomBytes(nBytes)
 	return hex.EncodeToString(b)
 }
 

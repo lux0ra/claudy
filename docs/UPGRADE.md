@@ -32,6 +32,9 @@ If `/api/health` fails after restart, `deploy.sh` automatically stops the servic
 
 ## Manual Rollback / Database Restore
 
+> [!NOTE]
+> Starting with **v2.1.1**, admin password hashes transparently upgrade to **Argon2id** (`$argon2id$...`) on login, and the session signing secret is stored separately in `SESSION_SECRET_FILE` (`./data/session.key`, `0600`) outside SQLite backups. If you roll back a Setup-Wizard installation to **v2.1.0** after logging in on v2.1.1, always restore the pre-upgrade SQLite backup together with `claudy.prev` so v2.1.0 receives its original `scrypt` hash. Installations using `.env` `ADMIN_PASSWORD` remain compatible automatically.
+
 ```bash
 sudo systemctl stop claudy
 cp /var/lib/claudy/backups/db.<TIMESTAMP>.db /var/lib/claudy/claudy.db

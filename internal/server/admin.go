@@ -133,7 +133,8 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
-	if !s.authLimit.Allow(ip) {
+	if !s.authLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
+		w.Header().Set("Retry-After", "60")
 		jsonError(w, http.StatusTooManyRequests, "Too many login attempts")
 		return
 	}
@@ -146,10 +147,33 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if !s.auth.CheckAdminPassword(body.Password) {
+	ok, needsRehash, err := s.auth.CheckAdminPasswordContext(r.Context(), body.Password)
+	if err != nil {
+		if errors.Is(err, auth.ErrHashBusy) {
+			w.Header().Set("Retry-After", "2")
+			s.logger.Warn("admin login rejected: hashing concurrency limit reached", "ip", ip)
+			jsonError(w, http.StatusTooManyRequests, "Authentication server busy, please retry")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Authentication error")
+		return
+	}
+	if !ok {
 		s.logger.Warn("admin login failed", "ip", ip)
 		jsonError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
+	}
+	if needsRehash {
+		if newHash, hashErr := s.auth.HashPassword(r.Context(), body.Password); hashErr == nil {
+			if dbErr := s.db.SetSetting(r.Context(), "admin_password_hash", newHash); dbErr == nil {
+				s.auth.UpdatePasswordHash(newHash)
+				s.logger.Info("admin password hash migrated to argon2id")
+			} else {
+				s.logger.Warn("failed persisting migrated argon2id hash", "error", dbErr)
+			}
+		} else {
+			s.logger.Warn("failed computing migrated argon2id hash", "error", hashErr)
+		}
 	}
 	csrfToken, err := s.auth.IssueSession(w)
 	if err != nil {

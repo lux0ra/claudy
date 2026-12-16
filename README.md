@@ -14,7 +14,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
-  <img src="https://img.shields.io/badge/version-2.1.0-18181b?style=flat-square" alt="Version 2.1.0" />
+  <img src="https://img.shields.io/badge/version-2.1.1-18181b?style=flat-square" alt="Version 2.1.1" />
   <img src="https://img.shields.io/badge/CI-GitHub%20Actions-18181b?style=flat-square" alt="CI: GitHub Actions" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -46,7 +46,7 @@ Claudy is built for personal and self-hosted use on modest hardware — includin
 | **File Management** | Rename, search, type/storage/pinned filters, sorting, pinning (excluded from auto-delete), custom retention, bulk actions, streaming ZIP (`ZIP Store`) |
 | **Markdown & Notes** | Built-in Pastebin/Gist, GFM tables & checkboxes, syntax highlighting, lazy-loaded Mermaid (`strict`) & KaTeX (`trust: false`), Split live editor, TOC |
 | **Media & Ops** | Single-worker thumbnails (≤25 MP guard + optional FFmpeg), batched analytics, storage fill alerts (70/85/95%), daily `VACUUM INTO` SQLite backups |
-| **Security** | Scoped SHA-256 API tokens, `scrypt` password hashing, `HttpOnly` `SameSite=Strict` sessions, CSRF double-submit + `Origin` checks, one-time Setup Token |
+| **Security** | Scoped SHA-256 API tokens, `Argon2id` password hashing (`64 MiB`, `t=3`, `p=1`), independent 32-byte `SessionSecret`, `HttpOnly` `SameSite=Strict` sessions, CSRF double-submit + `Origin` checks, one-time Setup Token |
 
 <details>
 <summary>More screenshots (Analytics, Markdown Viewer, Setup Wizard)</summary>

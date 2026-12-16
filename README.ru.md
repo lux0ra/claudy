@@ -14,7 +14,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="Лицензия: AGPL-3.0-only" />
-  <img src="https://img.shields.io/badge/version-2.1.0-18181b?style=flat-square" alt="Версия 2.1.0" />
+  <img src="https://img.shields.io/badge/version-2.1.1-18181b?style=flat-square" alt="Версия 2.1.1" />
   <img src="https://img.shields.io/badge/CI-GitHub%20Actions-18181b?style=flat-square" alt="CI: GitHub Actions" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -46,7 +46,7 @@ Claudy создан для личного использования и само
 | **Управление файлами** | Переименование, поиск, фильтры (тип, хранилище, закреплённые), сортировка, закрепление (защита от автоудаления), индивидуальные сроки, массовые действия и потоковый ZIP (`ZIP Store`) |
 | **Markdown и заметки** | Встроенный Pastebin/Gist, таблицы и чекбоксы GFM, подсветка кода, ленивые Mermaid (`strict`) и KaTeX (`trust: false`), Split-редактор, оглавление |
 | **Медиа и эксплуатация** | Однопоточные миниатюры (защита ≤25 МП + опциональный FFmpeg), пакетная аналитика, алерты заполнения диска (70/85/95%), ежедневные бэкапы SQLite через `VACUUM INTO` |
-| **Безопасность** | Отдельные SHA-256 API-токены, хеширование паролей `scrypt`, `HttpOnly` `SameSite=Strict` сессии, CSRF double-submit + проверка `Origin`, одноразовый Setup Token |
+| **Безопасность** | Отдельные SHA-256 API-токены, хеширование паролей `Argon2id` (`64 MiB`, `t=3`, `p=1`), независимый 32-байтный `SessionSecret`, `HttpOnly` `SameSite=Strict` сессии, CSRF double-submit + проверка `Origin`, одноразовый Setup Token |
 
 <details>
 <summary>Дополнительные скриншоты (Analytics, Markdown Viewer, Setup Wizard)</summary>

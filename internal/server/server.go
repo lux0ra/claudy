@@ -51,10 +51,11 @@ type Server struct {
 	metaCache        *metaCache
 	ociLifecycleWarn bool
 
-	uploadSem    chan struct{}
-	uploadLimit  *ratelimit.Limiter
-	authLimit    *ratelimit.Limiter
-	generalLimit *ratelimit.Limiter
+	uploadSem       chan struct{}
+	uploadLimit     *ratelimit.Limiter
+	authLimit       *ratelimit.Limiter
+	authGlobalLimit *ratelimit.Limiter
+	generalLimit    *ratelimit.Limiter
 }
 
 type Dependencies struct {
@@ -92,6 +93,7 @@ func New(deps Dependencies) *Server {
 		uploadSem:        make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
 		uploadLimit:      ratelimit.New(45, 15),
 		authLimit:        ratelimit.New(10, 5),
+		authGlobalLimit:  ratelimit.New(20, 10),
 		generalLimit:     ratelimit.New(400, 120),
 	}
 

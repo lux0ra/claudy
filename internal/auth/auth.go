@@ -1,19 +1,24 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/scrypt"
 )
 
@@ -22,7 +27,28 @@ const (
 	CSRFCookieName    = "claudy_csrf"
 	CSRFHeaderName    = "X-CSRF-Token"
 	SessionTTL        = 7 * 24 * time.Hour
+
+	// Argon2id parameters tuned for 1 GiB RAM servers (64 MiB, 3 iterations, parallelism 1).
+	Argon2Memory     uint32 = 64 * 1024 // 64 MiB in KiB
+	Argon2Time       uint32 = 3
+	Argon2Threads    uint8  = 1
+	Argon2SaltLength        = 16
+	Argon2KeyLength  uint32 = 32
+
+	// Upper bounds when parsing stored PHC hashes to prevent memory/CPU DoS from malformed entries.
+	minArgon2Memory  uint32 = 8 * 1024   // 8 MiB
+	maxArgon2Memory  uint32 = 256 * 1024 // 256 MiB
+	maxArgon2Time    uint32 = 16
+	maxArgon2Threads uint8  = 4
+	maxPasswordBytes        = 1024
+
+	// DefaultMaxConcurrentHashes caps simultaneous Argon2id/scrypt operations to 1 (64 MiB max) for low-RAM servers.
+	DefaultMaxConcurrentHashes = 1
+	DefaultHashAcquireTimeout  = 2 * time.Second
 )
+
+// ErrHashBusy is returned when all concurrent password hashing slots are occupied.
+var ErrHashBusy = errors.New("password hashing capacity exceeded")
 
 type Manager struct {
 	mu                sync.RWMutex
@@ -31,15 +57,42 @@ type Manager struct {
 	adminPasswordHash string
 	secret            []byte
 	secureCookie      bool
+	hashSem           chan struct{}
+	hashAcquireWait   time.Duration
 }
 
 func NewManager(uploadToken, adminPassword string, secret []byte, secureCookie bool) *Manager {
 	return &Manager{
-		uploadToken:   uploadToken,
-		adminPassword: adminPassword,
-		secret:        secret,
-		secureCookie:  secureCookie,
+		uploadToken:     uploadToken,
+		adminPassword:   adminPassword,
+		secret:          secret,
+		secureCookie:    secureCookie,
+		hashSem:         make(chan struct{}, DefaultMaxConcurrentHashes),
+		hashAcquireWait: DefaultHashAcquireTimeout,
 	}
+}
+
+// SetMaxConcurrentHashes configures the concurrency limit for password hashing operations.
+func (m *Manager) SetMaxConcurrentHashes(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > 8 {
+		n = 8
+	}
+	m.mu.Lock()
+	m.hashSem = make(chan struct{}, n)
+	m.mu.Unlock()
+}
+
+// SetHashAcquireTimeout overrides how long callers wait for a hashing slot before receiving ErrHashBusy.
+func (m *Manager) SetHashAcquireTimeout(d time.Duration) {
+	if d <= 0 {
+		d = DefaultHashAcquireTimeout
+	}
+	m.mu.Lock()
+	m.hashAcquireWait = d
+	m.mu.Unlock()
 }
 
 // Configure updates credentials at runtime (used when loading DB settings or completing Setup Wizard).
@@ -61,6 +114,28 @@ func (m *Manager) Configure(uploadToken, adminPassword, adminPasswordHash string
 	m.secureCookie = secureCookie
 }
 
+// UpdatePasswordHash replaces the stored admin password hash without disturbing active sessions.
+// If an env ADMIN_PASSWORD fallback was configured, it is kept only for explicit env rotation.
+func (m *Manager) UpdatePasswordHash(newHash string) {
+	if newHash == "" {
+		return
+	}
+	m.mu.Lock()
+	m.adminPasswordHash = newHash
+	m.mu.Unlock()
+}
+
+// SessionSecretHex returns the current session signing secret as hex (used to preserve sessions across hash migrations).
+func (m *Manager) SessionSecretHex() string {
+	m.mu.RLock()
+	sec := m.secret
+	m.mu.RUnlock()
+	if len(sec) == 0 {
+		return ""
+	}
+	return hex.EncodeToString(sec)
+}
+
 func ConstantTimeEqual(expected, actual string) bool {
 	if expected == "" || actual == "" {
 		return false
@@ -68,34 +143,141 @@ func ConstantTimeEqual(expected, actual string) bool {
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
 }
 
+// HashToken hashes API tokens using SHA-256 (high-entropy random tokens do not need slow KDFs).
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
+// HashPassword hashes a password using Argon2id (64 MiB, 3 iterations, parallelism 1, 16-byte salt, 32-byte key)
+// and encodes it in standard PHC string format.
 func HashPassword(password string) (string, error) {
-	var salt [16]byte
-	if _, err := rand.Read(salt[:]); err != nil {
-		return "", err
-	}
-	dk, err := scrypt.Key([]byte(password), salt[:], 32768, 8, 1, 32)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("scrypt$%s$%s", hex.EncodeToString(salt[:]), hex.EncodeToString(dk)), nil
+	return hashPasswordWithParams(password, Argon2Memory, Argon2Time, Argon2Threads, Argon2SaltLength, Argon2KeyLength)
 }
 
+func hashPasswordWithParams(password string, memory, iterations uint32, threads uint8, saltLen int, keyLen uint32) (string, error) {
+	if len(password) == 0 {
+		return "", errors.New("password must not be empty")
+	}
+	if len(password) > maxPasswordBytes {
+		return "", errors.New("password exceeds maximum length")
+	}
+	salt := make([]byte, saltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	dk := argon2.IDKey([]byte(password), salt, iterations, memory, threads, keyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version,
+		memory,
+		iterations,
+		threads,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(dk),
+	), nil
+}
+
+type argon2Params struct {
+	version uint32
+	memory  uint32
+	time    uint32
+	threads uint8
+	salt    []byte
+	hash    []byte
+}
+
+func parseArgon2Hash(stored string) (argon2Params, error) {
+	var p argon2Params
+	parts := strings.Split(stored, "$")
+	// Standard PHC string: $argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
+		return p, errors.New("invalid argon2id format")
+	}
+	if !strings.HasPrefix(parts[2], "v=") {
+		return p, errors.New("missing argon2id version")
+	}
+	v, err := strconv.ParseUint(strings.TrimPrefix(parts[2], "v="), 10, 32)
+	if err != nil || uint32(v) != argon2.Version {
+		return p, errors.New("unsupported argon2id version")
+	}
+	p.version = uint32(v)
+
+	var mem, iter, par uint64
+	paramParts := strings.Split(parts[3], ",")
+	if len(paramParts) != 3 {
+		return p, errors.New("invalid argon2id parameters")
+	}
+	if !strings.HasPrefix(paramParts[0], "m=") || !strings.HasPrefix(paramParts[1], "t=") || !strings.HasPrefix(paramParts[2], "p=") {
+		return p, errors.New("invalid argon2id parameter keys")
+	}
+	mem, err = strconv.ParseUint(strings.TrimPrefix(paramParts[0], "m="), 10, 32)
+	if err != nil {
+		return p, errors.New("invalid argon2id memory")
+	}
+	iter, err = strconv.ParseUint(strings.TrimPrefix(paramParts[1], "t="), 10, 32)
+	if err != nil {
+		return p, errors.New("invalid argon2id time")
+	}
+	par, err = strconv.ParseUint(strings.TrimPrefix(paramParts[2], "p="), 10, 8)
+	if err != nil {
+		return p, errors.New("invalid argon2id parallelism")
+	}
+	if uint32(mem) < minArgon2Memory || uint32(mem) > maxArgon2Memory {
+		return p, errors.New("argon2id memory out of allowed bounds")
+	}
+	if uint32(iter) < 1 || uint32(iter) > maxArgon2Time {
+		return p, errors.New("argon2id time out of allowed bounds")
+	}
+	if uint8(par) < 1 || uint8(par) > maxArgon2Threads {
+		return p, errors.New("argon2id parallelism out of allowed bounds")
+	}
+	p.memory = uint32(mem)
+	p.time = uint32(iter)
+	p.threads = uint8(par)
+
+	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
+		return p, errors.New("invalid argon2id salt")
+	}
+	hash, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil || len(hash) < 16 || len(hash) > 64 {
+		return p, errors.New("invalid argon2id hash")
+	}
+	p.salt = salt
+	p.hash = hash
+	return p, nil
+}
+
+// VerifyPassword verifies a password against an Argon2id PHC hash or a legacy scrypt hash.
 func VerifyPassword(stored, password string) bool {
+	if len(password) == 0 || len(password) > maxPasswordBytes {
+		return false
+	}
+	if strings.HasPrefix(stored, "$argon2id$") {
+		p, err := parseArgon2Hash(stored)
+		if err != nil {
+			return false
+		}
+		dk := argon2.IDKey([]byte(password), p.salt, p.time, p.memory, p.threads, uint32(len(p.hash)))
+		return subtle.ConstantTimeCompare(p.hash, dk) == 1
+	}
+	if strings.HasPrefix(stored, "scrypt$") {
+		return verifyLegacyScrypt(stored, password)
+	}
+	return false
+}
+
+func verifyLegacyScrypt(stored, password string) bool {
 	parts := strings.Split(stored, "$")
 	if len(parts) != 3 || parts[0] != "scrypt" {
 		return false
 	}
 	salt, err := hex.DecodeString(parts[1])
-	if err != nil {
+	if err != nil || len(salt) == 0 {
 		return false
 	}
 	expected, err := hex.DecodeString(parts[2])
-	if err != nil {
+	if err != nil || len(expected) == 0 {
 		return false
 	}
 	dk, err := scrypt.Key([]byte(password), salt, 32768, 8, 1, len(expected))
@@ -103,6 +285,119 @@ func VerifyPassword(stored, password string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(expected, dk) == 1
+}
+
+// NeedsRehash reports whether a stored hash should be upgraded to the current Argon2id parameters.
+func NeedsRehash(stored string) bool {
+	if strings.HasPrefix(stored, "scrypt$") {
+		return true
+	}
+	if strings.HasPrefix(stored, "$argon2id$") {
+		p, err := parseArgon2Hash(stored)
+		if err != nil {
+			return false
+		}
+		return p.version != argon2.Version ||
+			p.memory != Argon2Memory ||
+			p.time != Argon2Time ||
+			p.threads != Argon2Threads ||
+			len(p.salt) != Argon2SaltLength ||
+			uint32(len(p.hash)) != Argon2KeyLength
+	}
+	return false
+}
+
+// IsPasswordHash reports whether s looks like a supported password hash format.
+func IsPasswordHash(s string) bool {
+	return strings.HasPrefix(s, "$argon2id$") || strings.HasPrefix(s, "scrypt$")
+}
+
+func (m *Manager) acquireHashSlot(ctx context.Context) (func(), error) {
+	m.mu.RLock()
+	sem := m.hashSem
+	wait := m.hashAcquireWait
+	m.mu.RUnlock()
+
+	if sem == nil {
+		return func() {}, nil
+	}
+
+	// Fast path: non-blocking acquire
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	default:
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-timer.C:
+		return nil, ErrHashBusy
+	case <-ctx.Done():
+		return nil, ErrHashBusy
+	}
+}
+
+// HashPassword hashes a password using Argon2id while respecting the Manager's concurrency limiter.
+func (m *Manager) HashPassword(ctx context.Context, password string) (string, error) {
+	release, err := m.acquireHashSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return HashPassword(password)
+}
+
+// GenerateSessionSecret generates a cryptographically random 32-byte secret for HMAC-SHA256 session signing.
+func GenerateSessionSecret() ([]byte, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// LoadOrCreateSessionSecretFile reads a 32-byte hex-encoded session secret from path,
+// or atomically creates it with 0600 permissions if absent (stored outside SQLite and its backups).
+func LoadOrCreateSessionSecretFile(path string, fallback []byte) ([]byte, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 32 {
+			_ = os.Chmod(path, 0o600)
+			return decoded, nil
+		}
+	}
+	sec := fallback
+	if len(sec) < 32 {
+		var err error
+		sec, err = GenerateSessionSecret()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := WriteSessionSecretFile(path, sec); err != nil {
+		return nil, err
+	}
+	return sec, nil
+}
+
+// WriteSessionSecretFile atomically writes a session secret (hex-encoded) with 0600 permissions.
+func WriteSessionSecretFile(path string, secret []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(secret)+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func GenerateAPIToken() (raw, prefix, hash string, err error) {
@@ -123,15 +418,43 @@ func (m *Manager) CheckUploadToken(token string) bool {
 	return ConstantTimeEqual(expected, token)
 }
 
+// CheckAdminPassword verifies the admin password (backwards-compatible wrapper).
 func (m *Manager) CheckAdminPassword(password string) bool {
+	ok, _, err := m.CheckAdminPasswordContext(context.Background(), password)
+	return err == nil && ok
+}
+
+// CheckAdminPasswordContext verifies the admin password under the concurrency limiter and reports
+// whether the stored password should be transparently migrated to current Argon2id parameters.
+func (m *Manager) CheckAdminPasswordContext(ctx context.Context, password string) (ok bool, needsRehash bool, err error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes {
+		return false, false, nil
+	}
 	m.mu.RLock()
 	plain := m.adminPassword
 	hash := m.adminPasswordHash
 	m.mu.RUnlock()
+
 	if hash != "" {
-		return VerifyPassword(hash, password)
+		release, acqErr := m.acquireHashSlot(ctx)
+		if acqErr != nil {
+			return false, false, acqErr
+		}
+		defer release()
+		if VerifyPassword(hash, password) {
+			return true, NeedsRehash(hash), nil
+		}
+		// Allow seamless rotation if operator updated plaintext ADMIN_PASSWORD in .env
+		if plain != "" && ConstantTimeEqual(plain, password) {
+			return true, true, nil
+		}
+		return false, false, nil
 	}
-	return ConstantTimeEqual(plain, password)
+	// Legacy plaintext ADMIN_PASSWORD from .env: verify and trigger one-time migration to Argon2id
+	if ConstantTimeEqual(plain, password) {
+		return true, true, nil
+	}
+	return false, false, nil
 }
 
 func (m *Manager) IssueSession(w http.ResponseWriter) (string, error) {

@@ -144,6 +144,7 @@ func Open(path string) (*DB, error) {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+	_ = os.Chmod(path, 0o600)
 	d := &DB{sql: sqldb, path: path}
 	if err := d.migrate(); err != nil {
 		_ = sqldb.Close()
@@ -1023,6 +1024,11 @@ func (d *DB) SetSetting(ctx context.Context, key, value string) error {
 INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		key, value, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (d *DB) DeleteSetting(ctx context.Context, key string) error {
+	_, err := d.sql.ExecContext(ctx, `DELETE FROM app_settings WHERE key = ?`, key)
 	return err
 }
 

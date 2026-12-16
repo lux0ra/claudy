@@ -32,6 +32,9 @@ bash deploy.sh /path/to/ssh.key your.server.ip amd64
 
 ## Ручной откат и восстановление базы
 
+> [!NOTE]
+> Начиная с **v2.1.1**, хеши паролей администратора автоматически мигрируют на **Argon2id** (`$argon2id$...`) при успешном входе, а ключ подписи сессий хранится отдельно в `SESSION_SECRET_FILE` (`./data/session.key`, права `0600`) вне SQLite и её бэкапов. При откате установки Setup Wizard на **v2.1.0** после входа в v2.1.1 обязательно восстанавливайте резервную копию SQLite вместе с `claudy.prev`, чтобы v2.1.0 получила исходный `scrypt`-хеш. Установки с `ADMIN_PASSWORD` в `.env` совместимы при откате автоматически.
+
 ```bash
 sudo systemctl stop claudy
 cp /var/lib/claudy/backups/db.<TIMESTAMP>.db /var/lib/claudy/claudy.db

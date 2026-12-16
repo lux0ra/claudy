@@ -2,8 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -129,8 +128,9 @@ func main() {
 	}
 
 	authMgr := auth.NewManager(cfg.UploadToken, cfg.AdminPassword, cfg.SessionSecret, cfg.IsHTTPS())
+	authMgr.SetMaxConcurrentHashes(cfg.MaxConcurrentHashes)
 	if cfg.AdminPasswordHash != "" {
-		authMgr.Configure(cfg.UploadToken, "", cfg.AdminPasswordHash, cfg.SessionSecret, cfg.IsHTTPS())
+		authMgr.Configure(cfg.UploadToken, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionSecret, cfg.IsHTTPS())
 	}
 
 	statsCollector := sysstats.NewCollector(localStore.BaseDir())
@@ -217,7 +217,35 @@ func main() {
 
 func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Config) {
 	settings, err := database.GetAllSettings(ctx)
-	if err != nil || len(settings) == 0 {
+	if err != nil {
+		return
+	}
+	if settings == nil {
+		settings = map[string]string{}
+	}
+
+	// Independent persistent 32-byte SessionSecret stored outside SQLite and its backups (0600 file).
+	// Explicit SESSION_SECRET env var always takes precedence.
+	if !cfg.SessionSecretFromEnv {
+		var legacyDBSecret []byte
+		if hexSec := settings["session_secret"]; hexSec != "" {
+			if decoded, decErr := hex.DecodeString(hexSec); decErr == nil && len(decoded) >= 32 {
+				legacyDBSecret = decoded
+			}
+		}
+		fallback := legacyDBSecret
+		if len(fallback) < 32 {
+			fallback = cfg.SessionSecret
+		}
+		if loadedSec, secErr := auth.LoadOrCreateSessionSecretFile(cfg.SessionSecretFile, fallback); secErr == nil && len(loadedSec) >= 32 {
+			cfg.SessionSecret = loadedSec
+			if legacyDBSecret != nil {
+				_ = database.DeleteSetting(ctx, "session_secret")
+			}
+		}
+	}
+
+	if len(settings) == 0 {
 		return
 	}
 	if settings["setup_completed"] == "true" && cfg.SetupMode {
@@ -228,10 +256,10 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 		}
 		if v := settings["admin_password_hash"]; v != "" {
 			cfg.AdminPasswordHash = v
-			mac := hmac.New(sha256.New, []byte(v))
-			mac.Write([]byte("claudy-session-key-v2"))
-			cfg.SessionSecret = mac.Sum(nil)
 		}
+	} else if cfg.AdminPasswordHash == "" && settings["admin_password_hash"] != "" {
+		// Load migrated Argon2id hash even when .env ADMIN_PASSWORD is present (kept as rotation fallback).
+		cfg.AdminPasswordHash = settings["admin_password_hash"]
 	}
 	if os.Getenv("STORAGE_MODE") == "" && settings["storage_mode"] != "" {
 		cfg.StorageMode = settings["storage_mode"]
