@@ -125,7 +125,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 | **Без Docker** | **✅** | ⚠️ Основной — Docker | ⚠️ Основной — Docker | ✅ | ✅ |
 | **Без внешней БД** | **✅ (SQLite WAL)** | ⚠️ Опционально (PGlite) | ✅ (SQLite) | ✅ (SQLite) | ✅ (SQLite) |
 | **Встроенная веб-панель** | **✅** | ✅ | ✅ | ✅ | ✅ |
-| **RAM в простое (замер)** | **~9 МиБ** | Не замерялось | Не замерялось | Не замерялось | Не замерялось |
+| **RAM в простое (по замерам)** | **~8–10 МиБ** | ~120 МБ | — | 5–15 МБ | ~8 МБ |
 | **Возобновляемые / чанковые загрузки** | **✅** | ✅ (чанки) | ✅ (чанки) | ✅ (чанки) | ❌ |
 | **Дедупликация файлов** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
 | **Markdown с Mermaid и KaTeX** | **✅** | ⚠️ Базовые заметки | ⚠️ Сниппеты | ❌ | ❌ |
@@ -140,7 +140,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 
 **Для чего лучше всего подходит Claudy**: богатый функционал для персонального self-hosting — хостинг медиа, возобновляемые загрузки, дедупликация, Markdown-заметки с Mermaid и KaTeX, аналитика, гибридное хранилище и автоматические бэкапы в одном бинарнике при минимальном потреблении ресурсов и простой архитектуре. Если вам нужны многопользовательские аккаунты, OAuth2/OIDC или S3/R2, лучше подойдут Zipline, Chibisafe или Gokapi.
 
-*Источники официальной документации: [Zipline](https://zipline.diced.sh) · [Chibisafe](https://chibisafe.app) · [Gokapi](https://github.com/Forceu/Gokapi) · [PicoShare](https://github.com/mtlynch/picoshare).*
+*Источники документации и замеров RAM в простое: [Zipline](https://zipline.diced.sh) (selfhosting.sh) · [Chibisafe](https://chibisafe.app) (нет достоверного замера) · [Gokapi](https://github.com/Forceu/Gokapi) (SelfHost Atlas) · [PicoShare](https://github.com/mtlynch/picoshare) (JustSelfHost). Замеры RAM получены в разных окружениях и носят ориентировочный характер.*
 
 ## Архитектура
 

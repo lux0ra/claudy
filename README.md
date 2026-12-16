@@ -125,7 +125,7 @@ Feature and deployment comparison based on official documentation:
 | **No Docker required** | **✅** | ⚠️ Docker primary | ⚠️ Docker primary | ✅ | ✅ |
 | **No external DB required** | **✅ (SQLite WAL)** | ⚠️ Optional (PGlite) | ✅ (SQLite) | ✅ (SQLite) | ✅ (SQLite) |
 | **Built-in web dashboard** | **✅** | ✅ | ✅ | ✅ | ✅ |
-| **Idle RAM (measured)** | **~9 MiB** | Not benchmarked | Not benchmarked | Not benchmarked | Not benchmarked |
+| **Idle RAM (reported)** | **~8–10 MiB** | ~120 MB | — | 5–15 MB | ~8 MB |
 | **Resumable / chunked uploads** | **✅** | ✅ (chunked) | ✅ (chunked) | ✅ (chunked) | ❌ |
 | **File deduplication** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
 | **Markdown + Mermaid & KaTeX** | **✅** | ⚠️ Basic pastes | ⚠️ Snippets | ❌ | ❌ |
@@ -140,7 +140,7 @@ Feature and deployment comparison based on official documentation:
 
 **Where Claudy fits best**: Claudy focuses on rich personal self-hosting — combining media hosting, resumable uploads, deduplication, Markdown/Mermaid/KaTeX pastes, analytics, hybrid storage, and automated backups in a single binary with minimal resource usage and simple maintenance. If you need multi-tenant user accounts, OAuth2/OIDC, or S3/R2 storage, Zipline, Chibisafe, or Gokapi may be a better fit.
 
-*Official documentation sources: [Zipline](https://zipline.diced.sh) · [Chibisafe](https://chibisafe.app) · [Gokapi](https://github.com/Forceu/Gokapi) · [PicoShare](https://github.com/mtlynch/picoshare).*
+*Official documentation & public idle RAM sources: [Zipline](https://zipline.diced.sh) (idle RAM: selfhosting.sh) · [Chibisafe](https://chibisafe.app) (no verified idle benchmark) · [Gokapi](https://github.com/Forceu/Gokapi) (idle RAM: SelfHost Atlas) · [PicoShare](https://github.com/mtlynch/picoshare) (idle RAM: JustSelfHost). Idle RAM figures come from different environments and should be treated as approximate.*
 
 ## Architecture
 
