@@ -13,10 +13,13 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.ru.md">Русский</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/lux0ra/claudy/releases/latest"><strong>Download</strong></a> ·
   <a href="#quick-start"><strong>Quick Start</strong></a> ·
-  <a href="docs/INSTALL.md"><strong>Documentation</strong></a> ·
-  <a href="README.ru.md">Русский</a>
+  <a href="docs/INSTALL.md"><strong>Documentation</strong></a>
 </p>
 
 <p align="center">
@@ -59,7 +62,8 @@ Claudy gives you a private, self-hosted home for screenshots, screen recordings,
 
 </details>
 
-## Quick Start
+<a id="quick-start"></a>
+## ⚡ Quick Start
 
 Install the prebuilt static binary from [GitHub Releases](https://github.com/lux0ra/claudy/releases/latest) — **Go and Node.js are not required on the server**.
 
@@ -84,7 +88,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 
 Put Caddy (or Nginx) in front of `127.0.0.1:8081` for HTTPS, then open `https://your-domain/setup` to finish setup in the browser — or configure `/var/lib/claudy/.env` directly for headless deployment. See the [Installation Guide](docs/INSTALL.md) for Caddy config and client integrations.
 
-## Storage Modes
+## 📦 Storage Modes
 
 Claudy starts in `local` mode by default and does not initialize any cloud SDK unless you opt in:
 

@@ -13,10 +13,13 @@
 </p>
 
 <p align="center">
+  <a href="README.md">English</a> · <strong>Русский</strong>
+</p>
+
+<p align="center">
   <a href="https://github.com/lux0ra/claudy/releases/latest"><strong>Скачать</strong></a> ·
   <a href="#быстрый-старт"><strong>Быстрый старт</strong></a> ·
-  <a href="docs/ru/INSTALL.md"><strong>Документация</strong></a> ·
-  <a href="README.md">English</a>
+  <a href="docs/ru/INSTALL.md"><strong>Документация</strong></a>
 </p>
 
 <p align="center">
@@ -59,7 +62,8 @@ Claudy — это приватная self-hosted платформа для ск�
 
 </details>
 
-## Быстрый старт
+<a id="быстрый-старт"></a>
+## ⚡ Быстрый старт
 
 Установите готовый статический бинарник из [GitHub Releases](https://github.com/lux0ra/claudy/releases/latest) — **Go и Node.js на сервере не требуются**.
 
@@ -84,7 +88,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 
 Настройте Caddy (или Nginx) перед `127.0.0.1:8081` для HTTPS и откройте `https://ваш-домен/setup` — либо задайте параметры напрямую в `/var/lib/claudy/.env` для автоматической настройки. Подробности см. в [Руководстве по установке](docs/ru/INSTALL.md).
 
-## Режимы хранения
+## 📦 Режимы хранения
 
 По умолчанию Claudy запускается в режиме `local` и не инициализирует облачные SDK без вашего выбора:
 
