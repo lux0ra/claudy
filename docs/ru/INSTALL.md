@@ -2,28 +2,28 @@
 
 [English](../INSTALL.md) · **Русский**
 
-Claudy работает на любом Linux VPS (Ubuntu, Debian, Rocky, Alma, Fedora) с архитектурой **AMD64** или **ARM64** как один статический бинарник — без Docker и без Node.js на сервере.
+Claudy работает на любом Linux VPS (Ubuntu, Debian, Rocky, Alma, Fedora) с архитектурой **AMD64** или **ARM64** как один статический бинарник — без Docker, Go и Node.js на сервере.
 
-## 1. Сборка статического бинарника
+## 1. Скачайте и проверьте готовый бинарник
 
-Выполняется локально (требуется Go 1.26+ и Node.js 22+):
+Выполните на вашем Linux-сервере:
 
 ```bash
-cd web && npm ci && npm run build && cd ..
+# Укажите amd64 или arm64 в зависимости от архитектуры сервера
+ARCH=amd64
 
-# Linux AMD64
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy .
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
+curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
 
-# Linux ARM64
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy .
+# Проверьте SHA-256 контрольную сумму
+sha256sum -c checksums.txt --ignore-missing
 ```
 
-## 2. Установка на Linux-сервер
-
-Скопируйте `claudy` и `install.sh` на сервер и выполните:
+## 2. Установите как systemd-сервис
 
 ```bash
-sudo bash install.sh ./claudy
+sudo bash install.sh "./claudy-linux-${ARCH}"
 ```
 
 Скрипт `install.sh` автоматически:
@@ -85,3 +85,19 @@ sudo systemctl restart claudy
 
 - **MacShot**: URL `POST https://ваш-домен/api/upload`, заголовок `X-Upload-Token: <токен>`, поле `file`, шаблон ссылки `{json:url}`.
 - **OBS Studio (macOS)**: добавьте `scripts/obs-luxora-cdn.lua` в **Инструменты → Скрипты**, укажите `https://ваш-домен/api/upload` и токен загрузки.
+
+## Сборка из исходников
+
+Нужна только для разработки или собственных сборок (требуются **Go 1.26+** и **Node.js 22+** на локальной сборочной машине — на сервере они не нужны):
+
+```bash
+git clone https://github.com/lux0ra/claudy.git
+cd claudy
+cd web && npm ci && npm run build && cd ..
+
+# Linux AMD64
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy-linux-amd64 .
+
+# Linux ARM64
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy-linux-arm64 .
+```

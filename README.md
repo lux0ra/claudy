@@ -5,48 +5,45 @@
 <h1 align="center">Claudy</h1>
 
 <p align="center">
-  Minimalist self-hosted file host, media CDN, and Markdown/code pastebin in a single Go binary.
+  <strong>Your files. Your server. Minimal footprint.</strong>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.ru.md">Русский</a>
+  Lightweight self-hosted file sharing, media hosting, and Markdown paste platform in a single Go binary.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
+  <a href="https://github.com/lux0ra/claudy/releases/latest"><strong>Download</strong></a> ·
+  <a href="#quick-start"><strong>Quick Start</strong></a> ·
+  <a href="docs/INSTALL.md"><strong>Documentation</strong></a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/version-2.1.2-18181b?style=flat-square" alt="Version 2.1.2" />
-  <img src="https://img.shields.io/badge/CI-GitHub%20Actions-18181b?style=flat-square" alt="CI: GitHub Actions" />
+  <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
 </p>
+
+| `~9 MiB` idle RAM | `~20 MiB` single binary | No Docker required | No external database |
+| :---: | :---: | :---: | :---: |
+| Measured on 1 GB RAM VPS | Go backend + embedded Svelte 5 UI | Native systemd binary on Linux | Embedded SQLite WAL |
 
 <p align="center">
   <img src="docs/assets/admin.png" alt="Claudy Admin Dashboard" width="100%" />
 </p>
 
----
+## What Claudy Does
 
-## Why Claudy
+Claudy gives you a private, self-hosted home for screenshots, screen recordings, arbitrary files, and Markdown notes — designed to run comfortably on modest Linux VPS instances without containers or external database servers.
 
-Claudy is built for personal and self-hosted use on modest hardware — including 1 GB RAM VPS instances without swap.
-
-- **Minimal memory footprint** — measured **8.8 MiB RAM** idle (peak **29.5 MiB** during concurrent uploads and FFmpeg thumbnail generation) on an Oracle E2.1.Micro (951 MiB RAM, no swap).
-- **Single static Go binary** — the Svelte 5 frontend is compiled and embedded via `go:embed`. No Docker, no Redis, no PostgreSQL, and no server-side Node.js.
-- **Simple self-hosted setup** — drop the binary on any Linux AMD64 or ARM64 server, run `install.sh`, and configure via the web Setup Wizard or `.env`.
-- **Flexible storage** — runs purely on local disk by default, with optional Oracle Object Storage or Hybrid mode.
-- **Short links, media, and Markdown** — 12-character Base62 URLs (`/{id}` viewer, `/{id}.{ext}` direct file), HTTP Range video seeking, resumable uploads up to 2 GB, and a GFM + Mermaid + KaTeX viewer/editor.
-
-## Features
-
-| Category | Capabilities |
-|---|---|
-| **Files & Links** | Any file type up to 2 GB, 12-char Base62 short links, HTTP Range / ETag / 304, safe `attachment` + `sandbox` CSP for active formats (`.html`, `.svg`) |
-| **Uploads** | Multipart `/api/upload` (MacShot, OBS, CLI), resumable chunked `/api/uploads/*`, drag-and-drop, `Cmd/Ctrl + V` paste, client & server concurrency caps |
-| **Storage** | `local`, `object` (OCI), and `hybrid` modes, SHA-256 deduplication, live SSD ↔ OCI migration without changing URLs, disk free-space reserve |
-| **File Management** | Rename, search, type/storage/pinned filters, sorting, pinning (excluded from auto-delete), custom retention, bulk actions, streaming ZIP (`ZIP Store`) |
-| **Markdown & Notes** | Built-in Pastebin/Gist, GFM tables & checkboxes, syntax highlighting, lazy-loaded Mermaid (`strict`) & KaTeX (`trust: false`), Split live editor, TOC |
-| **Media & Ops** | Single-worker thumbnails (≤25 MP guard + optional FFmpeg), batched analytics, storage fill alerts (70/85/95%), daily `VACUUM INTO` SQLite backups |
-| **Security** | Scoped SHA-256 API tokens, `Argon2id` password hashing (`32 MiB`, `t=3`, `p=1`), independent 32-byte `SessionSecret`, `HttpOnly` `SameSite=Strict` sessions, CSRF double-submit + `Origin` checks, one-time Setup Token |
+- **Share any file with short links** — upload images, videos, archives, PDFs, or binaries up to 2 GB and get clean 12-character Base62 links (`/{id}` viewer page and `/{id}.{ext}` direct file).
+- **Smooth media playback** — instant video seeking via HTTP Range requests, ETag / `304 Not Modified` caching, and optional background thumbnails (images up to 25 MP and video frames via FFmpeg).
+- **Upload from anywhere** — drag-and-drop in the web dashboard, clipboard paste (`Cmd/Ctrl + V`), resumable chunked uploads for large files, or direct API uploads from MacShot, OBS Studio, ShareX, and CLI tools.
+- **Built-in Markdown & code pastes** — write or upload `.md` notes with a live Split editor, GitHub Flavored Markdown tables and task lists, syntax highlighting, and lazy-loaded Mermaid diagrams and KaTeX math.
+- **Organize and protect your data** — search, filter, pin important files against auto-expiry, set custom retention per file, download multiple files as a streaming ZIP, deduplicate identical uploads by SHA-256, and run daily verified SQLite backups.
+- **Practical security defaults** — `Argon2id` password hashing (`32 MiB`, `t=3`, `p=1`) with concurrency and rate limits, an independent 32-byte `SessionSecret` stored outside SQLite backups, `HttpOnly` `SameSite=Strict` cookies, CSRF protection, and scoped SHA-256 API tokens.
 
 <details>
 <summary>More screenshots (Analytics, Markdown Viewer, Setup Wizard)</summary>
@@ -62,45 +59,71 @@ Claudy is built for personal and self-hosted use on modest hardware — includin
 
 </details>
 
-## System Requirements
+## Quick Start
 
-- **OS**: Linux (Ubuntu, Debian, Rocky, Alma, Fedora) — `amd64` or `arm64`.
-- **RAM**: 256 MiB+ available (tested on 951 MiB RAM without swap).
-- **Reverse Proxy**: Caddy (recommended for automatic HTTPS) or Nginx.
-- **Optional**: `ffmpeg` + `ffprobe` for video thumbnails and duration metadata.
-- **Build from source** (local machine only): Go 1.26+ and Node.js 22+.
-
-## ⚡ Quick Start
-
-Build a static binary locally (no Node.js required on the server):
+Install the prebuilt static binary from [GitHub Releases](https://github.com/lux0ra/claudy/releases/latest) — **Go and Node.js are not required on the server**.
 
 ```bash
-cd web && npm ci && npm run build && cd ..
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy .
-```
+# 1. Pick your server architecture: amd64 or arm64
+ARCH=amd64
 
-Copy `claudy` and `install.sh` to your Linux server and install:
+# 2. Download the latest release binary, checksums, and installer
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
+curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
 
-```bash
-sudo bash install.sh ./claudy
+# 3. Verify SHA-256 checksum
+sha256sum -c checksums.txt --ignore-missing
+
+# 4. Install systemd service (creates user, /opt/claudy, /var/lib/claudy)
+sudo bash install.sh "./claudy-linux-${ARCH}"
+
+# 5. View the one-time Setup Token for first-run configuration
 sudo journalctl -u claudy -n 20 --no-pager
 ```
 
-> [!TIP]
-> On first launch without `.env` credentials, Claudy prints a one-time **Setup Token** to the systemd journal. Open `https://your-domain/setup` behind Caddy to finish setup, or configure `.env` directly for headless installation.
+Put Caddy (or Nginx) in front of `127.0.0.1:8081` for HTTPS, then open `https://your-domain/setup` to finish setup in the browser — or configure `/var/lib/claudy/.env` directly for headless deployment. See the [Installation Guide](docs/INSTALL.md) for Caddy config and client integrations.
 
 ## Storage Modes
 
-Claudy supports three storage modes controlled via `STORAGE_MODE` or the Setup Wizard:
+Claudy starts in `local` mode by default and does not initialize any cloud SDK unless you opt in:
 
-| Mode | Where Files Live | Cloud Account Required | Best For |
+| Mode | File Storage | Cloud Account | Typical Use |
 |---|---|---|---|
-| `local` *(default)* | Local SSD / HDD / mounted volume | No (OCI SDK not initialized) | Standard Linux VPS |
-| `object` | Oracle Cloud Object Storage | Yes (Instance Principal or OCI Config) | Small-disk instances |
-| `hybrid` | Local SSD + Oracle Object Storage | Yes | Fast local video streaming + OCI for images |
+| `local` *(default)* | Local SSD / HDD / mounted volume | Not required | Standard Linux VPS or homelab |
+| `object` | Oracle Cloud Object Storage | Required (Instance Principal or OCI Config) | Small-disk instances |
+| `hybrid` | Local disk + Oracle Object Storage | Required | Local video streaming + OCI for screenshots |
 
 > [!NOTE]
-> Even in `object` mode, local disk is still used for the SQLite WAL database, temporary resumable upload buffers, and thumbnails.
+> Even in `object` mode, local disk is used for the SQLite WAL database, temporary resumable upload chunks, and thumbnails. Files can be moved between local disk and OCI in `hybrid` mode without changing public URLs.
+
+## Performance & Footprint (v2.1.2)
+
+All measurements below were collected on an **Oracle Cloud E2.1.Micro** instance (`2 vCPU AMD EPYC`, `951 MiB RAM`, `0 swap`, Ubuntu 26.04 LTS, SQLite WAL, hybrid storage):
+
+| Workload | Scope | Measured RAM / Latency | Notes |
+|---|---|---|---|
+| **Idle** | Full application (`systemd`) | **7.9 – 9.3 MiB RSS** | After startup and after natural Go memory scavenging |
+| **Regular API & streaming uploads** | Full application (`systemd`) | **~9 – 25 MiB RSS** | 64 KB pooled buffers (`sync.Pool`); large files up to 2 GB stream to disk without buffering in RAM |
+| **Image & video thumbnails** | Full application (`systemd`) | **29.5 MiB peak RSS** | Single-worker queue, ≤25 MP image guard, optional FFmpeg |
+| **Argon2id login** (`m=32 MiB, t=3, p=1`) | Isolated process benchmark | **67.5 MiB peak RSS**, **245 ms** avg | `31.3 MiB` after 5 min idle, `3.4 MiB` after 15 min idle (no forced GC); `MAX_CONCURRENT_HASHES=1` bounds concurrent login RAM |
+
+- **Binary & frontend**: `~20 MiB` static Linux binary (`CGO_ENABLED=0`), `51 KB` gzipped main frontend bundle (Markdown, Mermaid, KaTeX, Analytics, Settings, and Setup Wizard are lazy-loaded).
+- **System requirements**: Linux `amd64` or `arm64`, reverse proxy (Caddy or Nginx) for HTTPS, optional `ffmpeg`/`ffprobe` for video thumbnails. Tested on `951 MiB` RAM without swap; `256 MiB` RAM is a preliminary estimate and has not been benchmarked directly.
+
+## How Claudy Compares
+
+Architectural comparison based on each project's official documentation (focusing on stack, dependencies, and design trade-offs rather than synthetic benchmarks):
+
+| Project | Stack | Database | Primary Deployment | Storage Backends | Auth & Focus |
+|---|---|---|---|---|---|
+| **Claudy** | Go + Svelte 5 (embedded) | SQLite WAL (metadata) | Single static binary / systemd | Local disk, Oracle Object Storage (hybrid) | Single-admin + scoped API tokens; media viewer, resumable uploads, Markdown + Mermaid/KaTeX pastes |
+| **Zipline** | Node.js + Next.js | PostgreSQL (external) | Docker Compose | Local disk, S3-compatible | Multi-user, OAuth2, 2FA; ShareX/Flameshot, URL shortener, folders, image compression |
+| **Chibisafe** | TypeScript / Node.js + Next.js | SQLite (embedded) | Docker / Docker Compose | Local disk, S3-compatible | Multi-user, JWT, API keys; albums/vaults, chunked uploads, ShareX |
+| **Gokapi** | Go | SQLite (embedded) | Single binary or Docker | Local disk, S3-compatible | Multi-user / OIDC; expiring download links (time/download count), encryption at rest |
+| **PicoShare** | Go | SQLite (files + metadata) | Docker or Go binary | SQLite file (+ optional Litestream) | Shared secret (single admin); minimalist direct links with no size/type limits |
+
+**Claudy's current trade-offs**: Claudy is intentionally designed for single-admin personal or homelab servers rather than multi-tenant user management (no OAuth2/multi-user accounts), and currently supports local disk and Oracle Object Storage rather than S3/R2.
 
 ## Architecture
 
@@ -114,8 +137,18 @@ flowchart LR
   Claudy -. "object / hybrid" .-> OCI["Oracle Object Storage"]
 ```
 
-- **Streaming I/O**: Large uploads (up to 2 GB) stream directly to disk temp files via pooled 64 KB buffers (`sync.Pool`) while computing SHA-256 on the fly — never buffered in RAM or `/tmp` (`tmpfs`).
-- **Measured Production Footprint**: `8.8 MiB` idle RAM (`9.1 MiB` peak during normal API activity; `29.5 MiB` peak during image + FFmpeg video thumbnailing), `20 MB` self-contained Linux binary (`CGO_ENABLED=0`), `51 KB` gzipped main frontend bundle with lazy-loaded Markdown, Mermaid, KaTeX, Analytics, Settings, and Setup chunks.
+## Building from Source
+
+Building from source is only needed for development or custom patches (requires **Go 1.26+** and **Node.js 22+** on your build machine):
+
+```bash
+git clone https://github.com/lux0ra/claudy.git
+cd claudy
+cd web && npm ci && npm run build && cd ..
+
+# Linux AMD64 (or GOARCH=arm64)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy .
+```
 
 ## Documentation
 
@@ -125,13 +158,10 @@ flowchart LR
 - [Upgrade, Backup & Rollback Guide](docs/UPGRADE.md)
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
-
-## Contributing
-
-Contributions focused on reliability, security, and low resource usage are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
 Claudy Server is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. See [LICENSE](LICENSE) for the full text.
 
-If you run a modified version of Claudy over a network, you must make the corresponding source code available under Section 13 of the AGPL-3.0. Set `SOURCE_URL` in `.env` to display a link to your source repository in the web footer.
+If you run a modified version of Claudy over a network, Section 13 of the AGPL-3.0 requires making the corresponding source code available. You can set `SOURCE_URL` in `.env` to show a link to your source repository in the web footer.

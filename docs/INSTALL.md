@@ -2,28 +2,28 @@
 
 **English** · [Русский](ru/INSTALL.md)
 
-Claudy runs on any Linux VPS (Ubuntu, Debian, Rocky, Alma, Fedora) on **AMD64** or **ARM64** as a single static binary — without Docker or server-side Node.js.
+Claudy runs on any Linux VPS (Ubuntu, Debian, Rocky, Alma, Fedora) on **AMD64** or **ARM64** as a single static binary — without Docker, Go, or Node.js on the server.
 
-## 1. Build the Static Binary
+## 1. Download & Verify the Prebuilt Binary
 
-Run on your local machine (Go 1.26+ and Node.js 22+):
+Run on your Linux server:
 
 ```bash
-cd web && npm ci && npm run build && cd ..
+# Set amd64 or arm64 for your server architecture
+ARCH=amd64
 
-# Linux AMD64
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy .
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
+curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
 
-# Linux ARM64
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy .
+# Verify SHA-256 checksum
+sha256sum -c checksums.txt --ignore-missing
 ```
 
-## 2. Install on the Linux Server
-
-Copy `claudy` and `install.sh` to the server, then run:
+## 2. Install as a systemd Service
 
 ```bash
-sudo bash install.sh ./claudy
+sudo bash install.sh "./claudy-linux-${ARCH}"
 ```
 
 `install.sh` performs the following automatically:
@@ -85,3 +85,19 @@ sudo systemctl restart claudy
 
 - **MacShot**: Endpoint `POST https://your-domain/api/upload`, header `X-Upload-Token: <token>`, multipart field `file`, URL template `{json:url}`.
 - **OBS Studio (macOS)**: Load `scripts/obs-luxora-cdn.lua` in **Tools → Scripts**, set URL to `https://your-domain/api/upload` and your token.
+
+## Building from Source
+
+Only needed for development or custom builds (requires **Go 1.26+** and **Node.js 22+** on your local build machine — never on the production server):
+
+```bash
+git clone https://github.com/lux0ra/claudy.git
+cd claudy
+cd web && npm ci && npm run build && cd ..
+
+# Linux AMD64
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy-linux-amd64 .
+
+# Linux ARM64
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy-linux-arm64 .
+```
