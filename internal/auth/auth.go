@@ -28,8 +28,8 @@ const (
 	CSRFHeaderName    = "X-CSRF-Token"
 	SessionTTL        = 7 * 24 * time.Hour
 
-	// Argon2id parameters tuned for 1 GiB RAM servers (64 MiB, 3 iterations, parallelism 1).
-	Argon2Memory     uint32 = 64 * 1024 // 64 MiB in KiB
+	// Argon2id parameters tuned for 1 GiB RAM servers (32 MiB, 3 iterations, parallelism 1).
+	Argon2Memory     uint32 = 32 * 1024 // 32 MiB in KiB
 	Argon2Time       uint32 = 3
 	Argon2Threads    uint8  = 1
 	Argon2SaltLength        = 16
@@ -42,7 +42,7 @@ const (
 	maxArgon2Threads uint8  = 4
 	maxPasswordBytes        = 1024
 
-	// DefaultMaxConcurrentHashes caps simultaneous Argon2id/scrypt operations to 1 (64 MiB max) for low-RAM servers.
+	// DefaultMaxConcurrentHashes caps simultaneous Argon2id/scrypt operations to 1 (32 MiB max) for low-RAM servers.
 	DefaultMaxConcurrentHashes = 1
 	DefaultHashAcquireTimeout  = 2 * time.Second
 )
@@ -149,7 +149,7 @@ func HashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// HashPassword hashes a password using Argon2id (64 MiB, 3 iterations, parallelism 1, 16-byte salt, 32-byte key)
+// HashPassword hashes a password using Argon2id (32 MiB, 3 iterations, parallelism 1, 16-byte salt, 32-byte key)
 // and encodes it in standard PHC string format.
 func HashPassword(password string) (string, error) {
 	return hashPasswordWithParams(password, Argon2Memory, Argon2Time, Argon2Threads, Argon2SaltLength, Argon2KeyLength)
@@ -287,7 +287,8 @@ func verifyLegacyScrypt(stored, password string) bool {
 	return subtle.ConstantTimeCompare(expected, dk) == 1
 }
 
-// NeedsRehash reports whether a stored hash should be upgraded to the current Argon2id parameters.
+// NeedsRehash reports whether a stored hash is weaker than the current Argon2id parameters.
+// Stronger hashes (e.g. m=65536) are never automatically downgraded.
 func NeedsRehash(stored string) bool {
 	if strings.HasPrefix(stored, "scrypt$") {
 		return true
@@ -298,11 +299,11 @@ func NeedsRehash(stored string) bool {
 			return false
 		}
 		return p.version != argon2.Version ||
-			p.memory != Argon2Memory ||
-			p.time != Argon2Time ||
-			p.threads != Argon2Threads ||
-			len(p.salt) != Argon2SaltLength ||
-			uint32(len(p.hash)) != Argon2KeyLength
+			p.memory < Argon2Memory ||
+			p.time < Argon2Time ||
+			p.threads < Argon2Threads ||
+			len(p.salt) < Argon2SaltLength ||
+			uint32(len(p.hash)) < Argon2KeyLength
 	}
 	return false
 }

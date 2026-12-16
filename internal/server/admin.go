@@ -209,6 +209,68 @@ func (s *Server) handleAdminMe(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// POST /api/admin/auth/rehash explicitly re-hashes the admin's current password with the active
+// Argon2id defaults (32 MiB, t=3, p=1) after re-verifying the current password, without changing it.
+func (s *Server) handleAdminRehashPassword(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
+	if !s.authLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
+		w.Header().Set("Retry-After", "60")
+		jsonError(w, http.StatusTooManyRequests, "Too many authentication attempts")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Password == "" {
+		jsonError(w, http.StatusBadRequest, "Current password is required")
+		return
+	}
+
+	ok, _, err := s.auth.CheckAdminPasswordContext(r.Context(), body.Password)
+	if err != nil {
+		if errors.Is(err, auth.ErrHashBusy) {
+			w.Header().Set("Retry-After", "2")
+			jsonError(w, http.StatusTooManyRequests, "Authentication server busy, please retry")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Authentication error")
+		return
+	}
+	if !ok {
+		s.logger.Warn("admin rehash rejected: invalid current password", "ip", ip)
+		jsonError(w, http.StatusUnauthorized, "Invalid current password")
+		return
+	}
+
+	newHash, err := s.auth.HashPassword(r.Context(), body.Password)
+	if err != nil {
+		if errors.Is(err, auth.ErrHashBusy) {
+			w.Header().Set("Retry-After", "2")
+			jsonError(w, http.StatusTooManyRequests, "Authentication server busy, please retry")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Failed hashing password")
+		return
+	}
+
+	if err := s.db.SetSetting(r.Context(), "admin_password_hash", newHash); err != nil {
+		jsonError(w, http.StatusInternalServerError, "Failed saving password hash")
+		return
+	}
+	s.auth.UpdatePasswordHash(newHash)
+	s.logger.Info("admin password hash explicitly rehashed to current argon2id parameters", "ip", ip)
+	jsonReply(w, http.StatusOK, map[string]any{
+		"rehashed":   true,
+		"algorithm":  "argon2id",
+		"memory_kib": auth.Argon2Memory,
+		"time":       auth.Argon2Time,
+		"threads":    auth.Argon2Threads,
+	})
+}
+
 func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))

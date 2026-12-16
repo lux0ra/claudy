@@ -66,3 +66,4 @@ curl -X POST https://files.example.com/api/upload \
 - **Мониторинг**: `GET /api/admin/stats`, `GET /api/admin/analytics?range=24h|7d|30d`
 - **Хранилище**: `GET /api/admin/storage`, `PATCH /api/admin/storage`, `POST /api/admin/storage/oci/discover`, `POST /api/admin/storage/oci/test`
 - **Токены и бэкапы**: `GET/POST /api/admin/tokens`, `PATCH/DELETE /api/admin/tokens/{id}`, `GET/POST /api/admin/backups`
+- **Перехеширование пароля**: `POST /api/admin/auth/rehash` (явное перехеширование текущего пароля администратора в актуальные параметры Argon2id после подтверждения текущего пароля)

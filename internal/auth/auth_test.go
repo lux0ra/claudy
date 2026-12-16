@@ -47,7 +47,7 @@ func TestArgon2idHashAndVerify(t *testing.T) {
 	if h1 == h2 {
 		t.Fatal("expected unique random salt per hash")
 	}
-	if !strings.HasPrefix(h1, "$argon2id$v=19$m=65536,t=3,p=1$") {
+	if !strings.HasPrefix(h1, "$argon2id$v=19$m=32768,t=3,p=1$") {
 		t.Fatalf("unexpected PHC format: %s", h1)
 	}
 
@@ -134,6 +134,26 @@ func TestOutdatedArgon2idParamsNeedRehash(t *testing.T) {
 	}
 	if !NeedsRehash(oldHash) {
 		t.Fatal("expected outdated Argon2id hash to require rehash")
+	}
+}
+
+func TestStrongerArgon2id64MiBCompatibleAndNotDowngraded(t *testing.T) {
+	pw := "stronger-64mib-password-2026"
+	strongHash, err := hashPasswordWithParams(pw, 64*1024, 3, 1, 16, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(strongHash, "$argon2id$v=19$m=65536,t=3,p=1$") {
+		t.Fatalf("unexpected 64 MiB PHC hash: %s", strongHash)
+	}
+	if !VerifyPassword(strongHash, pw) {
+		t.Fatal("expected existing 64 MiB Argon2id hash to verify")
+	}
+	if VerifyPassword(strongHash, "wrong-password") {
+		t.Fatal("expected wrong password to fail against 64 MiB Argon2id hash")
+	}
+	if NeedsRehash(strongHash) {
+		t.Fatal("stronger 64 MiB Argon2id hash must NEVER be downgraded")
 	}
 }
 

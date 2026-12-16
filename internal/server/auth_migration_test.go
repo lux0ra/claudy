@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/scrypt"
 
 	"macshot-go/internal/auth"
@@ -23,6 +25,14 @@ import (
 	"macshot-go/internal/db"
 	"macshot-go/internal/storage"
 )
+
+func argon2IDKeyForTest(pw string, salt []byte, timeCost, memory uint32, threads uint8, keyLen uint32) []byte {
+	return argon2.IDKey([]byte(pw), salt, timeCost, memory, threads, keyLen)
+}
+
+func base64RawStd(b []byte) string {
+	return base64.RawStdEncoding.EncodeToString(b)
+}
 
 func legacyScryptForTest(t *testing.T, password string) string {
 	t.Helper()
@@ -120,7 +130,7 @@ func TestLegacyScryptAutoMigrationOnLogin(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("expected migrated hash in DB, got ok=%v err=%v", ok, err)
 	}
-	if !strings.HasPrefix(migratedHash, "$argon2id$v=19$m=65536,t=3,p=1$") {
+	if !strings.HasPrefix(migratedHash, "$argon2id$v=19$m=32768,t=3,p=1$") {
 		t.Fatalf("expected migrated Argon2id hash, got %s", migratedHash)
 	}
 	if auth.NeedsRehash(migratedHash) {
@@ -358,7 +368,7 @@ func TestEnvPlaintextPasswordAutoMigratesToArgon2idAndSupportsRollback(t *testin
 	}
 
 	migrated, ok, err := database.GetSetting(context.Background(), "admin_password_hash")
-	if err != nil || !ok || !strings.HasPrefix(migrated, "$argon2id$v=19$m=65536,t=3,p=1$") {
+	if err != nil || !ok || !strings.HasPrefix(migrated, "$argon2id$v=19$m=32768,t=3,p=1$") {
 		t.Fatalf("expected .env ADMIN_PASSWORD to migrate to Argon2id in SQLite, got ok=%v hash=%q err=%v", ok, migrated, err)
 	}
 
@@ -380,5 +390,182 @@ func TestEnvPlaintextPasswordAutoMigratesToArgon2idAndSupportsRollback(t *testin
 	//    verifying against envPassword still works cleanly!
 	if !auth.ConstantTimeEqual(envPassword, envPassword) {
 		t.Fatal("rollback check failed")
+	}
+}
+
+func TestExisting64MiBArgon2idHashNotDowngradedOnLogin(t *testing.T) {
+	tmp := t.TempDir()
+	pw := "existing-64mib-admin-pass"
+	// Manually construct a valid 64 MiB Argon2id hash (as produced by v2.1.1)
+	salt := []byte("0123456789abcdef")
+	dk := argon2IDKeyForTest(pw, salt, 3, 64*1024, 1, 32)
+	hash64 := fmt.Sprintf("$argon2id$v=19$m=65536,t=3,p=1$%s$%s", base64RawStd(salt), base64RawStd(dk))
+
+	database, err := db.Open(filepath.Join(tmp, "claudy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.SetSetting(context.Background(), "admin_password_hash", hash64); err != nil {
+		t.Fatal(err)
+	}
+	localStore, err := storage.NewLocalStorage(filepath.Join(tmp, "files"), 100<<20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := auth.GenerateSessionSecret()
+	cfg := config.Config{
+		BaseURL:              "http://127.0.0.1",
+		UploadToken:          "test-upload-token-12345678901234567890",
+		AdminPasswordHash:    hash64,
+		SessionSecret:        sec,
+		StorageMode:          config.ModeLocal,
+		OCIDisabled:          true,
+		MaxConcurrentUploads: 2,
+		MaxConcurrentHashes:  1,
+	}
+	authMgr := auth.NewManager(cfg.UploadToken, "", sec, false)
+	authMgr.Configure(cfg.UploadToken, "", hash64, sec, false)
+	srv := New(Dependencies{
+		Config: cfg,
+		DB:     database,
+		Local:  localStore,
+		Auth:   authMgr,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	res, err := http.Post(ts.URL+"/api/auth/login", "application/json", strings.NewReader(`{"password":"`+pw+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 login with existing 64 MiB Argon2id hash, got %d", res.StatusCode)
+	}
+	after, _, _ := database.GetSetting(context.Background(), "admin_password_hash")
+	if after != hash64 {
+		t.Fatalf("existing stronger 64 MiB Argon2id hash must not be downgraded; got %s", after)
+	}
+}
+
+func TestExplicitAdminRehashEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	pw := "explicit-rehash-admin-pass"
+	salt := []byte("fedcba9876543210")
+	dk := argon2IDKeyForTest(pw, salt, 3, 64*1024, 1, 32)
+	hash64 := fmt.Sprintf("$argon2id$v=19$m=65536,t=3,p=1$%s$%s", base64RawStd(salt), base64RawStd(dk))
+
+	database, err := db.Open(filepath.Join(tmp, "claudy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.SetSetting(context.Background(), "admin_password_hash", hash64); err != nil {
+		t.Fatal(err)
+	}
+	localStore, err := storage.NewLocalStorage(filepath.Join(tmp, "files"), 100<<20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := auth.GenerateSessionSecret()
+	cfg := config.Config{
+		BaseURL:              "http://127.0.0.1",
+		UploadToken:          "test-upload-token-12345678901234567890",
+		AdminPasswordHash:    hash64,
+		SessionSecret:        sec,
+		StorageMode:          config.ModeLocal,
+		OCIDisabled:          true,
+		MaxConcurrentUploads: 2,
+		MaxConcurrentHashes:  1,
+	}
+	authMgr := auth.NewManager(cfg.UploadToken, "", sec, false)
+	authMgr.Configure(cfg.UploadToken, "", hash64, sec, false)
+	srv := New(Dependencies{
+		Config: cfg,
+		DB:     database,
+		Local:  localStore,
+		Auth:   authMgr,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Unauthenticated request is rejected
+	unauth, err := http.Post(ts.URL+"/api/admin/auth/rehash", "application/json", strings.NewReader(`{"password":"`+pw+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", unauth.StatusCode)
+	}
+
+	// 2. Log in normally -> gets session + CSRF, does NOT downgrade 64 MiB hash
+	loginRes, err := http.Post(ts.URL+"/api/auth/login", "application/json", strings.NewReader(`{"password":"`+pw+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := loginRes.Cookies()
+	loginRes.Body.Close()
+	var csrf string
+	for _, c := range cookies {
+		if c.Name == auth.CSRFCookieName {
+			csrf = c.Value
+		}
+	}
+	if csrf == "" {
+		t.Fatal("missing CSRF cookie after login")
+	}
+
+	// 3. Authenticated + CSRF with wrong password -> 401, hash unchanged
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/auth/rehash", strings.NewReader(`{"password":"wrong-password"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set(auth.CSRFHeaderName, csrf)
+	for _, c := range cookies {
+		badReq.AddCookie(c)
+	}
+	badRes, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRes.Body.Close()
+	if badRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong current password, got %d", badRes.StatusCode)
+	}
+	still64, _, _ := database.GetSetting(context.Background(), "admin_password_hash")
+	if still64 != hash64 {
+		t.Fatal("wrong password must not modify stored hash")
+	}
+
+	// 4. Authenticated + CSRF with current password -> explicitly rehashes to 32 MiB Argon2id
+	okReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/auth/rehash", strings.NewReader(`{"password":"`+pw+`"}`))
+	okReq.Header.Set("Content-Type", "application/json")
+	okReq.Header.Set(auth.CSRFHeaderName, csrf)
+	for _, c := range cookies {
+		okReq.AddCookie(c)
+	}
+	okRes, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okRes.Body.Close()
+	if okRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on explicit rehash, got %d", okRes.StatusCode)
+	}
+	rehashed, _, _ := database.GetSetting(context.Background(), "admin_password_hash")
+	if !strings.HasPrefix(rehashed, "$argon2id$v=19$m=32768,t=3,p=1$") {
+		t.Fatalf("expected explicit rehash to produce 32 MiB Argon2id hash, got %s", rehashed)
+	}
+
+	// 5. Subsequent login with the same password works cleanly
+	login2, err := http.Post(ts.URL+"/api/auth/login", "application/json", strings.NewReader(`{"password":"`+pw+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	login2.Body.Close()
+	if login2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on login after explicit rehash, got %d", login2.StatusCode)
 	}
 }

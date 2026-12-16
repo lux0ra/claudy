@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.1.2] — 2026-12-16
+
+### Changed
+- **Argon2id Memory Optimization**: Reduced default Argon2id memory parameter from `64 MiB` to `32 MiB` (`m=32768`, `t=3`, `p=1`, 16-byte random salt, 32-byte key) to match legacy `scrypt` peak RAM (~67.5 MiB on Oracle E2.1.Micro, 2× lower than 64 MiB and 21% faster than `scrypt`).
+- **No Automatic Downgrade**: Existing stronger hashes (e.g. `64 MiB` Argon2id) remain fully compatible and are never automatically downgraded on login; legacy `scrypt` and weaker hashes continue to upgrade transparently.
+
+### Added
+- **Explicit Admin Password Rehash API**: Added `POST /api/admin/auth/rehash` (session + CSRF + same-origin + current password verification + rate limiting) so operators can explicitly re-hash their existing password to current Argon2id defaults without changing the password.
+
 ## [2.1.1] — 2026-12-16
 
 ### Security & Authentication

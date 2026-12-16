@@ -163,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/backups", s.requireAdminCSRF(s.handleAdminCreateBackup))
 	mux.HandleFunc("GET /api/admin/storage", s.requireAdmin(s.handleAdminGetStorage))
 	mux.HandleFunc("PATCH /api/admin/storage", s.requireAdminCSRF(s.handleAdminUpdateStorage))
+	mux.HandleFunc("POST /api/admin/auth/rehash", s.requireAdminCSRF(s.handleAdminRehashPassword))
 	mux.HandleFunc("POST /api/admin/storage/oci/discover", s.requireAdminCSRF(s.handleOCIDiscover))
 	mux.HandleFunc("POST /api/admin/storage/oci/test", s.requireAdminCSRF(s.handleOCITest))
 
