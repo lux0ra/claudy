@@ -117,17 +117,30 @@ All measurements below were collected on an **Oracle Cloud E2.1.Micro** instance
 
 ## How Claudy Compares
 
-Architectural comparison based on each project's official documentation (focusing on stack, dependencies, and design trade-offs rather than synthetic benchmarks):
+Feature and deployment comparison based on official documentation:
 
-| Project | Stack | Database | Primary Deployment | Storage Backends | Auth & Focus |
+| Criterion | **Claudy** | Zipline | Chibisafe | Gokapi | PicoShare |
 |---|---|---|---|---|---|
-| **Claudy** | Go + Svelte 5 (embedded) | SQLite WAL (metadata) | Single static binary / systemd | Local disk, Oracle Object Storage (hybrid) | Single-admin + scoped API tokens; media viewer, resumable uploads, Markdown + Mermaid/KaTeX pastes |
-| **Zipline** | Node.js + Next.js | PostgreSQL (external) | Docker Compose | Local disk, S3-compatible | Multi-user, OAuth2, 2FA; ShareX/Flameshot, URL shortener, folders, image compression |
-| **Chibisafe** | TypeScript / Node.js + Next.js | SQLite (embedded) | Docker / Docker Compose | Local disk, S3-compatible | Multi-user, JWT, API keys; albums/vaults, chunked uploads, ShareX |
-| **Gokapi** | Go | SQLite (embedded) | Single binary or Docker | Local disk, S3-compatible | Multi-user / OIDC; expiring download links (time/download count), encryption at rest |
-| **PicoShare** | Go | SQLite (files + metadata) | Docker or Go binary | SQLite file (+ optional Litestream) | Shared secret (single admin); minimalist direct links with no size/type limits |
+| **Standalone binary** | **✅** | ❌ (Node.js) | ❌ (Node.js) | ✅ | ✅ |
+| **No Docker required** | **✅** | ⚠️ Docker primary | ⚠️ Docker primary | ✅ | ✅ |
+| **No external DB required** | **✅ (SQLite WAL)** | ⚠️ Optional (PGlite) | ✅ (SQLite) | ✅ (SQLite) | ✅ (SQLite) |
+| **Built-in web dashboard** | **✅** | ✅ | ✅ | ✅ | ✅ |
+| **Idle RAM (measured)** | **~9 MiB** | Not benchmarked | Not benchmarked | Not benchmarked | Not benchmarked |
+| **Resumable / chunked uploads** | **✅** | ✅ (chunked) | ✅ (chunked) | ✅ (chunked) | ❌ |
+| **File deduplication** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
+| **Markdown + Mermaid & KaTeX** | **✅** | ⚠️ Basic pastes | ⚠️ Snippets | ❌ | ❌ |
+| **Traffic & storage analytics** | **✅** | ✅ | ⚠️ Basic stats | ⚠️ Logs | ⚠️ Download count |
+| **Built-in automated backups** | **✅ (`VACUUM INTO`)** | ❌ (external) | ❌ (external) | ❌ (external) | ⚠️ Litestream |
+| **Per-file retention / expiry** | **✅ (+ pinning)** | ✅ | ✅ | ✅ (+ max downloads) | ✅ |
+| **Hybrid local + cloud storage** | **✅ (Local + OCI)** | ❌ (single backend) | ❌ (single backend) | ❌ (single backend) | ❌ (SQLite only) |
+| **Web Setup Wizard** | **✅** | ❌ | ❌ | ✅ | ❌ |
+| **Multi-user accounts** | **❌** | ✅ | ✅ | ✅ | ❌ (guest links) |
+| **OAuth / OIDC & 2FA** | **❌** | ✅ | ⚠️ Partial | ✅ | ❌ |
+| **S3-compatible storage** | **⚠️ (OCI only)** | ✅ | ✅ | ✅ | ❌ (Litestream S3) |
 
-**Claudy's current trade-offs**: Claudy is intentionally designed for single-admin personal or homelab servers rather than multi-tenant user management (no OAuth2/multi-user accounts), and currently supports local disk and Oracle Object Storage rather than S3/R2.
+**Where Claudy fits best**: Claudy focuses on rich personal self-hosting — combining media hosting, resumable uploads, deduplication, Markdown/Mermaid/KaTeX pastes, analytics, hybrid storage, and automated backups in a single binary with minimal resource usage and simple maintenance. If you need multi-tenant user accounts, OAuth2/OIDC, or S3/R2 storage, Zipline, Chibisafe, or Gokapi may be a better fit.
+
+*Official documentation sources: [Zipline](https://zipline.diced.sh) · [Chibisafe](https://chibisafe.app) · [Gokapi](https://github.com/Forceu/Gokapi) · [PicoShare](https://github.com/mtlynch/picoshare).*
 
 ## Architecture
 
