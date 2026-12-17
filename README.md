@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.1.2-18181b?style=flat-square" alt="Version 2.1.2" />
+  <img src="https://img.shields.io/badge/version-2.2.0-18181b?style=flat-square" alt="Version 2.2.0" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -95,21 +95,21 @@ Claudy starts in `local` mode by default and does not initialize any cloud SDK u
 | Mode | File Storage | Cloud Account | Typical Use |
 |---|---|---|---|
 | `local` *(default)* | Local SSD / HDD / mounted volume | Not required | Standard Linux VPS or homelab |
-| `object` | Oracle Cloud Object Storage | Required (Instance Principal or OCI Config) | Small-disk instances |
-| `hybrid` | Local disk + Oracle Object Storage | Required | Local video streaming + OCI for screenshots |
+| `object` | Oracle Cloud Object Storage or S3-compatible (AWS, R2, B2, MinIO, etc.) | Required (OCI Instance Principal/Config or S3 keys) | Small-disk instances |
+| `hybrid` | Local disk + Oracle / S3-compatible Object Storage | Required | Local video streaming + cloud storage for screenshots |
 
 > [!NOTE]
-> Even in `object` mode, local disk is used for the SQLite WAL database, temporary resumable upload chunks, and thumbnails. Files can be moved between local disk and OCI in `hybrid` mode without changing public URLs.
+> Even in `object` mode, local disk is used for the SQLite WAL database, temporary resumable upload chunks, and thumbnails. Files can be moved between local disk and object storage in `hybrid` mode without changing public URLs.
 
-## Performance & Footprint (v2.1.2)
+## Performance & Footprint (v2.2.0)
 
-All measurements below were collected on an **Oracle Cloud E2.1.Micro** instance (`2 vCPU AMD EPYC`, `951 MiB RAM`, `0 swap`, Ubuntu 26.04 LTS, SQLite WAL, hybrid storage):
+All measurements below were collected on an **Oracle Cloud E2.1.Micro** instance (`2 vCPU AMD EPYC`, `951 MiB RAM`, `0 swap`, Ubuntu 26.04 LTS, SQLite WAL):
 
 | Workload | Scope | Measured RAM / Latency | Notes |
 |---|---|---|---|
-| **Idle** | Full application (`systemd`) | **7.9 – 9.3 MiB RSS** | After startup and after natural Go memory scavenging |
-| **Regular API & streaming uploads** | Full application (`systemd`) | **~9 – 25 MiB RSS** | 64 KB pooled buffers (`sync.Pool`); large files up to 2 GB stream to disk without buffering in RAM |
-| **Image & video thumbnails** | Full application (`systemd`) | **29.5 MiB peak RSS** | Single-worker queue, ≤25 MP image guard, optional FFmpeg |
+| **Idle** | Full application (`systemd`) | **7.9 – 9.3 MiB RSS** | After startup and natural Go memory scavenging (`GOGC=50`, `GOMEMLIMIT=64 MiB`) |
+| **Regular API & streaming I/O** | Full application (`systemd`) | **~9 – 25 MiB RSS** | 256 KiB pooled buffers (`sync.Pool`), `sendfile(2)` zero-copy local downloads, split SQLite WAL read/write pools |
+| **Image & video thumbnails** | Full application (`systemd`) | **29.5 MiB peak RSS** | Single-worker queue, ≤25 MP image guard, fast typed resizer, optional FFmpeg |
 | **Argon2id login** (`m=32 MiB, t=3, p=1`) | Isolated process benchmark | **67.5 MiB peak RSS**, **245 ms** avg | `31.3 MiB` after 5 min idle, `3.4 MiB` after 15 min idle (no forced GC); `MAX_CONCURRENT_HASHES=1` bounds concurrent login RAM |
 
 - **Binary & frontend**: `~20 MiB` static Linux binary (`CGO_ENABLED=0`), `51 KB` gzipped main frontend bundle (Markdown, Mermaid, KaTeX, Analytics, Settings, and Setup Wizard are lazy-loaded).
@@ -132,13 +132,13 @@ Feature and deployment comparison based on official documentation:
 | **Traffic & storage analytics** | **✅** | ✅ | ⚠️ Basic stats | ⚠️ Logs | ⚠️ Download count |
 | **Built-in automated backups** | **✅ (`VACUUM INTO`)** | ❌ (external) | ❌ (external) | ❌ (external) | ⚠️ Litestream |
 | **Per-file retention / expiry** | **✅ (+ pinning)** | ✅ | ✅ | ✅ (+ max downloads) | ✅ |
-| **Hybrid local + cloud storage** | **✅ (Local + OCI)** | ❌ (single backend) | ❌ (single backend) | ❌ (single backend) | ❌ (SQLite only) |
+| **Hybrid local + cloud storage** | **✅ (Local + OCI / S3)** | ❌ (single backend) | ❌ (single backend) | ❌ (single backend) | ❌ (SQLite only) |
 | **Web Setup Wizard** | **✅** | ❌ | ❌ | ✅ | ❌ |
 | **Multi-user accounts** | **❌** | ✅ | ✅ | ✅ | ❌ (guest links) |
 | **OAuth / OIDC & 2FA** | **❌** | ✅ | ⚠️ Partial | ✅ | ❌ |
-| **S3-compatible storage** | **⚠️ (OCI only)** | ✅ | ✅ | ✅ | ❌ (Litestream S3) |
+| **S3-compatible storage** | **✅ (OCI + S3/R2/B2/MinIO)** | ✅ | ✅ | ✅ | ❌ (Litestream S3) |
 
-**Where Claudy fits best**: Claudy focuses on rich personal self-hosting — combining media hosting, resumable uploads, deduplication, Markdown/Mermaid/KaTeX pastes, analytics, hybrid storage, and automated backups in a single binary with minimal resource usage and simple maintenance. If you need multi-tenant user accounts, OAuth2/OIDC, or S3/R2 storage, Zipline, Chibisafe, or Gokapi may be a better fit.
+**Where Claudy fits best**: Claudy focuses on rich personal self-hosting — combining media hosting, resumable uploads, deduplication, Markdown/Mermaid/KaTeX pastes, analytics, hybrid local + OCI/S3 storage, and automated backups in a single binary with minimal resource usage and simple maintenance. If you need multi-tenant user accounts or OAuth2/OIDC, Zipline, Chibisafe, or Gokapi may be a better fit.
 
 *Official documentation & public idle RAM sources: [Zipline](https://zipline.diced.sh) (idle RAM: selfhosting.sh) · [Chibisafe](https://chibisafe.app) (no verified idle benchmark) · [Gokapi](https://github.com/Forceu/Gokapi) (idle RAM: SelfHost Atlas) · [PicoShare](https://github.com/mtlynch/picoshare) (idle RAM: JustSelfHost). Idle RAM figures come from different environments and should be treated as approximate.*
 
@@ -151,7 +151,7 @@ flowchart LR
   Claudy --> UI["Embedded Svelte 5 SPA (go:embed)"]
   Claudy --> DB[("SQLite WAL")]
   Claudy --> Local["Local Disk (SSD/HDD)"]
-  Claudy -. "object / hybrid" .-> OCI["Oracle Object Storage"]
+  Claudy -. "object / hybrid" .-> OCI["Oracle / S3-Compatible Object Storage"]
 ```
 
 ## Building from Source

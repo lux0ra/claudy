@@ -128,6 +128,7 @@ export interface ServerInfo {
 
 export interface StorageSettings {
   mode: 'local' | 'object' | 'hybrid';
+  object_provider?: 'oci' | 's3';
   oci_connected: boolean;
   oci_auth_mode: string;
   oci_namespace: string;
@@ -137,6 +138,13 @@ export interface StorageSettings {
   oci_videos_bucket: string;
   oci_files_bucket: string;
   oci_lifecycle_warn: boolean;
+  s3_provider_preset?: string;
+  s3_endpoint?: string;
+  s3_region?: string;
+  s3_force_path_style?: boolean;
+  s3_screenshots_bucket?: string;
+  s3_videos_bucket?: string;
+  s3_files_bucket?: string;
   local_dir: string;
   local_limit_bytes: number;
   min_free_disk: number;
@@ -380,6 +388,20 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  setupDiscoverS3(setupToken: string, payload: Record<string, unknown>) {
+    return request<OCIDiscoverResult>('/api/setup/s3/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Token': setupToken },
+      body: JSON.stringify(payload),
+    });
+  },
+  setupTestS3(setupToken: string, payload: Record<string, unknown>) {
+    return request<OCITestResult>('/api/setup/s3/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Setup-Token': setupToken },
+      body: JSON.stringify(payload),
+    });
+  },
   async setupComplete(setupToken: string, payload: Record<string, unknown>) {
     const res = await request<{
       completed: boolean;
@@ -397,11 +419,27 @@ export const api = {
   getStorageSettings() {
     return request<StorageSettings>('/api/admin/storage');
   },
+  adminDiscoverS3(payload: Record<string, unknown>) {
+    return request<OCIDiscoverResult>('/api/admin/storage/s3/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  adminTestS3(payload: Record<string, unknown>) {
+    return request<OCITestResult>('/api/admin/storage/s3/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
   updateStorageSettings(payload: {
     mode?: string;
+    object_provider?: string;
     routing_images?: string;
     routing_videos?: string;
     routing_files?: string;
+    s3?: Record<string, unknown>;
   }) {
     return request<{ mode: string; routing: StorageSettings['routing'] }>('/api/admin/storage', {
       method: 'PATCH',

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -40,12 +41,85 @@ var (
 	ValidStorageName    = regexp.MustCompile(`^(?:[A-Za-z0-9]{12}|[a-f0-9]{32})(?:\.[a-z0-9]{1,12})?$`)
 )
 
-// BufferPool reuses 64KB buffers across streaming uploads/downloads/ZIP creation.
+// BufferPool reuses 256KB buffers across streaming uploads/downloads/ZIP creation.
 var BufferPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 64*1024)
+		b := make([]byte, 256*1024)
 		return &b
 	},
+}
+
+// BufWriterPool reuses 256KB buffered writers for disk writes without per-upload allocations.
+var BufWriterPool = sync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(io.Discard, 256*1024)
+	},
+}
+
+func isLowerAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isLowerHex(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+func isBase62(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func IsValidSafeExt(ext string) bool {
+	if len(ext) == 0 || len(ext) > 12 {
+		return false
+	}
+	for i := 0; i < len(ext); i++ {
+		if !isLowerAlnum(ext[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func IsValidShortID(id string) bool {
+	if len(id) != 12 {
+		return false
+	}
+	for i := 0; i < 12; i++ {
+		if !isBase62(id[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func IsValidAnyID(id string) bool {
+	if len(id) == 12 {
+		return IsValidShortID(id)
+	}
+	if len(id) == 32 {
+		for i := 0; i < 32; i++ {
+			if !isLowerHex(id[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func IsValidStorageName(name string) bool {
+	if dot := strings.IndexByte(name, '.'); dot >= 0 {
+		return IsValidAnyID(name[:dot]) && IsValidSafeExt(name[dot+1:])
+	}
+	return IsValidAnyID(name)
+}
+
+func IsValidLegacyFilename(name string) bool {
+	dot := strings.IndexByte(name, '.')
+	if dot != 32 {
+		return false
+	}
+	return IsValidAnyID(name[:32]) && IsValidSafeExt(name[33:])
 }
 
 func GenerateShortID() (string, error) {
@@ -81,13 +155,29 @@ type ObjectResult struct {
 	StatusCode   int
 }
 
-// Backend is the unified interface for local SSD and Oracle Object Storage.
+// Backend is the unified interface for local SSD and cloud object storage.
 type Backend interface {
 	Type() string
 	Put(ctx context.Context, bucket, name string, r io.ReadSeeker, size int64, contentType string) (ObjectMeta, error)
 	Head(ctx context.Context, bucket, name string) (ObjectMeta, error)
 	Get(ctx context.Context, bucket, name string, opts GetOptions) (*ObjectResult, error)
 	Delete(ctx context.Context, bucket, name string) error
+}
+
+// ObjectBackend unifies Oracle Object Storage (official OCI SDK) and Universal S3-compatible backends.
+type ObjectBackend interface {
+	Backend
+	Provider() string
+	Region() string
+	Namespace() string
+	ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo, error)
+	HasLifecycleDeleteRules(ctx context.Context, bucket string) bool
+	TestBucketAccess(ctx context.Context, bucketName string) OCITestResult
+}
+
+// ObjectHolder wraps ObjectBackend for lock-free atomic swaps on Setup Wizard / settings changes.
+type ObjectHolder struct {
+	Backend ObjectBackend
 }
 
 type DetectedFormat struct {
@@ -164,7 +254,7 @@ func SanitizeExt(filename string) string {
 	if ext == "jpeg" {
 		ext = "jpg"
 	}
-	if ValidSafeExt.MatchString(ext) {
+	if IsValidSafeExt(ext) {
 		return ext
 	}
 	return "bin"

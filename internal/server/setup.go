@@ -138,7 +138,13 @@ func (s *Server) handleOCIDiscover(w http.ResponseWriter, r *http.Request) {
 	}
 
 	compartments, compErr := ociStore.ListCompartments(r.Context())
+	if compartments == nil {
+		compartments = []storage.OCICompartmentInfo{}
+	}
 	buckets, buckErr := ociStore.ListBuckets(r.Context(), body.CompartmentOCID)
+	if buckets == nil {
+		buckets = []storage.OCIBucketInfo{}
+	}
 	warnings := make([]string, 0)
 	if compErr != nil {
 		warnings = append(warnings, "Could not list compartments automatically (insufficient IAM permissions); enter Compartment OCID manually.")
@@ -155,6 +161,95 @@ func (s *Server) handleOCIDiscover(w http.ResponseWriter, r *http.Request) {
 		"buckets":      buckets,
 		"warnings":     warnings,
 	})
+}
+
+type s3InputPayload struct {
+	ProviderPreset    string `json:"provider_preset"`
+	Endpoint          string `json:"endpoint"`
+	Region            string `json:"region"`
+	AccessKeyID       string `json:"access_key_id"`
+	SecretAccessKey   string `json:"secret_access_key"`
+	SessionToken      string `json:"session_token"`
+	ForcePathStyle    bool   `json:"force_path_style"`
+	ScreenshotsBucket string `json:"screenshots_bucket"`
+	VideosBucket      string `json:"videos_bucket"`
+	FilesBucket       string `json:"files_bucket"`
+	TestBucket        string `json:"test_bucket"`
+}
+
+func (p s3InputPayload) toS3Config() storage.S3Config {
+	files := p.FilesBucket
+	if files == "" {
+		files = p.ScreenshotsBucket
+	}
+	return storage.S3Config{
+		ProviderPreset:    p.ProviderPreset,
+		Endpoint:          p.Endpoint,
+		Region:            p.Region,
+		AccessKeyID:       p.AccessKeyID,
+		SecretAccessKey:   p.SecretAccessKey,
+		SessionToken:      p.SessionToken,
+		ForcePathStyle:    p.ForcePathStyle,
+		ScreenshotsBucket: p.ScreenshotsBucket,
+		VideosBucket:      p.VideosBucket,
+		FilesBucket:       files,
+	}
+}
+
+func (s *Server) handleS3Discover(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
+	var body s3InputPayload
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	store, err := storage.NewS3Storage(body.toS3Config())
+	if err != nil {
+		jsonReply(w, http.StatusOK, map[string]any{
+			"ok":           false,
+			"error":        err.Error(),
+			"compartments": []any{},
+			"buckets":      []any{},
+		})
+		return
+	}
+	warnings := make([]string, 0)
+	buckets, bErr := store.ListBuckets(r.Context())
+	if bErr != nil {
+		warnings = append(warnings, "Could not list buckets (enter bucket manually): "+bErr.Error())
+		buckets = []storage.OCIBucketInfo{}
+	}
+	jsonReply(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"namespace":    "",
+		"region":       store.Region(),
+		"endpoint":     store.Endpoint(),
+		"compartments": []any{},
+		"buckets":      buckets,
+		"warnings":     warnings,
+	})
+}
+
+func (s *Server) handleS3Test(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
+	var body s3InputPayload
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	store, err := storage.NewS3Storage(body.toS3Config())
+	if err != nil {
+		jsonReply(w, http.StatusOK, storage.OCITestResult{
+			OK:    false,
+			Error: err.Error(),
+		})
+		return
+	}
+	bucket := body.TestBucket
+	if bucket == "" {
+		bucket = body.ScreenshotsBucket
+	}
+	jsonReply(w, http.StatusOK, store.TestBucketAccess(r.Context(), bucket))
 }
 
 func (s *Server) handleOCITest(w http.ResponseWriter, r *http.Request) {
@@ -194,12 +289,14 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		AdminPassword     string          `json:"admin_password"`
 		BaseURL           string          `json:"base_url"`
 		StorageMode       string          `json:"storage_mode"` // local, object, hybrid
+		ObjectProvider    string          `json:"object_provider"`
 		LocalStorageLimit string          `json:"local_storage_limit"`
 		RetentionDays     int             `json:"retention_days"`
 		RoutingImages     string          `json:"routing_images"`
 		RoutingVideos     string          `json:"routing_videos"`
 		RoutingFiles      string          `json:"routing_files"`
 		OCI               ociInputPayload `json:"oci"`
+		S3                s3InputPayload  `json:"s3"`
 		ImportExisting    bool            `json:"import_existing"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -220,14 +317,26 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	if mode != config.ModeLocal && mode != config.ModeObject && mode != config.ModeHybrid {
 		mode = config.ModeLocal
 	}
+	provider := config.ProviderOCI
+	if strings.EqualFold(strings.TrimSpace(body.ObjectProvider), config.ProviderS3) {
+		provider = config.ProviderS3
+	}
 
-	var ociStore *storage.OCIStorage
+	var objStore storage.ObjectBackend
 	if mode == config.ModeObject || mode == config.ModeHybrid {
 		var err error
-		ociStore, err = storage.NewOCIStorage(r.Context(), body.OCI.toOCIConfig())
-		if err != nil {
-			jsonError(w, http.StatusBadRequest, "Oracle Object Storage connection failed: "+err.Error())
-			return
+		if provider == config.ProviderS3 {
+			objStore, err = storage.NewS3Storage(body.S3.toS3Config())
+			if err != nil {
+				jsonError(w, http.StatusBadRequest, "S3 Object Storage setup failed: "+err.Error())
+				return
+			}
+		} else {
+			objStore, err = storage.NewOCIStorage(r.Context(), body.OCI.toOCIConfig())
+			if err != nil {
+				jsonError(w, http.StatusBadRequest, "Oracle Object Storage connection failed: "+err.Error())
+				return
+			}
 		}
 	}
 
@@ -284,11 +393,16 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Persist setup configuration in SQLite app_settings (never store plaintext admin password or session secret)
+	s3Force := "false"
+	if body.S3.ForcePathStyle {
+		s3Force = "true"
+	}
 	settings := map[string]string{
 		"setup_completed":        "true",
 		"admin_password_hash":    pwHash,
 		"base_url":               baseURL,
 		"storage_mode":           mode,
+		"object_provider":        provider,
 		"local_storage_limit":    strconv.FormatInt(limitBytes, 10),
 		"retention_days":         strconv.Itoa(retDays),
 		"routing_images":         defaultRoute(body.RoutingImages),
@@ -300,6 +414,16 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		"oci_screenshots_bucket": body.OCI.ScreenshotsBucket,
 		"oci_videos_bucket":      body.OCI.VideosBucket,
 		"oci_files_bucket":       body.OCI.FilesBucket,
+		"s3_provider_preset":     body.S3.ProviderPreset,
+		"s3_endpoint":            body.S3.Endpoint,
+		"s3_region":              body.S3.Region,
+		"s3_access_key_id":       body.S3.AccessKeyID,
+		"s3_secret_access_key":   body.S3.SecretAccessKey,
+		"s3_session_token":       body.S3.SessionToken,
+		"s3_force_path_style":    s3Force,
+		"s3_screenshots_bucket":  body.S3.ScreenshotsBucket,
+		"s3_videos_bucket":       body.S3.VideosBucket,
+		"s3_files_bucket":        body.S3.FilesBucket,
 	}
 	for k, v := range settings {
 		if err := s.db.SetSetting(r.Context(), k, v); err != nil {
@@ -313,6 +437,7 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.cfg.SetupToken = ""
 	s.cfg.BaseURL = baseURL
 	s.cfg.StorageMode = mode
+	s.cfg.ObjectProvider = provider
 	s.cfg.OCIDisabled = mode == config.ModeLocal
 	s.cfg.LocalStorageLimitBytes = limitBytes
 	s.cfg.RetentionDays = retDays
@@ -322,13 +447,23 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.cfg.OCIScreenshotsBucket = body.OCI.ScreenshotsBucket
 	s.cfg.OCIVideosBucket = body.OCI.VideosBucket
 	s.cfg.OCIFilesBucket = body.OCI.FilesBucket
-	s.oci = ociStore
+	s.cfg.S3ProviderPreset = body.S3.ProviderPreset
+	s.cfg.S3Endpoint = body.S3.Endpoint
+	s.cfg.S3Region = body.S3.Region
+	s.cfg.S3AccessKeyID = body.S3.AccessKeyID
+	s.cfg.S3SecretAccessKey = body.S3.SecretAccessKey
+	s.cfg.S3SessionToken = body.S3.SessionToken
+	s.cfg.S3ForcePathStyle = body.S3.ForcePathStyle
+	s.cfg.S3ScreenshotsBucket = body.S3.ScreenshotsBucket
+	s.cfg.S3VideosBucket = body.S3.VideosBucket
+	s.cfg.S3FilesBucket = body.S3.FilesBucket
+	s.setObject(objStore)
 	s.cfgMu.Unlock()
 
 	s.auth.Configure(rawTok, "", pwHash, sessSecret, strings.HasPrefix(baseURL, "https://"))
 
-	// Optional opt-in import of existing OCI objects (never automatic during setup!)
-	if body.ImportExisting && s.cleaner != nil && ociStore != nil {
+	// Optional opt-in import of existing OCI/S3 objects (never automatic during setup!)
+	if body.ImportExisting && s.cleaner != nil && objStore != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
@@ -351,19 +486,21 @@ func (s *Server) handleAdminGetStorage(w http.ResponseWriter, r *http.Request) {
 	usage, _ := s.db.StorageUsage(r.Context())
 	s.cfgMu.RLock()
 	cfg := s.cfg
-	ociConnected := s.oci != nil
+	obj := s.getObject()
+	ociConnected := obj != nil
 	ociNamespace := ""
 	ociRegion := cfg.OCIRegion
-	if s.oci != nil {
-		ociNamespace = s.oci.Namespace()
-		if s.oci.Region() != "" {
-			ociRegion = s.oci.Region()
+	if obj != nil {
+		ociNamespace = obj.Namespace()
+		if obj.Region() != "" {
+			ociRegion = obj.Region()
 		}
 	}
 	s.cfgMu.RUnlock()
 
 	jsonReply(w, http.StatusOK, map[string]any{
 		"mode":                   cfg.StorageMode,
+		"object_provider":        cfg.ObjectProvider,
 		"oci_connected":          ociConnected,
 		"oci_auth_mode":          cfg.OCIAuthMode,
 		"oci_namespace":          ociNamespace,
@@ -372,7 +509,14 @@ func (s *Server) handleAdminGetStorage(w http.ResponseWriter, r *http.Request) {
 		"oci_screenshots_bucket": cfg.OCIScreenshotsBucket,
 		"oci_videos_bucket":      cfg.OCIVideosBucket,
 		"oci_files_bucket":       cfg.OCIFilesBucket,
-		"oci_lifecycle_warn":     s.ociLifecycleWarn,
+		"oci_lifecycle_warn":     s.ociLifecycleWarn.Load(),
+		"s3_provider_preset":     cfg.S3ProviderPreset,
+		"s3_endpoint":            cfg.S3Endpoint,
+		"s3_region":              cfg.S3Region,
+		"s3_force_path_style":    cfg.S3ForcePathStyle,
+		"s3_screenshots_bucket":  cfg.S3ScreenshotsBucket,
+		"s3_videos_bucket":       cfg.S3VideosBucket,
+		"s3_files_bucket":        cfg.S3FilesBucket,
 		"local_dir":              cfg.LocalStorageDir,
 		"local_limit_bytes":      cfg.LocalStorageLimitBytes,
 		"min_free_disk":          cfg.MinFreeDiskBytes,
@@ -385,22 +529,69 @@ func (s *Server) handleAdminGetStorage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// PATCH /api/admin/storage — Safely updates storage mode & routing without deleting/moving files.
+// PATCH /api/admin/storage — Safely updates storage mode, provider & routing without deleting/moving files.
 func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16384)
+	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 	var body struct {
-		Mode          *string `json:"mode"`
-		RoutingImages *string `json:"routing_images"`
-		RoutingVideos *string `json:"routing_videos"`
-		RoutingFiles  *string `json:"routing_files"`
+		Mode           *string         `json:"mode"`
+		RoutingImages  *string         `json:"routing_images"`
+		RoutingVideos  *string         `json:"routing_videos"`
+		RoutingFiles   *string         `json:"routing_files"`
+		ObjectProvider *string         `json:"object_provider"`
+		S3             *s3InputPayload `json:"s3"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
+	var newS3 *storage.S3Storage
+	if body.S3 != nil {
+		st, err := storage.NewS3Storage(body.S3.toS3Config())
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		newS3 = st
+	}
+
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+
+	if body.S3 != nil && newS3 != nil {
+		s.setObject(newS3)
+		s.cfg.ObjectProvider = config.ProviderS3
+		s.cfg.OCIDisabled = false
+		s.cfg.S3ProviderPreset = body.S3.ProviderPreset
+		s.cfg.S3Endpoint = body.S3.Endpoint
+		s.cfg.S3Region = body.S3.Region
+		s.cfg.S3AccessKeyID = body.S3.AccessKeyID
+		s.cfg.S3SecretAccessKey = body.S3.SecretAccessKey
+		s.cfg.S3SessionToken = body.S3.SessionToken
+		s.cfg.S3ForcePathStyle = body.S3.ForcePathStyle
+		s.cfg.S3ScreenshotsBucket = body.S3.ScreenshotsBucket
+		s.cfg.S3VideosBucket = body.S3.VideosBucket
+		s.cfg.S3FilesBucket = body.S3.FilesBucket
+		s3Force := "false"
+		if body.S3.ForcePathStyle {
+			s3Force = "true"
+		}
+		for _, kv := range [][2]string{
+			{"object_provider", config.ProviderS3},
+			{"s3_provider_preset", body.S3.ProviderPreset},
+			{"s3_endpoint", body.S3.Endpoint},
+			{"s3_region", body.S3.Region},
+			{"s3_access_key_id", body.S3.AccessKeyID},
+			{"s3_secret_access_key", body.S3.SecretAccessKey},
+			{"s3_session_token", body.S3.SessionToken},
+			{"s3_force_path_style", s3Force},
+			{"s3_screenshots_bucket", body.S3.ScreenshotsBucket},
+			{"s3_videos_bucket", body.S3.VideosBucket},
+			{"s3_files_bucket", body.S3.FilesBucket},
+		} {
+			_ = s.db.SetSetting(r.Context(), kv[0], kv[1])
+		}
+	}
 
 	if body.Mode != nil {
 		target := strings.ToLower(strings.TrimSpace(*body.Mode))
@@ -408,16 +599,17 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 			jsonError(w, http.StatusBadRequest, "Mode must be local, object, or hybrid")
 			return
 		}
+		hasObj := s.getObject() != nil
 		// Prevent disabling a storage backend while files still reside in it
 		if target == config.ModeLocal {
 			if cnt, _ := s.db.CountByStorageType(r.Context(), storage.TypeOCI); cnt > 0 {
-				jsonError(w, http.StatusConflict, "Cannot switch to local-only mode while files remain in Oracle Object Storage; move or delete them first")
+				jsonError(w, http.StatusConflict, "Cannot switch to local-only mode while files remain in object storage; move or delete them first")
 				return
 			}
 			s.cfg.OCIDisabled = true
 		} else if target == config.ModeObject {
-			if s.oci == nil {
-				jsonError(w, http.StatusBadRequest, "Oracle Object Storage is not configured")
+			if !hasObj {
+				jsonError(w, http.StatusBadRequest, "Object storage is not configured")
 				return
 			}
 			if cnt, _ := s.db.CountByStorageType(r.Context(), storage.TypeLocal); cnt > 0 {
@@ -426,8 +618,8 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 			}
 			s.cfg.OCIDisabled = false
 		} else if target == config.ModeHybrid {
-			if s.oci == nil {
-				jsonError(w, http.StatusBadRequest, "Oracle Object Storage is not configured")
+			if !hasObj {
+				jsonError(w, http.StatusBadRequest, "Object storage is not configured")
 				return
 			}
 			s.cfg.OCIDisabled = false
@@ -447,6 +639,14 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 	if body.RoutingFiles != nil {
 		s.cfg.RoutingFiles = defaultRoute(*body.RoutingFiles)
 		_ = s.db.SetSetting(r.Context(), "routing_files", s.cfg.RoutingFiles)
+	}
+	if body.ObjectProvider != nil {
+		if strings.EqualFold(strings.TrimSpace(*body.ObjectProvider), config.ProviderS3) {
+			s.cfg.ObjectProvider = config.ProviderS3
+		} else {
+			s.cfg.ObjectProvider = config.ProviderOCI
+		}
+		_ = s.db.SetSetting(r.Context(), "object_provider", s.cfg.ObjectProvider)
 	}
 
 	jsonReply(w, http.StatusOK, map[string]any{

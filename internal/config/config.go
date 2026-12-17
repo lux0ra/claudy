@@ -13,12 +13,15 @@ import (
 )
 
 const (
-	Version    = "2.1.2"
+	Version    = "2.2.0"
 	APIVersion = "2"
 
 	ModeLocal  = "local"
 	ModeObject = "object"
 	ModeHybrid = "hybrid"
+
+	ProviderOCI = "oci"
+	ProviderS3  = "s3"
 
 	OCIAuthInstancePrincipal = "instance_principal"
 	OCIAuthConfig            = "config"
@@ -59,6 +62,7 @@ type Config struct {
 
 	// Universal Storage Mode: "local", "object", or "hybrid"
 	StorageMode          string
+	ObjectProvider       string // "oci" or "s3"
 	RoutingImages        string // "auto", "local", "oci"
 	RoutingVideos        string // "auto", "local", "oci"
 	RoutingFiles         string // "auto", "local", "oci"
@@ -76,6 +80,20 @@ type Config struct {
 	OCIFilesBucket       string
 	OCIDisabled          bool
 
+	// Universal S3-compatible storage (when ObjectProvider == "s3")
+	S3ProviderPreset    string
+	S3Endpoint          string
+	S3Region            string
+	S3AccessKeyID       string
+	S3SecretAccessKey   string
+	S3SessionToken      string
+	S3ForcePathStyle    bool
+	S3ScreenshotsBucket string
+	S3VideosBucket      string
+	S3FilesBucket       string
+
+	SyncUploads       bool
+	LogRequests       bool
 	TrustProxyHeaders bool
 	LogFormat         string
 	SourceURL         string
@@ -130,6 +148,15 @@ func Load() (Config, error) {
 		OCIVideosBucket:        envStr("OCI_VIDEOS_BUCKET", "videos"),
 		OCIFilesBucket:         envStr("OCI_FILES_BUCKET", ""),
 		OCIDisabled:            envBool("OCI_DISABLED", false),
+		S3ProviderPreset:       strings.ToLower(envStr("S3_PROVIDER", envStr("S3_PROVIDER_PRESET", "custom"))),
+		S3Endpoint:             envStr("S3_ENDPOINT", ""),
+		S3Region:               envStr("S3_REGION", "auto"),
+		S3AccessKeyID:          envStr("S3_ACCESS_KEY_ID", ""),
+		S3SecretAccessKey:      envStr("S3_SECRET_ACCESS_KEY", ""),
+		S3SessionToken:         envStr("S3_SESSION_TOKEN", ""),
+		S3ForcePathStyle:       envBool("S3_FORCE_PATH_STYLE", false),
+		SyncUploads:            envBool("SYNC_UPLOADS", true),
+		LogRequests:            envBool("LOG_REQUESTS", false),
 		TrustProxyHeaders:      envBool("TRUST_PROXY_HEADERS", true),
 		LogFormat:              strings.ToLower(envStr("LOG_FORMAT", "json")),
 		SourceURL:              strings.TrimSpace(os.Getenv("SOURCE_URL")),
@@ -144,6 +171,42 @@ func Load() (Config, error) {
 
 	if cfg.OCIFilesBucket == "" {
 		cfg.OCIFilesBucket = cfg.OCIScreenshotsBucket
+	}
+
+	s3DefaultBucket := envStr("S3_BUCKET", "")
+	cfg.S3ScreenshotsBucket = envStr("S3_SCREENSHOTS_BUCKET", "")
+	if cfg.S3ScreenshotsBucket == "" {
+		if s3DefaultBucket != "" {
+			cfg.S3ScreenshotsBucket = s3DefaultBucket
+		} else {
+			cfg.S3ScreenshotsBucket = "screenshots"
+		}
+	}
+	cfg.S3VideosBucket = envStr("S3_VIDEOS_BUCKET", "")
+	if cfg.S3VideosBucket == "" {
+		if s3DefaultBucket != "" {
+			cfg.S3VideosBucket = s3DefaultBucket
+		} else {
+			cfg.S3VideosBucket = "videos"
+		}
+	}
+	cfg.S3FilesBucket = envStr("S3_FILES_BUCKET", "")
+	if cfg.S3FilesBucket == "" {
+		cfg.S3FilesBucket = cfg.S3ScreenshotsBucket
+	}
+
+	explicitProvider := strings.ToLower(envStr("OBJECT_PROVIDER", ""))
+	switch explicitProvider {
+	case ProviderS3:
+		cfg.ObjectProvider = ProviderS3
+	case ProviderOCI:
+		cfg.ObjectProvider = ProviderOCI
+	default:
+		if cfg.S3AccessKeyID != "" && cfg.S3SecretAccessKey != "" {
+			cfg.ObjectProvider = ProviderS3
+		} else {
+			cfg.ObjectProvider = ProviderOCI
+		}
 	}
 
 	// Parse human-readable sizes
@@ -301,6 +364,10 @@ func Load() (Config, error) {
 }
 
 func (c Config) UsesOCI() bool {
+	return c.UsesObjectStorage()
+}
+
+func (c Config) UsesObjectStorage() bool {
 	return !c.OCIDisabled && (c.StorageMode == ModeObject || c.StorageMode == ModeHybrid)
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"macshot-go/internal/db"
@@ -15,21 +16,38 @@ import (
 type Cleaner struct {
 	db            *db.DB
 	local         *storage.LocalStorage
-	oci           *storage.OCIStorage
+	ociRef        atomic.Pointer[storage.ObjectHolder]
 	retentionDays int
 	interval      time.Duration
 	logger        *slog.Logger
 }
 
-func New(database *db.DB, local *storage.LocalStorage, oci *storage.OCIStorage, retentionDays int, interval time.Duration, logger *slog.Logger) *Cleaner {
-	return &Cleaner{
+func New(database *db.DB, local *storage.LocalStorage, oci storage.ObjectBackend, retentionDays int, interval time.Duration, logger *slog.Logger) *Cleaner {
+	c := &Cleaner{
 		db:            database,
 		local:         local,
-		oci:           oci,
 		retentionDays: retentionDays,
 		interval:      interval,
 		logger:        logger,
 	}
+	c.SetObjectBackend(oci)
+	return c
+}
+
+func (c *Cleaner) SetObjectBackend(b storage.ObjectBackend) {
+	if b == nil {
+		c.ociRef.Store(nil)
+		return
+	}
+	c.ociRef.Store(&storage.ObjectHolder{Backend: b})
+}
+
+func (c *Cleaner) getObject() storage.ObjectBackend {
+	h := c.ociRef.Load()
+	if h == nil {
+		return nil
+	}
+	return h.Backend
 }
 
 func (c *Cleaner) Run(ctx context.Context) {
@@ -76,9 +94,7 @@ func (c *Cleaner) cleanExpiredSessions(ctx context.Context) {
 }
 
 func (c *Cleaner) cleanExpired(ctx context.Context) {
-	if c.retentionDays <= 0 {
-		return
-	}
+	// Per-file expires_at cleanup always runs, even when global RETENTION_DAYS is 0.
 	expired, err := c.db.ListExpired(ctx, time.Now().UTC(), 100)
 	if err != nil {
 		c.logger.Warn("list expired files failed", "error", err)
@@ -96,22 +112,22 @@ func (c *Cleaner) cleanExpired(ctx context.Context) {
 		if rec.Pinned {
 			continue
 		}
-		// Delete DB record first, then check if any other deduplicated record still references the physical blob.
-		if err := c.db.DeleteByID(ctx, rec.ID); err != nil {
+		// Atomically remove DB record + release blob ref inside one SQLite tx.
+		unused, err := c.db.DeleteFileAndReleaseBlob(ctx, rec.ID)
+		if err != nil {
 			c.logger.Warn("failed deleting expired db record", "id", rec.ID, "error", err)
 			continue
 		}
 		c.local.DeleteThumb(rec.ThumbPath)
 
-		unused, err := c.db.DeleteBlobIfUnused(ctx, rec.StorageType, rec.StoragePath)
-		if err == nil && unused {
+		if unused {
 			var delErr error
 			switch rec.StorageType {
 			case storage.TypeLocal:
 				delErr = c.local.Delete(ctx, rec.Bucket, rec.Filename)
 			case storage.TypeOCI:
-				if c.oci != nil {
-					delErr = c.oci.Delete(ctx, rec.Bucket, rec.Filename)
+				if obj := c.getObject(); obj != nil {
+					delErr = obj.Delete(ctx, rec.Bucket, rec.Filename)
 				}
 			}
 			if delErr != nil {
@@ -137,7 +153,7 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || !storage.ValidStorageName.MatchString(entry.Name()) {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !storage.IsValidStorageName(entry.Name()) {
 				continue
 			}
 			if _, err := c.db.GetByBucketAndName(ctx, bucket, entry.Name()); err == nil {
@@ -173,9 +189,9 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 		}
 	}
 
-	if c.oci != nil {
+	if obj := c.getObject(); obj != nil {
 		for _, bucket := range []string{"screenshots", "videos"} {
-			objs, err := c.oci.ListAll(ctx, bucket)
+			objs, err := obj.ListAll(ctx, bucket)
 			if err != nil {
 				c.logger.Warn("oci backfill list failed", "bucket", bucket, "error", err)
 				continue

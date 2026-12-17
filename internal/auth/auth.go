@@ -365,10 +365,15 @@ func GenerateSessionSecret() ([]byte, error) {
 // LoadOrCreateSessionSecretFile reads a 32-byte hex-encoded session secret from path,
 // or atomically creates it with 0600 permissions if absent (stored outside SQLite and its backups).
 func LoadOrCreateSessionSecretFile(path string, fallback []byte) ([]byte, error) {
-	if raw, err := os.ReadFile(path); err == nil {
-		if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 32 {
-			_ = os.Chmod(path, 0o600)
-			return decoded, nil
+	if info, lerr := os.Lstat(path); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, errors.New("session secret path must be a regular non-symlink file")
+		}
+		if raw, err := os.ReadFile(path); err == nil {
+			if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 32 {
+				_ = os.Chmod(path, 0o600)
+				return decoded, nil
+			}
 		}
 	}
 	sec := fallback
@@ -387,18 +392,36 @@ func LoadOrCreateSessionSecretFile(path string, fallback []byte) ([]byte, error)
 
 // WriteSessionSecretFile atomically writes a session secret (hex-encoded) with 0600 permissions.
 func WriteSessionSecretFile(path string, secret []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(secret)+"\n"), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".session-key-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		_ = f.Close()
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write([]byte(hex.EncodeToString(secret) + "\n")); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func GenerateAPIToken() (raw, prefix, hash string, err error) {
@@ -442,7 +465,8 @@ func (m *Manager) CheckAdminPasswordContext(ctx context.Context, password string
 			return false, false, acqErr
 		}
 		defer release()
-		if VerifyPassword(hash, password) {
+		matched := VerifyPassword(hash, password)
+		if matched {
 			return true, NeedsRehash(hash), nil
 		}
 		// Allow seamless rotation if operator updated plaintext ADMIN_PASSWORD in .env
@@ -526,21 +550,23 @@ func (m *Manager) ValidateSession(r *http.Request) (string, bool) {
 	if err != nil || c.Value == "" {
 		return "", false
 	}
-	parts := strings.Split(c.Value, ".")
-	if len(parts) != 3 {
+	nonceHex, rest, ok := strings.Cut(c.Value, ".")
+	if !ok || nonceHex == "" {
 		return "", false
 	}
-	nonceHex := parts[0]
-	payload := nonceHex + "." + parts[1]
-	expectedSig := m.sign("sess:" + payload)
-	if !ConstantTimeEqual(expectedSig, parts[2]) {
+	expStr, sig, ok := strings.Cut(rest, ".")
+	if !ok || expStr == "" || sig == "" || strings.IndexByte(sig, '.') >= 0 {
 		return "", false
 	}
-	exp, err := strconv.ParseInt(parts[1], 10, 64)
+	expectedSig := m.signParts("sess:", nonceHex, ".", expStr)
+	if !ConstantTimeEqual(expectedSig, sig) {
+		return "", false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() > exp {
 		return "", false
 	}
-	return m.sign("csrf:" + nonceHex), true
+	return m.signParts("csrf:", nonceHex, "", ""), true
 }
 
 func (m *Manager) IsAdminRequest(r *http.Request) bool {
@@ -565,10 +591,26 @@ func (m *Manager) ValidateCSRF(r *http.Request) bool {
 }
 
 func (m *Manager) sign(payload string) string {
+	return m.signParts(payload, "", "", "")
+}
+
+func (m *Manager) signParts(a, b, c, d string) string {
 	m.mu.RLock()
 	sec := m.secret
 	m.mu.RUnlock()
 	mac := hmac.New(sha256.New, sec)
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if a != "" {
+		_, _ = mac.Write([]byte(a))
+	}
+	if b != "" {
+		_, _ = mac.Write([]byte(b))
+	}
+	if c != "" {
+		_, _ = mac.Write([]byte(c))
+	}
+	if d != "" {
+		_, _ = mac.Write([]byte(d))
+	}
+	var sum [sha256.Size]byte
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
 }

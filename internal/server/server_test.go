@@ -54,7 +54,7 @@ type testEnv struct {
 	backups *backup.Manager
 }
 
-func newTestEnv(t *testing.T, maxConcurrent int, localLimit int64) *testEnv {
+func newTestEnv(t testing.TB, maxConcurrent int, localLimit int64) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
 	cfg := config.Config{
@@ -123,7 +123,7 @@ func newTestEnv(t *testing.T, maxConcurrent int, localLimit int64) *testEnv {
 	return &testEnv{ts: ts, cfg: cfg, db: database, local: localStore, backups: bkp}
 }
 
-func multipartUpload(t *testing.T, url, token, filename string, data []byte) *http.Response {
+func multipartUpload(t testing.TB, url, token, filename string, data []byte) *http.Response {
 	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -146,7 +146,7 @@ func multipartUpload(t *testing.T, url, token, filename string, data []byte) *ht
 	return res
 }
 
-func loginAdmin(t *testing.T, env *testEnv) ([]*http.Cookie, string) {
+func loginAdmin(t testing.TB, env *testEnv) ([]*http.Cookie, string) {
 	t.Helper()
 	res, err := http.Post(env.ts.URL+"/api/auth/login", "application/json", strings.NewReader(`{"password":"`+env.cfg.AdminPassword+`"}`))
 	if err != nil {

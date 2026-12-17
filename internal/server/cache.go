@@ -25,8 +25,9 @@ type metaCache struct {
 }
 
 func newMetaCache(maxSize int, ttl time.Duration) *metaCache {
+	initCap := min(maxSize, 64)
 	return &metaCache{
-		entries: make(map[string]cacheEntry, maxSize),
+		entries: make(map[string]cacheEntry, initCap),
 		maxSize: maxSize,
 		ttl:     ttl,
 	}

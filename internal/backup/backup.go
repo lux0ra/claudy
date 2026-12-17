@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,23 +28,32 @@ type Manager struct {
 	keepCount    int
 	minFreeBytes int64
 	interval     time.Duration
-	oci          *storage.OCIStorage
+	ociRef       atomic.Pointer[storage.ObjectHolder]
 	ociBucket    string
 	logger       *slog.Logger
 }
 
-func NewManager(database *db.DB, backupDir string, keepCount int, minFreeBytes int64, interval time.Duration, oci *storage.OCIStorage, ociBucket string, logger *slog.Logger) *Manager {
+func NewManager(database *db.DB, backupDir string, keepCount int, minFreeBytes int64, interval time.Duration, oci storage.ObjectBackend, ociBucket string, logger *slog.Logger) *Manager {
 	_ = os.MkdirAll(backupDir, 0o700)
-	return &Manager{
+	m := &Manager{
 		db:           database,
 		backupDir:    backupDir,
 		keepCount:    keepCount,
 		minFreeBytes: minFreeBytes,
 		interval:     interval,
-		oci:          oci,
 		ociBucket:    ociBucket,
 		logger:       logger,
 	}
+	m.SetObjectBackend(oci)
+	return m
+}
+
+func (m *Manager) SetObjectBackend(b storage.ObjectBackend) {
+	if b == nil {
+		m.ociRef.Store(nil)
+		return
+	}
+	m.ociRef.Store(&storage.ObjectHolder{Backend: b})
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -87,10 +97,10 @@ func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
 		return BackupInfo{}, err
 	}
 
-	// Optional upload to private OCI backup bucket if configured
-	if m.oci != nil && m.ociBucket != "" {
+	// Optional upload to private OCI/S3 backup bucket if configured
+	if h := m.ociRef.Load(); h != nil && h.Backend != nil && m.ociBucket != "" {
 		if f, err := os.Open(dest); err == nil {
-			_, upErr := m.oci.Put(ctx, m.ociBucket, "db-backups/"+name, f, info.Size(), "application/vnd.sqlite3")
+			_, upErr := h.Backend.Put(ctx, m.ociBucket, "db-backups/"+name, f, info.Size(), "application/vnd.sqlite3")
 			_ = f.Close()
 			if upErr != nil {
 				m.logger.Warn("oci backup upload failed", "name", name, "error", upErr)

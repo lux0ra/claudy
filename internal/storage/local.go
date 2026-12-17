@@ -8,17 +8,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 type LocalStorage struct {
-	baseDir      string
-	tmpDir       string
-	thumbDir     string
-	limitBytes   int64
-	minFreeBytes int64
+	baseDir       string
+	baseDirPrefix string
+	tmpDir        string
+	thumbDir      string
+	limitBytes    int64
+	minFreeBytes  int64
 }
 
 func NewLocalStorage(baseDir string, limitBytes, minFreeBytes int64) (*LocalStorage, error) {
@@ -41,11 +43,12 @@ func NewLocalStorage(baseDir string, limitBytes, minFreeBytes int64) (*LocalStor
 		}
 	}
 	return &LocalStorage{
-		baseDir:      absBase,
-		tmpDir:       tmpDir,
-		thumbDir:     thumbDir,
-		limitBytes:   limitBytes,
-		minFreeBytes: minFreeBytes,
+		baseDir:       absBase,
+		baseDirPrefix: absBase + string(filepath.Separator),
+		tmpDir:        tmpDir,
+		thumbDir:      thumbDir,
+		limitBytes:    limitBytes,
+		minFreeBytes:  minFreeBytes,
 	}, nil
 }
 
@@ -54,27 +57,31 @@ func (l *LocalStorage) BaseDir() string  { return l.baseDir }
 func (l *LocalStorage) TempDir() string  { return l.tmpDir }
 func (l *LocalStorage) ThumbDir() string { return l.thumbDir }
 
-// SafePath resolves bucket/name and guarantees it stays strictly inside baseDir.
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// SafePath resolves bucket/name and guarantees it stays strictly inside baseDir without symlinks.
 func (l *LocalStorage) SafePath(bucket, name string) (string, error) {
-	if !IsValidBucket(bucket) || !ValidStorageName.MatchString(name) {
+	if !IsValidBucket(bucket) || !IsValidStorageName(name) {
 		return "", ErrInvalidPath
 	}
-	joined := filepath.Clean(filepath.Join(l.baseDir, bucket, name))
-	rel, err := filepath.Rel(l.baseDir, joined)
-	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+	joined := filepath.Join(l.baseDir, bucket, name)
+	if !strings.HasPrefix(joined, l.baseDirPrefix) || isSymlink(joined) {
 		return "", ErrInvalidPath
 	}
 	return joined, nil
 }
 
-// SafeThumbPath resolves a thumbnail file strictly inside thumbDir.
+// SafeThumbPath resolves a thumbnail file strictly inside thumbDir without symlinks.
 func (l *LocalStorage) SafeThumbPath(name string) (string, error) {
 	clean := filepath.Base(name)
 	if clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) {
 		return "", ErrInvalidPath
 	}
 	joined := filepath.Clean(filepath.Join(l.thumbDir, clean))
-	if !strings.HasPrefix(joined, l.thumbDir+string(filepath.Separator)) {
+	if !strings.HasPrefix(joined, l.thumbDir+string(filepath.Separator)) || isSymlink(joined) {
 		return "", ErrInvalidPath
 	}
 	return joined, nil
@@ -104,10 +111,18 @@ func (l *LocalStorage) CreateNamedTempFile(prefix string) (*os.File, error) {
 	return os.CreateTemp(l.tmpDir, prefix+"-*.tmp")
 }
 
-func (l *LocalStorage) RemoveTempFile(tmpPath string) {
+func (l *LocalStorage) IsConfinedTempPath(tmpPath string) bool {
 	cleanTmp := filepath.Clean(tmpPath)
-	if strings.HasPrefix(cleanTmp, l.tmpDir+string(filepath.Separator)) {
-		_ = os.Remove(cleanTmp)
+	relTmp, err := filepath.Rel(l.tmpDir, cleanTmp)
+	if err != nil || relTmp == "." || strings.HasPrefix(relTmp, "..") || filepath.IsAbs(relTmp) {
+		return false
+	}
+	return !isSymlink(cleanTmp)
+}
+
+func (l *LocalStorage) RemoveTempFile(tmpPath string) {
+	if l.IsConfinedTempPath(tmpPath) {
+		_ = os.Remove(filepath.Clean(tmpPath))
 	}
 }
 
@@ -117,8 +132,7 @@ func (l *LocalStorage) CommitTempFile(tmpPath, bucket, name string) (string, Obj
 		return "", ObjectMeta{}, err
 	}
 	cleanTmp := filepath.Clean(tmpPath)
-	relTmp, err := filepath.Rel(l.tmpDir, cleanTmp)
-	if err != nil || strings.HasPrefix(relTmp, "..") {
+	if !l.IsConfinedTempPath(cleanTmp) {
 		return "", ObjectMeta{}, ErrInvalidPath
 	}
 	if err := os.Chmod(cleanTmp, 0o600); err != nil {
@@ -127,9 +141,9 @@ func (l *LocalStorage) CommitTempFile(tmpPath, bucket, name string) (string, Obj
 	if err := os.Rename(cleanTmp, dst); err != nil {
 		return "", ObjectMeta{}, err
 	}
-	info, err := os.Stat(dst)
-	if err != nil {
-		return "", ObjectMeta{}, err
+	info, err := os.Lstat(dst)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return "", ObjectMeta{}, ErrInvalidPath
 	}
 	relDst, _ := filepath.Rel(l.baseDir, dst)
 	meta := ObjectMeta{
@@ -305,8 +319,18 @@ func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration) (int, error) {
 }
 
 func localETag(name string, size int64, modTime time.Time) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", name, size, modTime.UnixNano())))
-	return `"` + hex.EncodeToString(h[:12]) + `"`
+	var stackBuf [128]byte
+	b := append(stackBuf[:0], name...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, size, 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, modTime.UnixNano(), 10)
+	h := sha256.Sum256(b)
+	var out [26]byte
+	out[0] = '"'
+	hex.Encode(out[1:25], h[:12])
+	out[25] = '"'
+	return string(out[:])
 }
 
 func etagMatches(header, etag string) bool {

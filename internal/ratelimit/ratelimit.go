@@ -43,10 +43,15 @@ func (l *Limiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 
 	// Periodically evict stale entries to keep RAM minimal.
-	if now.Sub(l.lastGC) > 5*time.Minute {
+	if now.Sub(l.lastGC) > 5*time.Minute || len(l.buckets) > 50_000 {
 		for k, b := range l.buckets {
-			if now.Sub(b.lastSeen) > 10*time.Minute {
+			if now.Sub(b.lastSeen) > 10*time.Minute || len(l.buckets) > 50_000 {
 				delete(l.buckets, k)
+				if len(l.buckets) <= 25_000 {
+					if now.Sub(l.lastGC) <= 5*time.Minute {
+						break
+					}
+				}
 			}
 		}
 		l.lastGC = now
@@ -77,8 +82,8 @@ func (l *Limiter) Allow(key string) bool {
 func ClientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if ip := strings.TrimSpace(parts[0]); ip != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if ip := strings.TrimSpace(first); ip != "" {
 				return ip
 			}
 		}

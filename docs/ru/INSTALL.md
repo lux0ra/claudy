@@ -75,7 +75,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 
 ### Вариант Б: автоматическая настройка через `.env`
 
-Отредактируйте `/var/lib/claudy/.env` (см. `.env.example`), задайте `BASE_URL`, `UPLOAD_TOKEN` (от 32 символов), `ADMIN_PASSWORD` (от 12 символов, отличный от `UPLOAD_TOKEN`) и `STORAGE_MODE`, затем перезапустите сервис:
+Отредактируйте `/var/lib/claudy/.env` (см. `.env.example`), задайте `BASE_URL`, `UPLOAD_TOKEN` (от 32 символов), `ADMIN_PASSWORD` (от 12 символов, отличный от `UPLOAD_TOKEN`) и `STORAGE_MODE` (`local`, `object` или `hybrid`; для S3-совместимых провайдеров укажите `OBJECT_STORAGE_PROVIDER=s3` и параметры `S3_*`), затем перезапустите сервис:
 
 ```bash
 sudo systemctl restart claudy

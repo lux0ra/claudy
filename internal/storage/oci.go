@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -71,6 +72,41 @@ type OCITestResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+func readSafeKeyFile(path string) (string, error) {
+	t := strings.TrimSpace(path)
+	if t == "" || strings.ContainsRune(t, '\x00') {
+		return "", errors.New("invalid OCI key file path")
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(t), "/") {
+		if seg == ".." {
+			return "", errors.New("invalid OCI key file path")
+		}
+	}
+	info, err := os.Lstat(t)
+	if err != nil {
+		return "", fmt.Errorf("read oci key file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("OCI key file must be a regular non-symlink file")
+	}
+	if info.Size() > 64*1024 {
+		return "", errors.New("OCI key file exceeds 64 KiB cap")
+	}
+	f, err := os.Open(t)
+	if err != nil {
+		return "", fmt.Errorf("read oci key file: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
+	if err != nil {
+		return "", fmt.Errorf("read oci key file: %w", err)
+	}
+	if len(b) > 64*1024 {
+		return "", errors.New("OCI key file exceeds 64 KiB cap")
+	}
+	return string(b), nil
+}
+
 func buildOCIProvider(cfg OCIConfig) (common.ConfigurationProvider, error) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.AuthMode))
 	if mode == "" {
@@ -83,11 +119,11 @@ func buildOCIProvider(cfg OCIConfig) (common.ConfigurationProvider, error) {
 		if cfg.TenancyOCID != "" && cfg.UserOCID != "" && cfg.Fingerprint != "" {
 			pem := cfg.PrivateKeyPEM
 			if pem == "" && cfg.KeyFile != "" {
-				b, err := os.ReadFile(cfg.KeyFile)
+				var err error
+				pem, err = readSafeKeyFile(cfg.KeyFile)
 				if err != nil {
-					return nil, fmt.Errorf("read oci key file: %w", err)
+					return nil, err
 				}
-				pem = string(b)
 			}
 			if pem == "" {
 				return nil, errors.New("oci private key or key file is required")
@@ -99,6 +135,9 @@ func buildOCIProvider(cfg OCIConfig) (common.ConfigurationProvider, error) {
 			profile = "DEFAULT"
 		}
 		if cfg.ConfigPath != "" {
+			if isSymlink(strings.TrimSpace(cfg.ConfigPath)) {
+				return nil, errors.New("OCI config file must not be a symlink")
+			}
 			return common.CustomProfileConfigProvider(cfg.ConfigPath, profile), nil
 		}
 		return common.ConfigurationProviderFromFileWithProfile("~/.oci/config", profile, "")
@@ -148,6 +187,7 @@ func NewOCIStorage(ctx context.Context, cfg OCIConfig) (*OCIStorage, error) {
 }
 
 func (o *OCIStorage) Type() string      { return TypeOCI }
+func (o *OCIStorage) Provider() string  { return "oci" }
 func (o *OCIStorage) Namespace() string { return o.namespace }
 func (o *OCIStorage) Region() string    { return o.region }
 
@@ -317,7 +357,7 @@ func (o *OCIStorage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInf
 			return items, err
 		}
 		for _, obj := range res.Objects {
-			if obj.Name == nil || !ValidStorageName.MatchString(*obj.Name) {
+			if obj.Name == nil || !IsValidStorageName(*obj.Name) {
 				continue
 			}
 			info := OCIObjectInfo{

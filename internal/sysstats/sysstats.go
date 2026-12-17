@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,9 +71,17 @@ func (c *Collector) Snapshot() Stats {
 	}
 	s.CPUPercent = round1(c.lastCPU)
 
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	s.GoAllocBytes = ms.Alloc
+	var mSamples [2]metrics.Sample
+	mSamples[0].Name = "/memory/classes/heap/objects:bytes"
+	mSamples[1].Name = "/memory/classes/total:bytes"
+	metrics.Read(mSamples[:])
+	if mSamples[0].Value.Kind() == metrics.KindUint64 {
+		s.GoAllocBytes = mSamples[0].Value.Uint64()
+	}
+	totalRuntimeBytes := uint64(0)
+	if mSamples[1].Value.Kind() == metrics.KindUint64 {
+		totalRuntimeBytes = mSamples[1].Value.Uint64()
+	}
 
 	memTotal, memAvail := readLinuxMem()
 	if memTotal > 0 {
@@ -83,8 +92,8 @@ func (c *Collector) Snapshot() Stats {
 		}
 		s.MemPercent = round1(float64(s.MemUsedBytes) / float64(memTotal) * 100.0)
 	} else {
-		s.MemUsedBytes = ms.Sys
-		s.MemTotalBytes = ms.Sys
+		s.MemUsedBytes = totalRuntimeBytes
+		s.MemTotalBytes = totalRuntimeBytes
 	}
 
 	var st syscall.Statfs_t

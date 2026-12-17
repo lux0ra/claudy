@@ -75,7 +75,7 @@ Open `https://your-domain/setup`, enter the Setup Token, choose your admin passw
 
 ### Option B: Headless `.env` Configuration
 
-Edit `/var/lib/claudy/.env` (see `.env.example`), set `BASE_URL`, `UPLOAD_TOKEN` (32+ chars), `ADMIN_PASSWORD` (12+ chars, different from `UPLOAD_TOKEN`), and `STORAGE_MODE`, then restart:
+Edit `/var/lib/claudy/.env` (see `.env.example`), set `BASE_URL`, `UPLOAD_TOKEN` (32+ chars), `ADMIN_PASSWORD` (12+ chars, different from `UPLOAD_TOKEN`), and `STORAGE_MODE` (`local`, `object`, or `hybrid`; for S3-compatible providers set `OBJECT_STORAGE_PROVIDER=s3` and `S3_*`), then restart:
 
 ```bash
 sudo systemctl restart claudy

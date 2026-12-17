@@ -2,6 +2,21 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.2.0] — 2026-12-17
+
+### Added
+- **Universal S3-Compatible Object Storage**: Added pure-stdlib SigV4 S3 backend with presets for AWS S3, Cloudflare R2, Oracle S3-compatible, Backblaze B2, MinIO, Wasabi, DigitalOcean Spaces, Hetzner, and custom endpoints (streaming multipart uploads >64 MiB, bucket discovery, read/write probe testing, and UI support in Setup Wizard and Settings) — zero new external dependencies in `go.mod`, while preserving official `oci-go-sdk/v65` and Instance Principal.
+- **Runtime Tuning Flags**: Added `SYNC_UPLOADS` (default `true` for crash-safe `fsync` on uploads) and `LOG_REQUESTS` (default `false` to skip verbose 200 GET/HEAD logs).
+
+### Changed
+- **SQLite & Analytics Performance**: Split SQLite WAL into dedicated writer (`MaxOpenConns=1`) and reader (`MaxOpenConns=4`, `query_only=ON`) pools with prepared statements, additive indexes (`idx_files_pinned_uploaded`, `idx_files_storage_path`), single-scan `StorageUsage` with 2-second generation-invalidated caching, atomic `DeleteFileAndReleaseBlob`, and dirty-tracked analytics flushing.
+- **Zero-Copy Streaming & HTTP**: Enabled `sendfile(2)` via `ReadFrom`/`Unwrap` on response wrappers, skipped gzip on binary media/thumbnails/health/Range requests, increased streaming buffer pools to `256 KiB`, pre-serialized `/api/health`, and replaced stop-the-world `runtime.ReadMemStats` with lock-free `runtime/metrics`.
+- **Thumbnail Resizer & Go Runtime**: Added typed fast paths (`RGBA`, `NRGBA`, `YCbCr`, `Paletted`) to `resizeAreaFast` (cutting allocations from 172k to 42 per 1600×1200 image), 64 KiB buffered I/O, and safe default `GOGC=50` + `GOMEMLIMIT=64 MiB` (without forced per-login GC).
+
+### Security
+- **S3 & Webhook SSRF Hardening**: Enforced DNS-resolved IP checks (no fallback on DNS failure), blocked IMDSv1/v2 (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `metadata.google.internal`, `instance-data`), required HTTPS for managed cloud S3 presets, validated S3 object keys against traversal/control chars, and disabled redirects on S3 and webhook requests.
+- **Filesystem & Upload Hardening**: Rejected symlinks in local storage paths, OCI key files (with 64 KiB cap), and session secret files; added rate limiting on `POST /api/uploads` and temp-path confinement; enforced `expires_at` cleanup even when `RETENTION_DAYS=0`.
+
 ## [2.1.2] — 2026-12-16
 
 ### Changed

@@ -1,17 +1,21 @@
 package media
 
 import (
+	"bufio"
 	"context"
 	"image"
 	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"macshot-go/internal/db"
@@ -21,6 +25,16 @@ import (
 const (
 	maxDecodePixels = 25_000_000 // Guard against decompression bombs (25 MP max for thumbnails)
 	maxThumbWidth   = 480
+	matteBG         = 10 // #0a0a0a background for transparent thumbnails
+)
+
+var (
+	thumbReaderPool = sync.Pool{
+		New: func() any { return bufio.NewReaderSize(nil, 64*1024) },
+	}
+	thumbWriterPool = sync.Pool{
+		New: func() any { return bufio.NewWriterSize(nil, 64*1024) },
+	}
 )
 
 type Job struct {
@@ -35,25 +49,42 @@ type Processor struct {
 	queue      chan Job
 	db         *db.DB
 	local      *storage.LocalStorage
-	oci        *storage.OCIStorage
+	ociRef     atomic.Pointer[storage.ObjectHolder]
 	logger     *slog.Logger
 	hasFFmpeg  bool
 	hasFFprobe bool
 	onUpdate   func(fileID string)
 }
 
-func NewProcessor(database *db.DB, local *storage.LocalStorage, oci *storage.OCIStorage, logger *slog.Logger) *Processor {
+func NewProcessor(database *db.DB, local *storage.LocalStorage, oci storage.ObjectBackend, logger *slog.Logger) *Processor {
 	_, errFF := exec.LookPath("ffmpeg")
 	_, errFP := exec.LookPath("ffprobe")
-	return &Processor{
+	p := &Processor{
 		queue:      make(chan Job, 32), // Bounded queue
 		db:         database,
 		local:      local,
-		oci:        oci,
 		logger:     logger,
 		hasFFmpeg:  errFF == nil,
 		hasFFprobe: errFP == nil,
 	}
+	p.SetObjectBackend(oci)
+	return p
+}
+
+func (p *Processor) SetObjectBackend(b storage.ObjectBackend) {
+	if b == nil {
+		p.ociRef.Store(nil)
+		return
+	}
+	p.ociRef.Store(&storage.ObjectHolder{Backend: b})
+}
+
+func (p *Processor) getObject() storage.ObjectBackend {
+	h := p.ociRef.Load()
+	if h == nil {
+		return nil
+	}
+	return h.Backend
 }
 
 func (p *Processor) SetOnUpdate(fn func(fileID string)) {
@@ -99,12 +130,12 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 		if err != nil {
 			return
 		}
-	} else if job.StorageType == storage.TypeOCI && p.oci != nil {
-		// Download to temp file for thumbnail generation (only for images <= 25MB)
-		if job.Kind != "image" {
+	} else if job.StorageType == storage.TypeOCI {
+		obj := p.getObject()
+		if obj == nil || job.Kind != "image" {
 			return
 		}
-		res, err := p.oci.Get(jobCtx, job.Bucket, job.Filename, storage.GetOptions{})
+		res, err := obj.Get(jobCtx, job.Bucket, job.Filename, storage.GetOptions{})
 		if err != nil {
 			return
 		}
@@ -119,10 +150,10 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 		localPath = tmp.Name()
 		cleanupTmp = true
 		bufPtr := storage.BufferPool.Get().(*[]byte)
-		_, copyErr := tmp.ReadFrom(res.Body)
+		nRead, copyErr := io.CopyBuffer(tmp, io.LimitReader(res.Body, (25<<20)+1), *bufPtr)
 		storage.BufferPool.Put(bufPtr)
 		_ = tmp.Close()
-		if copyErr != nil {
+		if copyErr != nil || nRead > 25<<20 {
 			p.local.RemoveTempFile(localPath)
 			return
 		}
@@ -193,23 +224,38 @@ func generateImageThumb(srcPath, dstPath string) (origW, origH int, thumbSize in
 		return cfg.Width, cfg.Height, 0, err
 	}
 
-	img, _, err := image.Decode(f)
+	br := thumbReaderPool.Get().(*bufio.Reader)
+	br.Reset(f)
+	img, _, err := image.Decode(br)
+	br.Reset(nil)
+	thumbReaderPool.Put(br)
 	if err != nil {
 		return cfg.Width, cfg.Height, 0, err
 	}
 
-	resized := resizeNearestBox(img, maxThumbWidth)
+	resized := resizeAreaFast(img, maxThumbWidth)
 	tmpDst := dstPath + ".tmp"
 	out, err := os.OpenFile(tmpDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return cfg.Width, cfg.Height, 0, err
 	}
-	if err := jpeg.Encode(out, resized, &jpeg.Options{Quality: 78}); err != nil {
+	bw := thumbWriterPool.Get().(*bufio.Writer)
+	bw.Reset(out)
+	encErr := jpeg.Encode(bw, resized, &jpeg.Options{Quality: 78})
+	if encErr == nil {
+		encErr = bw.Flush()
+	}
+	bw.Reset(nil)
+	thumbWriterPool.Put(bw)
+	if encErr != nil {
 		_ = out.Close()
+		_ = os.Remove(tmpDst)
+		return cfg.Width, cfg.Height, 0, encErr
+	}
+	if err := out.Close(); err != nil {
 		_ = os.Remove(tmpDst)
 		return cfg.Width, cfg.Height, 0, err
 	}
-	_ = out.Close()
 	if err := os.Rename(tmpDst, dstPath); err != nil {
 		_ = os.Remove(tmpDst)
 		return cfg.Width, cfg.Height, 0, err
@@ -221,30 +267,218 @@ func generateImageThumb(srcPath, dstPath string) (origW, origH int, thumbSize in
 	return cfg.Width, cfg.Height, info.Size(), nil
 }
 
-// resizeNearestBox performs lightweight pure-Go downscaling with minimal allocations.
-func resizeNearestBox(src image.Image, maxW int) image.Image {
+// resizeAreaFast downscales images with integer area averaging and zero per-pixel interface allocations.
+func resizeAreaFast(src image.Image, maxW int) image.Image {
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()
-	if sw <= maxW {
+	if sw <= 0 || sh <= 0 || sw <= maxW {
 		return src
 	}
 	dw := maxW
 	dh := max(1, (sh*dw)/sw)
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < dh; y++ {
-		sy := b.Min.Y + (y*sh)/dh
-		for x := 0; x < dw; x++ {
-			sx := b.Min.X + (x*sw)/dw
-			r, g, bl, a := src.At(sx, sy).RGBA()
-			dst.SetRGBA(x, y, color.RGBA{
-				R: uint8(r >> 8),
-				G: uint8(g >> 8),
-				B: uint8(bl >> 8),
-				A: uint8(a >> 8),
-			})
+
+	var x0Arr [maxThumbWidth]int
+	var x1Arr [maxThumbWidth]int
+	x0s := x0Arr[:dw]
+	x1s := x1Arr[:dw]
+	for x := 0; x < dw; x++ {
+		x0 := (x * sw) / dw
+		x1 := ((x + 1) * sw) / dw
+		if x1 <= x0 {
+			x1 = min(sw, x0+1)
 		}
+		x0s[x] = x0
+		x1s[x] = x1
 	}
-	return dst
+
+	switch s := src.(type) {
+	case *image.RGBA:
+		pix := s.Pix
+		stride := s.Stride
+		dPix := dst.Pix
+		dStride := dst.Stride
+		for y := 0; y < dh; y++ {
+			sy0 := (y * sh) / dh
+			sy1 := max(sy0+1, min(sh, ((y+1)*sh)/dh))
+			rowDst := y * dStride
+			for x := 0; x < dw; x++ {
+				sx0, sx1 := x0s[x], x1s[x]
+				var sr, sg, sb, saInv, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					rowOff := (b.Min.Y+sy-s.Rect.Min.Y)*stride + (b.Min.X-s.Rect.Min.X)*4
+					p := pix[rowOff+sx0*4 : rowOff+sx1*4]
+					for i := 0; i < len(p); i += 4 {
+						sr += uint32(p[i])
+						sg += uint32(p[i+1])
+						sb += uint32(p[i+2])
+						saInv += 255 - uint32(p[i+3])
+						count++
+					}
+				}
+				if saInv > 0 {
+					bg := (matteBG * saInv) / 255
+					sr += bg
+					sg += bg
+					sb += bg
+				}
+				o := rowDst + x*4
+				dPix[o] = uint8(sr / count)
+				dPix[o+1] = uint8(sg / count)
+				dPix[o+2] = uint8(sb / count)
+				dPix[o+3] = 255
+			}
+		}
+		return dst
+
+	case *image.NRGBA:
+		pix := s.Pix
+		stride := s.Stride
+		dPix := dst.Pix
+		dStride := dst.Stride
+		for y := 0; y < dh; y++ {
+			sy0 := (y * sh) / dh
+			sy1 := max(sy0+1, min(sh, ((y+1)*sh)/dh))
+			rowDst := y * dStride
+			for x := 0; x < dw; x++ {
+				sx0, sx1 := x0s[x], x1s[x]
+				var sr, sg, sb, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					rowOff := (b.Min.Y+sy-s.Rect.Min.Y)*stride + (b.Min.X-s.Rect.Min.X)*4
+					p := pix[rowOff+sx0*4 : rowOff+sx1*4]
+					for i := 0; i < len(p); i += 4 {
+						a := uint32(p[i+3])
+						if a == 255 {
+							sr += uint32(p[i])
+							sg += uint32(p[i+1])
+							sb += uint32(p[i+2])
+						} else {
+							inv := 255 - a
+							sr += (uint32(p[i])*a + matteBG*inv) / 255
+							sg += (uint32(p[i+1])*a + matteBG*inv) / 255
+							sb += (uint32(p[i+2])*a + matteBG*inv) / 255
+						}
+						count++
+					}
+				}
+				o := rowDst + x*4
+				dPix[o] = uint8(sr / count)
+				dPix[o+1] = uint8(sg / count)
+				dPix[o+2] = uint8(sb / count)
+				dPix[o+3] = 255
+			}
+		}
+		return dst
+
+	case *image.YCbCr:
+		dPix := dst.Pix
+		dStride := dst.Stride
+		for y := 0; y < dh; y++ {
+			sy0 := (y * sh) / dh
+			sy1 := max(sy0+1, min(sh, ((y+1)*sh)/dh))
+			rowDst := y * dStride
+			for x := 0; x < dw; x++ {
+				sx0, sx1 := x0s[x], x1s[x]
+				var sr, sg, sb, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					py := b.Min.Y + sy
+					for sx := sx0; sx < sx1; sx++ {
+						px := b.Min.X + sx
+						yi := s.YOffset(px, py)
+						ci := s.COffset(px, py)
+						r, g, bl := color.YCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+						sr += uint32(r)
+						sg += uint32(g)
+						sb += uint32(bl)
+						count++
+					}
+				}
+				o := rowDst + x*4
+				dPix[o] = uint8(sr / count)
+				dPix[o+1] = uint8(sg / count)
+				dPix[o+2] = uint8(sb / count)
+				dPix[o+3] = 255
+			}
+		}
+		return dst
+
+	case *image.Paletted:
+		var pal [256][3]uint8
+		for idx, c := range s.Palette {
+			if idx >= 256 {
+				break
+			}
+			r, g, bl, a := c.RGBA()
+			if a == 0xffff {
+				pal[idx] = [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(bl >> 8)}
+			} else {
+				inv := 0xffff - a
+				pal[idx] = [3]uint8{
+					uint8(((r>>8)*a + matteBG*inv) / 0xffff),
+					uint8(((g>>8)*a + matteBG*inv) / 0xffff),
+					uint8(((bl>>8)*a + matteBG*inv) / 0xffff),
+				}
+			}
+		}
+		pix := s.Pix
+		stride := s.Stride
+		dPix := dst.Pix
+		dStride := dst.Stride
+		for y := 0; y < dh; y++ {
+			sy0 := (y * sh) / dh
+			sy1 := max(sy0+1, min(sh, ((y+1)*sh)/dh))
+			rowDst := y * dStride
+			for x := 0; x < dw; x++ {
+				sx0, sx1 := x0s[x], x1s[x]
+				var sr, sg, sb, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					rowOff := (b.Min.Y+sy-s.Rect.Min.Y)*stride + (b.Min.X - s.Rect.Min.X)
+					for sx := sx0; sx < sx1; sx++ {
+						c := pal[pix[rowOff+sx]]
+						sr += uint32(c[0])
+						sg += uint32(c[1])
+						sb += uint32(c[2])
+						count++
+					}
+				}
+				o := rowDst + x*4
+				dPix[o] = uint8(sr / count)
+				dPix[o+1] = uint8(sg / count)
+				dPix[o+2] = uint8(sb / count)
+				dPix[o+3] = 255
+			}
+		}
+		return dst
+
+	default:
+		dPix := dst.Pix
+		dStride := dst.Stride
+		for y := 0; y < dh; y++ {
+			sy0 := (y * sh) / dh
+			sy1 := max(sy0+1, min(sh, ((y+1)*sh)/dh))
+			rowDst := y * dStride
+			for x := 0; x < dw; x++ {
+				sx0, sx1 := x0s[x], x1s[x]
+				var sr, sg, sb, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					py := b.Min.Y + sy
+					for sx := sx0; sx < sx1; sx++ {
+						r, g, bl, _ := src.At(b.Min.X+sx, py).RGBA()
+						sr += r >> 8
+						sg += g >> 8
+						sb += bl >> 8
+						count++
+					}
+				}
+				o := rowDst + x*4
+				dPix[o] = uint8(sr / count)
+				dPix[o+1] = uint8(sg / count)
+				dPix[o+2] = uint8(sb / count)
+				dPix[o+3] = 255
+			}
+		}
+		return dst
+	}
 }
 
 func generateVideoThumb(ctx context.Context, srcPath, dstPath string) (int64, error) {
@@ -255,9 +489,11 @@ func generateVideoThumb(ctx context.Context, srcPath, dstPath string) (int64, er
 		"-nostdin", "-y", "-hide_banner", "-loglevel", "error",
 		"-threads", "1",
 		"-ss", "00:00:01",
+		"-t", "5",
 		"-i", srcPath,
 		"-an", "-sn", "-dn",
 		"-vframes", "1",
+		"-max_muxing_queue_size", "256",
 		"-vf", "scale='min(480,iw)':-2",
 		"-q:v", "5",
 		tmpDst,
@@ -267,9 +503,11 @@ func generateVideoThumb(ctx context.Context, srcPath, dstPath string) (int64, er
 		cmd2 := exec.CommandContext(vctx, "ffmpeg",
 			"-nostdin", "-y", "-hide_banner", "-loglevel", "error",
 			"-threads", "1",
+			"-t", "5",
 			"-i", srcPath,
 			"-an", "-sn", "-dn",
 			"-vframes", "1",
+			"-max_muxing_queue_size", "256",
 			"-vf", "scale='min(480,iw)':-2",
 			"-q:v", "5",
 			tmpDst,

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"macshot-go/internal/analytics"
@@ -38,7 +40,7 @@ type Server struct {
 	cfg              config.Config
 	db               *db.DB
 	local            *storage.LocalStorage
-	oci              *storage.OCIStorage
+	objectRef        atomic.Pointer[storage.ObjectHolder]
 	auth             *auth.Manager
 	stats            *sysstats.Collector
 	cleaner          *cleaner.Cleaner
@@ -48,8 +50,12 @@ type Server struct {
 	logger           *slog.Logger
 	webFS            fs.FS
 	indexHTML        string
+	indexPrefix      string
+	indexSuffix      string
+	indexHasMarker   bool
+	indexPlainBytes  []byte
 	metaCache        *metaCache
-	ociLifecycleWarn bool
+	ociLifecycleWarn atomic.Bool
 
 	uploadSem       chan struct{}
 	uploadLimit     *ratelimit.Limiter
@@ -62,7 +68,7 @@ type Dependencies struct {
 	Config           config.Config
 	DB               *db.DB
 	Local            *storage.LocalStorage
-	OCI              *storage.OCIStorage
+	OCI              storage.ObjectBackend
 	Auth             *auth.Manager
 	Stats            *sysstats.Collector
 	Cleaner          *cleaner.Cleaner
@@ -76,26 +82,26 @@ type Dependencies struct {
 
 func New(deps Dependencies) *Server {
 	s := &Server{
-		cfg:              deps.Config,
-		db:               deps.DB,
-		local:            deps.Local,
-		oci:              deps.OCI,
-		auth:             deps.Auth,
-		stats:            deps.Stats,
-		cleaner:          deps.Cleaner,
-		media:            deps.Media,
-		analytics:        deps.Analytics,
-		backups:          deps.Backups,
-		logger:           deps.Logger,
-		webFS:            deps.WebFS,
-		metaCache:        newMetaCache(512, 30*time.Second),
-		ociLifecycleWarn: deps.OCILifecycleWarn,
-		uploadSem:        make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
-		uploadLimit:      ratelimit.New(45, 15),
-		authLimit:        ratelimit.New(10, 5),
-		authGlobalLimit:  ratelimit.New(20, 10),
-		generalLimit:     ratelimit.New(400, 120),
+		cfg:             deps.Config,
+		db:              deps.DB,
+		local:           deps.Local,
+		auth:            deps.Auth,
+		stats:           deps.Stats,
+		cleaner:         deps.Cleaner,
+		media:           deps.Media,
+		analytics:       deps.Analytics,
+		backups:         deps.Backups,
+		logger:          deps.Logger,
+		webFS:           deps.WebFS,
+		metaCache:       newMetaCache(512, 30*time.Second),
+		uploadSem:       make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
+		uploadLimit:     ratelimit.New(45, 15),
+		authLimit:       ratelimit.New(10, 5),
+		authGlobalLimit: ratelimit.New(20, 10),
+		generalLimit:    ratelimit.New(400, 120),
 	}
+	s.setObject(deps.OCI)
+	s.ociLifecycleWarn.Store(deps.OCILifecycleWarn)
 
 	if deps.Media != nil {
 		deps.Media.SetOnUpdate(s.metaCache.Invalidate)
@@ -107,6 +113,14 @@ func New(deps Dependencies) *Server {
 	}
 	if s.indexHTML == "" {
 		s.indexHTML = `<!doctype html><html><head><meta charset="utf-8"><title>Claudy</title><!-- OG_TAGS --></head><body><div id="app">Claudy</div></body></html>`
+	}
+	if idx := strings.Index(s.indexHTML, "<!-- OG_TAGS -->"); idx >= 0 {
+		s.indexHasMarker = true
+		s.indexPrefix = s.indexHTML[:idx]
+		s.indexSuffix = s.indexHTML[idx+len("<!-- OG_TAGS -->"):]
+		s.indexPlainBytes = []byte(s.indexPrefix + s.indexSuffix)
+	} else {
+		s.indexPlainBytes = []byte(s.indexHTML)
 	}
 	return s
 }
@@ -124,6 +138,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/setup/status", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/setup/oci/discover", s.requireSetupAuth(s.handleOCIDiscover))
 	mux.HandleFunc("POST /api/setup/oci/test", s.requireSetupAuth(s.handleOCITest))
+	mux.HandleFunc("POST /api/setup/s3/discover", s.requireSetupAuth(s.handleS3Discover))
+	mux.HandleFunc("POST /api/setup/s3/test", s.requireSetupAuth(s.handleS3Test))
 	mux.HandleFunc("POST /api/setup/complete", s.requireSetupAuth(s.handleSetupComplete))
 
 	// Resumable Uploads (/api/uploads/*)
@@ -166,6 +182,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/auth/rehash", s.requireAdminCSRF(s.handleAdminRehashPassword))
 	mux.HandleFunc("POST /api/admin/storage/oci/discover", s.requireAdminCSRF(s.handleOCIDiscover))
 	mux.HandleFunc("POST /api/admin/storage/oci/test", s.requireAdminCSRF(s.handleOCITest))
+	mux.HandleFunc("POST /api/admin/storage/s3/discover", s.requireAdminCSRF(s.handleS3Discover))
+	mux.HandleFunc("POST /api/admin/storage/s3/test", s.requireAdminCSRF(s.handleS3Test))
 
 	// Catch-all for unknown /api/* routes: ALWAYS JSON 404, never HTML
 	mux.HandleFunc("/api/", s.handleAPINotFound)
@@ -180,12 +198,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("HEAD /raw/{bucket}/{name}", s.handleLegacyRawDownload)
 	mux.HandleFunc("GET /v/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if !storage.ValidAnyID.MatchString(id) {
+		if !storage.IsValidAnyID(id) {
 			http.NotFound(w, r)
 			return
 		}
 		s.handleViewerPage(w, r, id)
 	})
+
+	// Optional build-tag pprof endpoints (-tags pprof)
+	registerPprof(mux)
 
 	// Root & frontend routes + clean short links (/{id} and /{id}.{ext})
 	mux.HandleFunc("/", s.handleRootAndShortLinks)
@@ -193,16 +214,58 @@ func (s *Server) Handler() http.Handler {
 	return s.withMiddleware(mux)
 }
 
+func isBinaryPath(p string) bool {
+	dot := strings.LastIndexByte(p, '.')
+	if dot < 0 || dot+1 >= len(p) {
+		return false
+	}
+	ext := p[dot+1:]
+	switch len(ext) {
+	case 2:
+		return strings.EqualFold(ext, "7z") || strings.EqualFold(ext, "xz") || strings.EqualFold(ext, "gz")
+	case 3:
+		return strings.EqualFold(ext, "png") || strings.EqualFold(ext, "jpg") || strings.EqualFold(ext, "gif") ||
+			strings.EqualFold(ext, "mp4") || strings.EqualFold(ext, "mov") || strings.EqualFold(ext, "mkv") ||
+			strings.EqualFold(ext, "avi") || strings.EqualFold(ext, "mp3") || strings.EqualFold(ext, "wav") ||
+			strings.EqualFold(ext, "ogg") || strings.EqualFold(ext, "m4a") || strings.EqualFold(ext, "zip") ||
+			strings.EqualFold(ext, "tgz") || strings.EqualFold(ext, "bz2") || strings.EqualFold(ext, "rar") ||
+			strings.EqualFold(ext, "zst") || strings.EqualFold(ext, "pdf") || strings.EqualFold(ext, "bin") ||
+			strings.EqualFold(ext, "exe") || strings.EqualFold(ext, "dmg")
+	case 4:
+		return strings.EqualFold(ext, "jpeg") || strings.EqualFold(ext, "webp") || strings.EqualFold(ext, "avif") ||
+			strings.EqualFold(ext, "heic") || strings.EqualFold(ext, "webm") || strings.EqualFold(ext, "opus") ||
+			strings.EqualFold(ext, "flac")
+	default:
+		return false
+	}
+}
+
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+
+		p := r.URL.Path
+		if p == "/api/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			s.handleHealth(w, r)
+			return
+		}
+
+		needLog := s.cfg.LogRequests || (r.Method != http.MethodGet && r.Method != http.MethodHead)
+		var start time.Time
+		if needLog {
+			start = time.Now()
+		}
 
 		var outWriter http.ResponseWriter = w
 		var gz *gzipResponseWriter
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+		if r.Method == http.MethodGet &&
+			r.Header.Get("Range") == "" &&
+			!strings.HasSuffix(p, "/thumb") &&
+			!isBinaryPath(p) &&
+			strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			gz = &gzipResponseWriter{ResponseWriter: w}
 			outWriter = gz
 			defer gz.Close()
@@ -215,17 +278,19 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			s.analytics.IncError()
 		}
 
-		if r.URL.Path == "/api/health" && rw.status < 400 {
-			return
+		if needLog || rw.status >= 400 {
+			if start.IsZero() {
+				start = time.Now()
+			}
+			s.logger.Info("http_request",
+				"method", r.Method,
+				"path", p,
+				"status", rw.status,
+				"bytes", rw.bytes,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"ip", ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders),
+			)
 		}
-		s.logger.Info("http_request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rw.status,
-			"bytes", rw.bytes,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"ip", ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders),
-		)
 	})
 }
 
@@ -233,6 +298,10 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -246,10 +315,48 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(src)
+		r.bytes += n
+		return n, err
+	}
+	bufPtr := storage.BufferPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(r.ResponseWriter, src, *bufPtr)
+	storage.BufferPool.Put(bufPtr)
+	r.bytes += n
+	return n, err
+}
+
+func (s *Server) getObject() storage.ObjectBackend {
+	h := s.objectRef.Load()
+	if h == nil {
+		return nil
+	}
+	return h.Backend
+}
+
+func (s *Server) setObject(b storage.ObjectBackend) {
+	if b == nil {
+		s.objectRef.Store(nil)
+	} else {
+		s.objectRef.Store(&storage.ObjectHolder{Backend: b})
+	}
+	if s.cleaner != nil {
+		s.cleaner.SetObjectBackend(b)
+	}
+	if s.media != nil {
+		s.media.SetObjectBackend(b)
+	}
+	if s.backups != nil {
+		s.backups.SetObjectBackend(b)
+	}
+}
+
 func (s *Server) resolveUseLocal(detected storage.DetectedFormat, override string) bool {
 	s.cfgMu.RLock()
 	mode := s.cfg.StorageMode
-	hasOCI := s.oci != nil
+	hasOCI := s.getObject() != nil
 	rImg, rVid, rFiles := s.cfg.RoutingImages, s.cfg.RoutingVideos, s.cfg.RoutingFiles
 	s.cfgMu.RUnlock()
 
@@ -281,12 +388,20 @@ func (s *Server) resolveUseLocal(detected storage.DetectedFormat, override strin
 	return !detected.IsImage
 }
 
+var (
+	healthJSON   = []byte("{\"app\":\"claudy\",\"status\":\"ok\"}\n")
+	healthLenStr = strconv.Itoa(len(healthJSON))
+)
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Content-Length", healthLenStr)
+	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
 		return
 	}
-	jsonReply(w, http.StatusOK, map[string]string{"status": "ok", "app": "claudy"})
+	_, _ = w.Write(healthJSON)
 }
 
 func extractToken(r *http.Request) string {
@@ -395,8 +510,10 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 			var headErr error
 			if targetStorage == storage.TypeLocal {
 				_, headErr = s.local.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
-			} else if s.oci != nil {
-				_, headErr = s.oci.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
+			} else if obj := s.getObject(); obj != nil {
+				_, headErr = obj.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
+			} else {
+				headErr = storage.ErrNotFound
 			}
 			if headErr == nil {
 				storagePath = existingBlob.StoragePath
@@ -420,11 +537,16 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 			storagePath = relPath
 			etag = meta.ETag
 		} else {
+			obj := s.getObject()
+			if obj == nil {
+				s.local.RemoveTempFile(in.TempPath)
+				return db.FileRecord{}, errors.New("object storage is not configured")
+			}
 			f, err := os.Open(in.TempPath)
 			if err != nil {
 				return db.FileRecord{}, err
 			}
-			meta, putErr := s.oci.Put(ctx, bucket, storedFilename, f, in.Size, in.Detected.MIME)
+			meta, putErr := obj.Put(ctx, bucket, storedFilename, f, in.Size, in.Detected.MIME)
 			_ = f.Close()
 			s.local.RemoveTempFile(in.TempPath)
 			if putErr != nil {
@@ -512,6 +634,21 @@ func (s *Server) shortDirectURL(rec db.FileRecord) string {
 	return s.cfg.BaseURL + "/" + rec.ID + "." + ext
 }
 
+func readCappedFormField(r io.Reader, maxLen int) (string, bool) {
+	var buf [4097]byte
+	if maxLen > 4096 {
+		maxLen = 4096
+	}
+	n, err := io.ReadFull(r, buf[:maxLen+1])
+	if n > maxLen {
+		return "", false
+	}
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", false
+	}
+	return string(buf[:n]), true
+}
+
 // processUpload streams multipart uploads directly to SSD temp file while hashing SHA-256 on the fly.
 func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	select {
@@ -562,25 +699,42 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		switch part.FormName() {
 		case "storage":
-			b, _ := io.ReadAll(io.LimitReader(part, 32))
-			storageOverride = strings.ToLower(strings.TrimSpace(string(b)))
+			val, ok := readCappedFormField(part, 4096)
 			_ = part.Close()
+			if !ok {
+				jsonError(w, http.StatusBadRequest, "Oversized form field")
+				return
+			}
+			storageOverride = strings.ToLower(strings.TrimSpace(val))
 		case "retention_days":
-			b, _ := io.ReadAll(io.LimitReader(part, 16))
-			if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && v >= 0 {
+			val, ok := readCappedFormField(part, 4096)
+			_ = part.Close()
+			if !ok {
+				jsonError(w, http.StatusBadRequest, "Oversized form field")
+				return
+			}
+			if v, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && v >= 0 {
 				retDays = v
 			}
-			_ = part.Close()
 		case "pinned":
-			b, _ := io.ReadAll(io.LimitReader(part, 16))
-			v := strings.TrimSpace(string(b))
-			pinned = v == "1" || v == "true"
+			val, ok := readCappedFormField(part, 4096)
 			_ = part.Close()
+			if !ok {
+				jsonError(w, http.StatusBadRequest, "Oversized form field")
+				return
+			}
+			v := strings.TrimSpace(val)
+			pinned = v == "1" || v == "true"
 		case "file":
 			filePart = part
 			origName = sanitizeFilename(part.FileName())
 		default:
+			_, ok := readCappedFormField(part, 4096)
 			_ = part.Close()
+			if !ok {
+				jsonError(w, http.StatusBadRequest, "Oversized form field")
+				return
+			}
 		}
 		if filePart != nil {
 			break
@@ -592,14 +746,14 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	headBuf := make([]byte, 512)
-	n, readErr := io.ReadFull(filePart, headBuf)
+	var headArr [512]byte
+	hn, readErr := io.ReadFull(filePart, headArr[:])
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		jsonError(w, http.StatusBadRequest, "Failed reading upload stream")
 		return
 	}
-	headBuf = headBuf[:n]
-	if n == 0 {
+	headBuf := headArr[:hn]
+	if hn == 0 {
 		jsonError(w, http.StatusBadRequest, "Empty file")
 		return
 	}
@@ -635,34 +789,84 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	hasher := sha256.New()
-	limited := io.LimitReader(filePart, typeLimit-int64(n)+1)
-	combined := io.MultiReader(bytes.NewReader(headBuf), limited)
+	bw := storage.BufWriterPool.Get().(*bufio.Writer)
+	bw.Reset(tmpFile)
+	_, _ = hasher.Write(headBuf)
+	_, writeErr := bw.Write(headBuf)
+	written := int64(hn)
+	if written > typeLimit {
+		bw.Reset(io.Discard)
+		storage.BufWriterPool.Put(bw)
+		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(typeLimit)))
+		return
+	}
+
 	bufPtr := storage.BufferPool.Get().(*[]byte)
-	written, err := io.CopyBuffer(io.MultiWriter(tmpFile, hasher), combined, *bufPtr)
+	buf := *bufPtr
+	var streamErr error
+	tooLarge := false
+	if writeErr == nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		for {
+			nr, rerr := filePart.Read(buf)
+			if nr > 0 {
+				written += int64(nr)
+				if written > typeLimit {
+					tooLarge = true
+					break
+				}
+				_, _ = hasher.Write(buf[:nr])
+				if _, werr := bw.Write(buf[:nr]); werr != nil {
+					writeErr = werr
+					break
+				}
+			}
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					streamErr = rerr
+				}
+				break
+			}
+		}
+	}
 	storage.BufferPool.Put(bufPtr)
-	if err != nil {
+	if writeErr == nil && streamErr == nil && !tooLarge {
+		writeErr = bw.Flush()
+	}
+	bw.Reset(io.Discard)
+	storage.BufWriterPool.Put(bw)
+
+	if tooLarge {
+		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(typeLimit)))
+		return
+	}
+	if streamErr != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.As(streamErr, &maxErr) {
 			jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(typeLimit)))
 			return
 		}
-		s.logger.Warn("upload stream error", "error", err)
+		s.logger.Warn("upload stream error", "error", streamErr)
 		jsonError(w, http.StatusBadRequest, "Upload interrupted")
+		return
+	}
+	if writeErr != nil {
+		jsonError(w, http.StatusInternalServerError, "Storage write failed")
 		return
 	}
 	if written <= 0 {
 		jsonError(w, http.StatusBadRequest, "Empty file")
 		return
 	}
-	if written > typeLimit {
-		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(typeLimit)))
-		return
+	if s.cfg.SyncUploads {
+		if err := tmpFile.Sync(); err != nil {
+			jsonError(w, http.StatusInternalServerError, "Storage write failed")
+			return
+		}
 	}
-	if err := tmpFile.Sync(); err != nil {
+	if err := tmpFile.Close(); err != nil {
 		jsonError(w, http.StatusInternalServerError, "Storage write failed")
 		return
 	}
-	_ = tmpFile.Close()
 
 	// Determine target storage according to STORAGE_MODE (local | object | hybrid) & routing rules
 	useLocal := s.resolveUseLocal(detected, storageOverride)
@@ -742,11 +946,11 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 		if dot := strings.LastIndexByte(clean, '.'); dot > 0 {
 			idPart := clean[:dot]
 			extPart := clean[dot+1:]
-			if storage.ValidAnyID.MatchString(idPart) && storage.ValidSafeExt.MatchString(strings.ToLower(extPart)) {
+			if storage.IsValidAnyID(idPart) && storage.IsValidSafeExt(strings.ToLower(extPart)) {
 				s.serveByShortID(w, r, idPart)
 				return
 			}
-		} else if storage.ValidAnyID.MatchString(clean) {
+		} else if storage.IsValidAnyID(clean) {
 			s.handleViewerPage(w, r, clean)
 			return
 		}
@@ -793,7 +997,7 @@ func (s *Server) serveByShortID(w http.ResponseWriter, r *http.Request, id strin
 		s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment)
 		return
 	}
-	if rec.StorageType == storage.TypeOCI && s.oci != nil {
+	if rec.StorageType == storage.TypeOCI && s.getObject() != nil {
 		s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment)
 		return
 	}
@@ -818,7 +1022,7 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 		return
 	}
-	if !storage.IsValidBucket(bucket) || !storage.ValidStorageName.MatchString(name) {
+	if !storage.IsValidBucket(bucket) || !storage.IsValidStorageName(name) {
 		http.NotFound(w, r)
 		return
 	}
@@ -830,7 +1034,7 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 			s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment)
 			return
 		}
-		if rec.StorageType == storage.TypeOCI && s.oci != nil {
+		if rec.StorageType == storage.TypeOCI && s.getObject() != nil {
 			s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment)
 			return
 		}
@@ -841,7 +1045,7 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 		s.serveFromLocal(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext))
 		return
 	}
-	if s.oci != nil {
+	if s.getObject() != nil {
 		fmtInfo, _ := storage.FormatFromHint("", name)
 		s.serveFromOCI(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext))
 		return
@@ -908,8 +1112,13 @@ func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, 
 }
 
 func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bucket, name, mimeType, origName string, forceDownload bool) {
+	obj := s.getObject()
+	if obj == nil {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method == http.MethodHead {
-		meta, err := s.oci.Head(r.Context(), bucket, name)
+		meta, err := obj.Head(r.Context(), bucket, name)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				http.NotFound(w, r)
@@ -935,7 +1144,7 @@ func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bu
 		return
 	}
 
-	res, err := s.oci.Get(r.Context(), bucket, name, storage.GetOptions{
+	res, err := obj.Get(r.Context(), bucket, name, storage.GetOptions{
 		Range:       r.Header.Get("Range"),
 		IfNoneMatch: r.Header.Get("If-None-Match"),
 	})
@@ -989,9 +1198,26 @@ type countingWriter struct {
 	bytes int64
 }
 
+func (c *countingWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
+}
+
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
 	c.bytes += int64(n)
+	return n, err
+}
+
+func (c *countingWriter) ReadFrom(src io.Reader) (int64, error) {
+	if rf, ok := c.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(src)
+		c.bytes += n
+		return n, err
+	}
+	bufPtr := storage.BufferPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(c.ResponseWriter, src, *bufPtr)
+	storage.BufferPool.Put(bufPtr)
+	c.bytes += n
 	return n, err
 }
 
@@ -1030,11 +1256,16 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) serveIndexHTML(w http.ResponseWriter, og string) {
-	page := strings.Replace(s.indexHTML, "<!-- OG_TAGS -->", og, 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, page)
+	if og == "" || !s.indexHasMarker {
+		_, _ = w.Write(s.indexPlainBytes)
+		return
+	}
+	_, _ = io.WriteString(w, s.indexPrefix)
+	_, _ = io.WriteString(w, og)
+	_, _ = io.WriteString(w, s.indexSuffix)
 }
 
 func (s *Server) handleFileThumb(w http.ResponseWriter, r *http.Request) {
@@ -1078,8 +1309,8 @@ func (s *Server) handleFileText(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rc = res.Body
-	} else if s.oci != nil {
-		res, err := s.oci.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
+	} else if obj := s.getObject(); obj != nil {
+		res, err := obj.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
 		if err != nil {
 			jsonError(w, http.StatusBadGateway, "Storage read failed")
 			return
@@ -1170,10 +1401,28 @@ func formatBytes(b int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
 func jsonReply(w http.ResponseWriter, status int, val any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(val)
+	b := buf.Bytes()
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(b)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(val)
+	_, _ = w.Write(b)
+	if buf.Cap() <= 64*1024 {
+		buf.Reset()
+		jsonBufPool.Put(buf)
+	}
 }
 
 func jsonError(w http.ResponseWriter, status int, msg string) {

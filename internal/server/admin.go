@@ -375,23 +375,23 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) error {
-	if err := s.db.DeleteByID(r.Context(), rec.ID); err != nil {
+	unused, err := s.db.DeleteFileAndReleaseBlob(r.Context(), rec.ID)
+	if err != nil {
 		return err
 	}
 	s.metaCache.Invalidate(rec.ID)
 	s.local.DeleteThumb(rec.ThumbPath)
 
 	// Reference-counted blob deletion: only remove physical object if no other file points to it
-	unused, err := s.db.DeleteBlobIfUnused(r.Context(), rec.StorageType, rec.StoragePath)
-	if err != nil || !unused {
+	if !unused {
 		return nil
 	}
 	switch rec.StorageType {
 	case storage.TypeLocal:
 		return s.local.Delete(r.Context(), rec.Bucket, rec.Filename)
 	case storage.TypeOCI:
-		if s.oci != nil {
-			return s.oci.Delete(r.Context(), rec.Bucket, rec.Filename)
+		if obj := s.getObject(); obj != nil {
+			return obj.Delete(r.Context(), rec.Bucket, rec.Filename)
 		}
 	}
 	return nil
@@ -433,8 +433,8 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Target must be 'local' or 'oci'")
 		return
 	}
-	if target == storage.TypeOCI && s.oci == nil {
-		jsonError(w, http.StatusBadRequest, "OCI storage is not enabled")
+	if target == storage.TypeOCI && s.getObject() == nil {
+		jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
 		return
 	}
 
@@ -465,12 +465,17 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 	var newPath, newETag string
 
 	if target == storage.TypeLocal {
-		// Check SSD space before copying from OCI
+		obj := s.getObject()
+		if obj == nil {
+			jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
+			return
+		}
+		// Check SSD space before copying from object storage
 		if err := s.local.CheckSpace(rec.Size, usage.LocalPhysicalBytes+usage.TempUploadBytes); err != nil {
 			jsonError(w, http.StatusInsufficientStorage, "Insufficient local SSD space for move")
 			return
 		}
-		res, err := s.oci.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
+		res, err := obj.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
 		if err != nil {
 			jsonError(w, http.StatusBadGateway, "Failed reading source from OCI")
 			return
@@ -502,23 +507,28 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		newPath = rel
 		newETag = meta.ETag
 	} else {
-		// Local -> OCI
+		// Local -> Object Storage
+		obj := s.getObject()
+		if obj == nil {
+			jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
+			return
+		}
 		res, err := s.local.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
 		if err != nil {
 			jsonError(w, http.StatusNotFound, "Source local file missing")
 			return
 		}
-		meta, err := s.oci.Put(r.Context(), newBucket, newFilename, res.ReadSeeker, rec.Size, rec.MIMEType)
+		meta, err := obj.Put(r.Context(), newBucket, newFilename, res.ReadSeeker, rec.Size, rec.MIMEType)
 		_ = res.Body.Close()
 		if err != nil {
-			jsonError(w, http.StatusBadGateway, "Failed uploading to OCI")
+			jsonError(w, http.StatusBadGateway, "Failed uploading to object storage")
 			return
 		}
-		// Verify object size on OCI before swapping
-		headMeta, err := s.oci.Head(r.Context(), newBucket, newFilename)
+		// Verify object size on remote before swapping
+		headMeta, err := obj.Head(r.Context(), newBucket, newFilename)
 		if err != nil || headMeta.Size != rec.Size {
-			_ = s.oci.Delete(r.Context(), newBucket, newFilename)
-			jsonError(w, http.StatusBadGateway, "OCI integrity verification failed")
+			_ = obj.Delete(r.Context(), newBucket, newFilename)
+			jsonError(w, http.StatusBadGateway, "Object storage integrity verification failed")
 			return
 		}
 		newPath = newBucket + "/" + newFilename
@@ -548,8 +558,8 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 	if unused, err := s.db.DeleteBlobIfUnused(r.Context(), oldStorage, oldPath); err == nil && unused {
 		if oldStorage == storage.TypeLocal {
 			_ = s.local.Delete(r.Context(), oldBucket, oldFilename)
-		} else if s.oci != nil {
-			_ = s.oci.Delete(r.Context(), oldBucket, oldFilename)
+		} else if obj := s.getObject(); obj != nil {
+			_ = obj.Delete(r.Context(), oldBucket, oldFilename)
 		}
 	}
 
@@ -667,8 +677,8 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			rc = res.Body
-		} else if s.oci != nil {
-			res, err := s.oci.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
+		} else if obj := s.getObject(); obj != nil {
+			res, err := obj.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
 			if err != nil {
 				continue
 			}
@@ -767,7 +777,9 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Failed writing note")
 		return
 	}
-	_ = tmp.Sync()
+	if s.cfg.SyncUploads {
+		_ = tmp.Sync()
+	}
 	_ = tmp.Close()
 
 	retDays := s.cfg.RetentionDays
@@ -983,8 +995,8 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"oci_bytes":            usage.OCIBytes,
 			"oci_physical_bytes":   usage.OCIPhysicalBytes,
 			"oci_count":            usage.OCICount,
-			"oci_enabled":          s.oci != nil,
-			"oci_lifecycle_warn":   s.ociLifecycleWarn,
+			"oci_enabled":          s.getObject() != nil,
+			"oci_lifecycle_warn":   s.ociLifecycleWarn.Load(),
 			"total_bytes":          usage.TotalBytes,
 			"total_physical_bytes": usage.TotalPhysicalBytes,
 			"total_count":          usage.TotalCount,
@@ -1010,7 +1022,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 	if s.analytics != nil {
-		s.analytics.Flush(r.Context())
+		s.analytics.FlushIfDue(r.Context())
 	}
 	rng := r.URL.Query().Get("range")
 	dur := 24 * time.Hour

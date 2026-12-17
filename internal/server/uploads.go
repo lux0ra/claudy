@@ -14,6 +14,7 @@ import (
 	"macshot-go/internal/auth"
 	"macshot-go/internal/db"
 	"macshot-go/internal/media"
+	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
 )
 
@@ -35,6 +36,11 @@ func (s *Server) resolveUploadOwner(r *http.Request) (string, bool) {
 
 // POST /api/uploads — Initialize a resumable upload session.
 func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
+	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
+	if !s.uploadLimit.Allow(ip) {
+		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
+		return
+	}
 	owner, ok := s.resolveUploadOwner(r)
 	if !ok {
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
@@ -179,7 +185,7 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxChunk := sess.ChunkSize + (1 << 20)
+	maxChunk := max(sess.ChunkSize*2, 32<<20)
 	remaining := sess.TotalSize - sess.UploadedBytes
 	if remaining <= 0 {
 		w.Header().Set("Upload-Offset", strconv.FormatInt(sess.UploadedBytes, 10))
@@ -188,6 +194,10 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if maxChunk > remaining {
 		maxChunk = remaining
+	}
+	if !s.local.IsConfinedTempPath(sess.TempPath) {
+		jsonError(w, http.StatusGone, "Invalid upload buffer path")
+		return
 	}
 
 	f, err := os.OpenFile(sess.TempPath, os.O_WRONLY, 0o600)
@@ -203,15 +213,15 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxChunk+1024)
 	bufPtr := storage.BufferPool.Get().(*[]byte)
-	written, err := io.CopyBuffer(f, io.LimitReader(r.Body, remaining+1), *bufPtr)
+	written, err := io.CopyBuffer(f, io.LimitReader(r.Body, maxChunk+1), *bufPtr)
 	storage.BufferPool.Put(bufPtr)
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, "Chunk write interrupted")
 		return
 	}
-	if offset+written > sess.TotalSize {
+	if written > maxChunk || offset+written > sess.TotalSize {
 		_ = f.Truncate(offset)
-		jsonError(w, http.StatusRequestEntityTooLarge, "Chunk exceeds declared file size")
+		jsonError(w, http.StatusRequestEntityTooLarge, "Chunk exceeds allowed size")
 		return
 	}
 
@@ -255,6 +265,10 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if !s.local.IsConfinedTempPath(sess.TempPath) {
+		jsonError(w, http.StatusGone, "Invalid upload buffer path")
+		return
+	}
 	f, err := os.Open(sess.TempPath)
 	if err != nil {
 		jsonError(w, http.StatusGone, "Upload temp file missing")
