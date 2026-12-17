@@ -2,6 +2,20 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.2.1] — 2026-12-17
+
+- Fixed revocation of the initial upload token and applied environment password rotation before accepting requests. A changed stored credential invalidates previous sessions. API tokens require exact scopes and a valid expiration when set.
+- Serialized conflicting resumable writes, enforced disk reservations and file type limits, and confined storage and thumbnail operations to the storage root.
+- SQLite migrations 4 and 5 queue failed deletions with their storage destination and size. Pending local files count toward quota. Unbound v4 entries stay suspended for manual review.
+- Shared bucket aliases now use the same reference and pending-delete checks. Moves verify exact length and SHA-256 before releasing the source. Ambiguous multipart responses require a matching upload marker.
+- File references and upload sessions now commit together. Setup and storage changes use transactions.
+- Fixed S3 backup bucket selection and multipart completion validation. Added network deadlines and unified SigV4 query encoding.
+- Restricted forwarded client addresses to loopback proxies, preserved analytics on failed flushes and limited backup pruning to Claudy snapshots.
+- Isolated concurrent storage operations by content and filename. Destination changes return 409 during transfers.
+- ZIP downloads stream to disk, report request errors and abort interrupted archives. The JSON endpoint remains compatible.
+- Protected publication against overwrites, validated S3 listings and included distinct file buckets during recovery.
+- Made WAL commits durable before physical cleanup and published verified SQLite snapshots atomically.
+
 ## [2.2.0] — 2026-12-17
 
 ### Added

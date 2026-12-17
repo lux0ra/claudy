@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,25 +126,32 @@ type StorageUsage struct {
 }
 
 type DB struct {
-	sql     *sql.DB // write pool (MaxOpenConns=1)
-	readSQL *sql.DB // concurrent WAL read pool (query_only=ON)
-	path    string
+	// Operation admission only. Never hold this mutex across object I/O.
+	objects          sync.Mutex
+	active           int
+	writes, removals [64]sync.Mutex
+	destinations     atomic.Pointer[destinations]
+	sessions         [64]sync.Mutex
+	blobs            [64]sync.Mutex
+	sql              *sql.DB // write pool (MaxOpenConns=1)
+	readSQL          *sql.DB // concurrent WAL read pool (query_only=ON)
+	path             string
 
 	// Prepared statements for hot read/write paths
-	stmtGetByID          *sql.Stmt
-	stmtGetByBucketName  *sql.Stmt
-	stmtExistsID         *sql.Stmt
-	stmtFindBlob         *sql.Stmt
-	stmtFindTokenByHash  *sql.Stmt
-	stmtListDefault      *sql.Stmt
-	stmtCountAll         *sql.Stmt
-	stmtTopFiles         *sql.Stmt
-	stmtQueryTraffic     *sql.Stmt
-	stmtUsageSummary     *sql.Stmt
-	stmtUsagePhysical    *sql.Stmt
-	stmtUsageByKind      *sql.Stmt
-	stmtUsageTemp        *sql.Stmt
-	stmtAdvanceSession   *sql.Stmt
+	stmtGetByID         *sql.Stmt
+	stmtGetByBucketName *sql.Stmt
+	stmtExistsID        *sql.Stmt
+	stmtFindBlob        *sql.Stmt
+	stmtFindTokenByHash *sql.Stmt
+	stmtListDefault     *sql.Stmt
+	stmtCountAll        *sql.Stmt
+	stmtTopFiles        *sql.Stmt
+	stmtQueryTraffic    *sql.Stmt
+	stmtUsageSummary    *sql.Stmt
+	stmtUsagePhysical   *sql.Stmt
+	stmtUsageByKind     *sql.Stmt
+	stmtUsageTemp       *sql.Stmt
+	stmtAdvanceSession  *sql.Stmt
 
 	// Generation-invalidated StorageUsage cache
 	usageGen         atomic.Uint64
@@ -160,7 +168,9 @@ func Open(path string) (*DB, error) {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
 	}
-	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=wal_autocheckpoint(1000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)", path)
+	// A committed move may immediately delete its source on another device.
+	// Persist the WAL before acknowledging that ownership transfer.
+	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=wal_autocheckpoint(1000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)", path)
 	sqldb, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -373,6 +383,12 @@ var migrations = []migration{
 			)`,
 		},
 	},
+	{version: 4, stmts: []string{`CREATE TABLE IF NOT EXISTS pending_deletes(storage_type TEXT NOT NULL,bucket TEXT NOT NULL,filename TEXT NOT NULL, PRIMARY KEY(storage_type,bucket,filename))`}},
+	{version: 5, stmts: []string{
+		`ALTER TABLE pending_deletes ADD COLUMN destination TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE pending_deletes ADD COLUMN size INTEGER NOT NULL DEFAULT -1`,
+		`CREATE INDEX idx_pending_filename ON pending_deletes(filename,destination)`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -469,7 +485,11 @@ SELECT
 FROM files`)
 	d.stmtUsagePhysical = prepRead(`
 SELECT storage_type, COALESCE(SUM(sz), 0) FROM (
-	SELECT storage_type, storage_path, MAX(size) AS sz FROM files GROUP BY storage_type, storage_path
+	SELECT storage_type, storage_path, MAX(size) AS sz FROM (
+ SELECT storage_type,storage_path,size FROM files
+ UNION ALL
+ SELECT storage_type,bucket||'/'||filename,MAX(size,0) FROM pending_deletes WHERE storage_type='local'
+ ) GROUP BY storage_type,storage_path
 ) GROUP BY storage_type`)
 	d.stmtUsageByKind = prepRead(`SELECT kind, COUNT(1), COALESCE(SUM(size), 0) FROM files GROUP BY kind`)
 	d.stmtUsageTemp = prepRead(`SELECT COALESCE(SUM(uploaded_bytes), 0) FROM upload_sessions`)
@@ -482,15 +502,32 @@ func (d *DB) Backup(ctx context.Context, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
 		return err
 	}
-	_ = os.Remove(destPath)
-	if _, err := d.sql.ExecContext(ctx, `VACUUM INTO ?`, destPath); err != nil {
+	if _, err := os.Lstat(destPath); !os.IsNotExist(err) {
+		return os.ErrExist
+	}
+	// Keep incomplete snapshots out of the list and prune policy.
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".claudy-snapshot-*")
+	if err != nil {
+		return err
+	}
+	path := tmp.Name()
+	defer os.Remove(path)
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if _, err := d.sql.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
 		return fmt.Errorf("vacuum into: %w", err)
 	}
-	if err := os.Chmod(destPath, 0o600); err != nil {
+	if err := os.Chmod(path, 0o600); err != nil {
 		return err
 	}
 	// Verify integrity of the backup file
-	verifyDB, err := sql.Open("sqlite", "file:"+destPath+"?mode=ro")
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro&immutable=1"}
+	verifyDB, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return fmt.Errorf("open backup for verify: %w", err)
 	}
@@ -502,26 +539,51 @@ func (d *DB) Backup(ctx context.Context, destPath string) error {
 	if strings.ToLower(res) != "ok" {
 		return fmt.Errorf("backup integrity check failed: %s", res)
 	}
-	return nil
+	if err = verifyDB.Close(); err != nil {
+		return err
+	}
+	return os.Link(path, destPath)
 }
 
 const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads`
 
-func (d *DB) InsertFile(ctx context.Context, f FileRecord) error {
+func (d *DB) InsertFile(ctx context.Context, f FileRecord) error { return d.CommitFile(ctx, f, "") }
+
+func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = registerBlob(ctx, tx, f); err != nil {
+		return err
+	}
+	if session != "" {
+		res, e := tx.ExecContext(ctx, "DELETE FROM upload_sessions WHERE id=?", session)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrNotFound
+		}
+	}
+
 	var exp sql.NullString
 	if f.ExpiresAt != nil {
 		exp = sql.NullString{String: f.ExpiresAt.UTC().Format(time.RFC3339), Valid: true}
 	}
-	_, err := d.sql.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO NOTHING
 `,
 		f.ID, f.Bucket, f.Filename, f.Ext, f.Kind, f.OriginalName, f.MIMEType, f.Size,
 		f.UploadedAt.UTC().Format(time.RFC3339), exp, f.StorageType, f.StoragePath, f.ETag,
 		boolToInt(f.Pinned), f.SHA256, f.Width, f.Height, f.DurationMs, f.ThumbPath, f.ThumbSize,
 		f.Language, boolToInt(f.IsNote), f.Views, f.Downloads,
 	)
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err == nil {
 		d.bumpUsage()
 	}
@@ -612,14 +674,23 @@ UPDATE files SET width = ?, height = ?, duration_ms = ?, thumb_path = ?, thumb_s
 	return err
 }
 
-func (d *DB) UpdateFileStorage(ctx context.Context, id, storageType, storagePath, bucket, filename, etag string) error {
-	_, err := d.sql.ExecContext(ctx, `
-UPDATE files SET storage_type = ?, storage_path = ?, bucket = ?, filename = ?, etag = ? WHERE id = ?`,
-		storageType, storagePath, bucket, filename, etag, id)
-	if err == nil {
-		d.bumpUsage()
+func (d *DB) MoveFile(ctx context.Context, old, next FileRecord) (bool, error) {
+	tx, e := d.sql.BeginTx(ctx, nil)
+	if e != nil {
+		return false, e
 	}
-	return err
+	defer tx.Rollback()
+	res, e := tx.ExecContext(ctx, "UPDATE files SET storage_type=?,storage_path=?,bucket=?,filename=?,etag=? WHERE id=? AND storage_type=? AND storage_path=?", next.StorageType, next.StoragePath, next.Bucket, next.Filename, next.ETag, old.ID, old.StorageType, old.StoragePath)
+	if e != nil {
+		return false, e
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, ErrNotFound
+	}
+	if e = registerBlob(ctx, tx, next); e != nil {
+		return false, e
+	}
+	return d.release(ctx, tx, old)
 }
 
 func (d *DB) DeleteByID(ctx context.Context, id string) error {
@@ -632,48 +703,86 @@ func (d *DB) DeleteByID(ctx context.Context, id string) error {
 
 // DeleteFileAndReleaseBlob atomically removes a file record and its blob entry if no other file references it.
 // Returns shouldDeletePhysical=true only when physical object deletion is safe.
-func (d *DB) DeleteFileAndReleaseBlob(ctx context.Context, id string) (shouldDeletePhysical bool, err error) {
-	tx, err := d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	var storageType, storagePath string
-	err = tx.QueryRowContext(ctx, `SELECT storage_type, storage_path FROM files WHERE id = ?`, id).Scan(&storageType, &storagePath)
-	if err != nil {
-		_ = tx.Rollback()
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, ErrNotFound
-		}
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id); err != nil {
-		_ = tx.Rollback()
-		return false, err
-	}
-	var refs int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM files WHERE storage_type = ? AND storage_path = ?`, storageType, storagePath).Scan(&refs); err != nil {
-		_ = tx.Rollback()
-		return false, err
-	}
-	unused := refs == 0
-	if unused && storagePath != "" {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE storage_type = ? AND storage_path = ?`, storageType, storagePath); err != nil {
-			_ = tx.Rollback()
-			return false, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	d.bumpUsage()
-	return unused, nil
+func (d *DB) DeleteFileAndReleaseBlob(ctx context.Context, id string) (bool, error) {
+	_, unused, e := d.RemoveRecord(ctx, id, false)
+	return unused, e
 }
 
-// CountBlobRefs returns how many file records reference the same physical storage path.
-func (d *DB) CountBlobRefs(ctx context.Context, storageType, storagePath string) (int, error) {
+func (d *DB) RemoveRecord(ctx context.Context, id string, expiredOnly bool) (FileRecord, bool, error) {
+	tx, e := d.sql.BeginTx(ctx, nil)
+	if e != nil {
+		return FileRecord{}, false, e
+	}
+	defer tx.Rollback()
+	query := "SELECT " + fileCols + " FROM files WHERE id=?"
+	args := []any{id}
+	if expiredOnly {
+		query += " AND pinned=0 AND expires_at IS NOT NULL AND expires_at<=?"
+		args = append(args, time.Now().UTC().Format(time.RFC3339))
+	}
+	f, e := scanFile(tx.QueryRowContext(ctx, query, args...))
+	if e != nil {
+		return f, false, e
+	}
+	if _, e = tx.ExecContext(ctx, "DELETE FROM files WHERE id=?", id); e != nil {
+		return f, false, e
+	}
+	unused, e := d.release(ctx, tx, f)
+	return f, unused, e
+}
+
+func (d *DB) release(ctx context.Context, tx *sql.Tx, f FileRecord) (bool, error) {
+	paths := d.physicalPaths(f.StorageType, f.Bucket, f.Filename)
+	refs, e := physicalRefs(ctx, tx, f.StorageType, paths)
+	if e != nil {
+		return false, e
+	}
+	if refs == 0 {
+		if _, e := tx.ExecContext(ctx, "DELETE FROM blobs WHERE storage_type=? AND storage_path IN (?,?,?)", f.StorageType, paths[0], paths[1], paths[2]); e != nil {
+			return false, e
+		}
+		if e := d.enqueue(ctx, tx, f); e != nil {
+			return false, e
+		}
+	}
+	if e := tx.Commit(); e != nil {
+		return false, e
+	}
+	d.bumpUsage()
+	return refs == 0, nil
+}
+
+// A physical key can be reached through several logical categories. Use the
+// existing storage_path index for each alias, including inside the writer tx.
+type rowQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (d *DB) physicalPaths(kind, bucket, name string) [3]string {
+	path := bucket + "/" + name
+	paths := [3]string{path, path, path}
+	if kind == "oci" {
+		dest := d.destination(kind, bucket)
+		i := 1
+		for _, alias := range []string{"files", "screenshots", "videos"} {
+			if alias != bucket && (dest == "" || d.destination(kind, alias) == dest) && i < len(paths) {
+				paths[i] = alias + "/" + name
+				i++
+			}
+		}
+	}
+	return paths
+}
+
+func physicalRefs(ctx context.Context, q rowQuery, kind string, paths [3]string) (int, error) {
 	var n int
-	err := d.readSQL.QueryRowContext(ctx, `SELECT COUNT(1) FROM files WHERE storage_type = ? AND storage_path = ?`, storageType, storagePath).Scan(&n)
-	return n, err
+	e := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM files WHERE storage_type=? AND storage_path IN (?,?,?)", kind, paths[0], paths[1], paths[2]).Scan(&n)
+	return n, e
+}
+
+func (d *DB) CountBlobRefs(ctx context.Context, kind, path string) (int, error) {
+	bucket, name, _ := strings.Cut(path, "/")
+	return physicalRefs(ctx, d.readSQL, kind, d.physicalPaths(kind, bucket, name))
 }
 
 func (d *DB) FindBlob(ctx context.Context, sha256Hex, storageType string) (BlobRecord, error) {
@@ -695,28 +804,161 @@ func (d *DB) FindBlob(ctx context.Context, sha256Hex, storageType string) (BlobR
 	return b, nil
 }
 
-func (d *DB) UpsertBlob(ctx context.Context, b BlobRecord) error {
+func registerBlob(ctx context.Context, tx *sql.Tx, b FileRecord) error {
 	if b.SHA256 == "" {
 		return nil
 	}
-	_, err := d.sql.ExecContext(ctx, `
-INSERT INTO blobs (sha256, storage_type, storage_path, bucket, filename, size, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(sha256, storage_type) DO NOTHING`,
-		b.SHA256, b.StorageType, b.StoragePath, b.Bucket, b.Filename, b.Size, b.CreatedAt.UTC().Format(time.RFC3339))
+	_, err := tx.ExecContext(ctx, `
+ INSERT INTO blobs(sha256,storage_type,storage_path,bucket,filename,size,created_at)
+ VALUES(?,?,?,?,?,?,?) ON CONFLICT(sha256,storage_type) DO UPDATE SET
+ storage_path=excluded.storage_path,bucket=excluded.bucket,filename=excluded.filename,size=excluded.size`, b.SHA256, b.StorageType, b.StoragePath, b.Bucket, b.Filename, b.Size, b.UploadedAt.UTC().Format(time.RFC3339))
 	return err
 }
 
-func (d *DB) DeleteBlobIfUnused(ctx context.Context, storageType, storagePath string) (bool, error) {
-	refs, err := d.CountBlobRefs(ctx, storageType, storagePath)
-	if err != nil {
-		return false, err
+func (d *DB) PendingCloud(ctx context.Context) bool {
+	var n int
+	return d.readSQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM pending_deletes WHERE storage_type='oci'").Scan(&n) != nil || n != 0
+}
+
+// Destination snapshots contain no credentials. Unbound v4 rows are kept
+// hidden and cannot authorize physical deletion on an arbitrary backend.
+type destinations struct {
+	local string
+	cloud map[string]string
+}
+
+func (d *DB) SetDestinations(base string, obj interface{ Destination(string) string }) {
+	paths := &destinations{local: base, cloud: make(map[string]string, 3)}
+	if obj != nil {
+		for _, bucket := range []string{"files", "screenshots", "videos"} {
+			paths.cloud[bucket] = obj.Destination(bucket)
+		}
 	}
-	if refs > 0 {
-		return false, nil
+	d.destinations.Store(paths)
+	d.bumpUsage()
+}
+
+func (d *DB) destination(kind, bucket string) string {
+	p := d.destinations.Load()
+	if p == nil {
+		return ""
 	}
-	_, _ = d.sql.ExecContext(ctx, `DELETE FROM blobs WHERE storage_type = ? AND storage_path = ?`, storageType, storagePath)
-	return true, nil
+	if kind == "local" {
+		return "local/" + p.local + "/" + bucket
+	}
+	return p.cloud[bucket]
+}
+
+func (d *DB) Pending(ctx context.Context, bucket, name string) bool {
+	var n int
+	err := d.readSQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_deletes WHERE filename=? AND
+ (bucket=? OR (storage_type='oci' AND (destination='' OR destination=?)))`, name, bucket, d.destination("oci", bucket)).Scan(&n)
+	return err != nil || n != 0
+}
+
+func (d *DB) VerifyDelete(ctx context.Context, f FileRecord, actual string) error {
+	var saved string
+	if err := d.readSQL.QueryRowContext(ctx, "SELECT destination FROM pending_deletes WHERE storage_type=? AND bucket=? AND filename=?", f.StorageType, f.Bucket, f.Filename).Scan(&saved); err != nil {
+		return err
+	}
+	if saved == "" || saved != actual || saved != d.destination(f.StorageType, f.Bucket) {
+		return errors.New("delete deferred: storage destination changed or unknown")
+	}
+	return nil
+}
+
+func (d *DB) PendingDeletes(ctx context.Context) ([]FileRecord, error) {
+	rows, e := d.readSQL.QueryContext(ctx, "SELECT storage_type,bucket,filename,destination FROM pending_deletes WHERE destination!=''")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var files []FileRecord
+	for rows.Next() {
+		var f FileRecord
+		var saved string
+		if e := rows.Scan(&f.StorageType, &f.Bucket, &f.Filename, &saved); e != nil {
+			return nil, e
+		}
+		// Suspended jobs must not fill the whole retry batch.
+		if saved != d.destination(f.StorageType, f.Bucket) {
+			continue
+		}
+		files = append(files, f)
+		if len(files) == 100 {
+			break
+		}
+	}
+	return files, rows.Err()
+}
+
+func (d *DB) FinishDelete(ctx context.Context, f FileRecord) error {
+	_, e := d.sql.ExecContext(ctx, "DELETE FROM pending_deletes WHERE storage_type=? AND bucket=? AND filename=? AND destination=?", f.StorageType, f.Bucket, f.Filename, d.destination(f.StorageType, f.Bucket))
+	if e == nil {
+		d.bumpUsage()
+	}
+	return e
+}
+
+func (d *DB) enqueue(ctx context.Context, q executor, f FileRecord) error {
+	_, e := q.ExecContext(ctx, "INSERT INTO pending_deletes(storage_type,bucket,filename,destination,size) VALUES(?,?,?,?,?)", f.StorageType, f.Bucket, f.Filename, d.destination(f.StorageType, f.Bucket), f.Size)
+	return e
+}
+
+func (d *DB) QueueDelete(ctx context.Context, f FileRecord) error {
+	e := d.enqueue(ctx, d.sql, f)
+	if e == nil {
+		d.bumpUsage()
+	}
+	return e
+}
+
+// BeginObject pins the configured destinations without serializing transfers.
+func (d *DB) BeginObject() func() {
+	d.objects.Lock()
+	d.active++
+	d.objects.Unlock()
+	return func() { d.objects.Lock(); d.active--; d.objects.Unlock() }
+}
+
+// TryConfigure excludes new admissions until the settings transaction and swap finish.
+func (d *DB) TryConfigure() func() {
+	d.objects.Lock()
+	if d.active != 0 {
+		d.objects.Unlock()
+		return nil
+	}
+	return d.objects.Unlock
+}
+
+// Lock order: content, target filename, physical removal. Aliased buckets
+// deliberately share a filename stripe. Import takes the last two in order.
+func (d *DB) LockTarget(name string) func()  { return lockStripe(&d.writes, name) }
+func (d *DB) LockRemoval(name string) func() { return lockStripe(&d.removals, name) }
+func (d *DB) LockRecord(f FileRecord) func() {
+	if f.SHA256 != "" {
+		return d.LockBlob(f.SHA256)
+	}
+	return d.LockBlob(f.ID)
+}
+
+func (d *DB) LockSession(id string) func() { return lockStripe(&d.sessions, id) }
+func (d *DB) LockBlob(hash string) func()  { return lockStripe(&d.blobs, hash) }
+
+func lockStripe(stripes *[64]sync.Mutex, id string) func() {
+	var n uint32
+	for i := 0; i < len(id); i++ {
+		n = n*31 + uint32(id[i])
+	}
+	mu := &stripes[n%uint32(len(stripes))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// Reserved returns logical quota and outstanding disk writes for all open sessions.
+func (d *DB) Reserved(ctx context.Context) (total, remaining int64, err error) {
+	err = d.readSQL.QueryRowContext(ctx, "SELECT COALESCE(SUM(total_size),0),COALESCE(SUM(total_size-uploaded_bytes),0) FROM upload_sessions").Scan(&total, &remaining)
+	return
 }
 
 func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, int, error) {
@@ -863,6 +1105,44 @@ func cloneStorageUsage(u StorageUsage) StorageUsage {
 	return out
 }
 
+// v4 did not record the destination or size. Measure these local files
+// read-only, without binding a legacy delete to the current storage root.
+func (d *DB) legacyPendingBytes(ctx context.Context) (int64, error) {
+	rows, err := d.readSQL.QueryContext(ctx, "SELECT bucket,filename FROM pending_deletes WHERE storage_type='local' AND size<0")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var root *os.Root
+	var total int64
+	for rows.Next() {
+		if root == nil {
+			paths := d.destinations.Load()
+			if paths == nil {
+				return 0, errors.New("local storage not configured")
+			}
+			root, err = os.OpenRoot(paths.local)
+			if err != nil {
+				return 0, err
+			}
+			defer root.Close()
+		}
+		var bucket, name string
+		if err := rows.Scan(&bucket, &name); err != nil {
+			return 0, err
+		}
+		info, err := root.Stat(filepath.Join(bucket, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		total += info.Size()
+	}
+	return total, rows.Err()
+}
+
 func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 	gen := d.usageGen.Load()
 	d.usageMu.Lock()
@@ -895,11 +1175,18 @@ func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 		return u, err
 	}
 
-	if pRows, err := d.stmtUsagePhysical.QueryContext(ctx); err == nil {
+	pRows, err := d.stmtUsagePhysical.QueryContext(ctx)
+	if err != nil {
+		return u, err
+	}
+	{
 		for pRows.Next() {
 			var st string
 			var sz int64
-			if pRows.Scan(&st, &sz) == nil {
+			if e := pRows.Scan(&st, &sz); e != nil {
+				pRows.Close()
+				return u, e
+			} else {
 				if st == "local" {
 					u.LocalPhysicalBytes = sz
 				} else if st == "oci" {
@@ -908,21 +1195,38 @@ func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 				u.TotalPhysicalBytes += sz
 			}
 		}
-		_ = pRows.Close()
+		pRows.Close()
+		if e := pRows.Err(); e != nil {
+			return u, e
+		}
 	}
 
-	_ = d.stmtUsageTemp.QueryRowContext(ctx).Scan(&u.TempUploadBytes)
+	legacy, err := d.legacyPendingBytes(ctx)
+	if err != nil {
+		return u, err
+	}
+	u.LocalPhysicalBytes += legacy
+	u.TotalPhysicalBytes += legacy
+	if e := d.stmtUsageTemp.QueryRowContext(ctx).Scan(&u.TempUploadBytes); e != nil {
+		return u, e
+	}
 
-	if kRows, err := d.stmtUsageByKind.QueryContext(ctx); err == nil {
-		for kRows.Next() {
-			var k string
-			var cnt, sz int64
-			if kRows.Scan(&k, &cnt, &sz) == nil {
-				u.ByKind[k] = cnt
-				u.ByKindBytes[k] = sz
-			}
+	kRows, err := d.stmtUsageByKind.QueryContext(ctx)
+	if err != nil {
+		return u, err
+	}
+	defer kRows.Close()
+	for kRows.Next() {
+		var k string
+		var cnt, sz int64
+		if err := kRows.Scan(&k, &cnt, &sz); err != nil {
+			return u, err
 		}
-		_ = kRows.Close()
+		u.ByKind[k] = cnt
+		u.ByKindBytes[k] = sz
+	}
+	if err := kRows.Err(); err != nil {
+		return u, err
 	}
 
 	d.usageMu.Lock()
@@ -1021,12 +1325,18 @@ FROM upload_sessions WHERE expires_at <= ?`, now.UTC().Format(time.RFC3339))
 
 // --- API Tokens ---
 
-func (d *DB) CreateAPIToken(ctx context.Context, t APIToken) error {
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (d *DB) CreateAPIToken(ctx context.Context, t APIToken) error { return insertToken(ctx, d.sql, t) }
+
+func insertToken(ctx context.Context, q executor, t APIToken) error {
 	var exp sql.NullString
 	if t.ExpiresAt != nil {
 		exp = sql.NullString{String: t.ExpiresAt.UTC().Format(time.RFC3339), Valid: true}
 	}
-	_, err := d.sql.ExecContext(ctx, `
+	_, err := q.ExecContext(ctx, `
 INSERT INTO api_tokens (id, name, token_hash, prefix, scopes, created_at, expires_at, revoked)
 VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
 		t.ID, t.Name, t.TokenHash, t.Prefix, t.Scopes, t.CreatedAt.UTC().Format(time.RFC3339), exp)
@@ -1049,9 +1359,11 @@ func (d *DB) FindAPITokenByHash(ctx context.Context, hash string) (APIToken, err
 	}
 	t.CreatedAt, _ = parseRFC3339Fast(created)
 	if exp.Valid {
-		if v, ok := parseRFC3339Fast(exp.String); ok {
-			t.ExpiresAt = &v
+		v, e := time.Parse(time.RFC3339, exp.String)
+		if e != nil {
+			return APIToken{}, errors.New("invalid API token expiration")
 		}
+		t.ExpiresAt = &v
 	}
 	if lastUsed.Valid {
 		if v, ok := parseRFC3339Fast(lastUsed.String); ok {
@@ -1284,8 +1596,31 @@ func (d *DB) GetSetting(ctx context.Context, key string) (string, bool, error) {
 	return val, true, nil
 }
 
+func (d *DB) SaveSettings(ctx context.Context, values map[string]string, token *APIToken) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if token != nil {
+		if err := insertToken(ctx, tx, *token); err != nil {
+			return err
+		}
+	}
+	for k, v := range values {
+		if err := setSetting(ctx, tx, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (d *DB) SetSetting(ctx context.Context, key, value string) error {
-	_, err := d.sql.ExecContext(ctx, `
+	return setSetting(ctx, d.sql, key, value)
+}
+
+func setSetting(ctx context.Context, q executor, key, value string) error {
+	_, err := q.ExecContext(ctx, `
 INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		key, value, time.Now().UTC().Format(time.RFC3339))

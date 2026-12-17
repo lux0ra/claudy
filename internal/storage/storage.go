@@ -167,6 +167,7 @@ type Backend interface {
 // ObjectBackend unifies Oracle Object Storage (official OCI SDK) and Universal S3-compatible backends.
 type ObjectBackend interface {
 	Backend
+	Destination(bucket string) string
 	Provider() string
 	Region() string
 	Namespace() string

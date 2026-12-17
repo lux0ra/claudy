@@ -2,14 +2,17 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -19,7 +22,8 @@ type LocalStorage struct {
 	baseDirPrefix string
 	tmpDir        string
 	thumbDir      string
-	limitBytes    int64
+	limitBytes    atomic.Int64
+	root          *os.Root
 	minFreeBytes  int64
 }
 
@@ -38,18 +42,27 @@ func NewLocalStorage(baseDir string, limitBytes, minFreeBytes int64) (*LocalStor
 		filepath.Join(absBase, "videos"),
 		filepath.Join(absBase, "files"),
 	} {
+		if isSymlink(dir) {
+			return nil, ErrInvalidPath
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create storage dir %s: %w", dir, err)
 		}
 	}
-	return &LocalStorage{
+	root, e := os.OpenRoot(absBase)
+	if e != nil {
+		return nil, e
+	}
+	l := &LocalStorage{root: root,
 		baseDir:       absBase,
 		baseDirPrefix: absBase + string(filepath.Separator),
 		tmpDir:        tmpDir,
 		thumbDir:      thumbDir,
-		limitBytes:    limitBytes,
-		minFreeBytes:  minFreeBytes,
-	}, nil
+
+		minFreeBytes: minFreeBytes,
+	}
+	l.SetLimit(limitBytes)
+	return l, nil
 }
 
 func (l *LocalStorage) Type() string     { return TypeLocal }
@@ -68,7 +81,7 @@ func (l *LocalStorage) SafePath(bucket, name string) (string, error) {
 		return "", ErrInvalidPath
 	}
 	joined := filepath.Join(l.baseDir, bucket, name)
-	if !strings.HasPrefix(joined, l.baseDirPrefix) || isSymlink(joined) {
+	if !strings.HasPrefix(joined, l.baseDirPrefix) || isSymlink(filepath.Dir(joined)) || isSymlink(joined) {
 		return "", ErrInvalidPath
 	}
 	return joined, nil
@@ -81,7 +94,7 @@ func (l *LocalStorage) SafeThumbPath(name string) (string, error) {
 		return "", ErrInvalidPath
 	}
 	joined := filepath.Clean(filepath.Join(l.thumbDir, clean))
-	if !strings.HasPrefix(joined, l.thumbDir+string(filepath.Separator)) || isSymlink(joined) {
+	if !strings.HasPrefix(joined, l.thumbDir+string(filepath.Separator)) || isSymlink(filepath.Dir(joined)) || isSymlink(joined) {
 		return "", ErrInvalidPath
 	}
 	return joined, nil
@@ -89,8 +102,8 @@ func (l *LocalStorage) SafeThumbPath(name string) (string, error) {
 
 // CheckSpace verifies both OS free-space reserve and configured local storage limit.
 func (l *LocalStorage) CheckSpace(incomingBytes int64, currentLocalUsed int64) error {
-	if l.limitBytes > 0 && currentLocalUsed+incomingBytes > l.limitBytes {
-		return fmt.Errorf("%w: local storage limit (%d bytes) would be exceeded", ErrInsufficientSpace, l.limitBytes)
+	if limit := l.limitBytes.Load(); limit > 0 && incomingBytes > limit-currentLocalUsed {
+		return fmt.Errorf("%w: local storage limit (%d bytes) would be exceeded", ErrInsufficientSpace, limit)
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(l.baseDir, &st); err != nil {
@@ -104,11 +117,14 @@ func (l *LocalStorage) CheckSpace(incomingBytes int64, currentLocalUsed int64) e
 }
 
 func (l *LocalStorage) CreateTempFile() (*os.File, error) {
-	return os.CreateTemp(l.tmpDir, "upload-*.tmp")
+	return l.CreateNamedTempFile("upload")
 }
 
 func (l *LocalStorage) CreateNamedTempFile(prefix string) (*os.File, error) {
-	return os.CreateTemp(l.tmpDir, prefix+"-*.tmp")
+	if filepath.Base(prefix) != prefix || isSymlink(l.tmpDir) {
+		return nil, ErrInvalidPath
+	}
+	return l.root.OpenFile(filepath.Join(".tmp", prefix+"-"+rand.Text()+".tmp"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 }
 
 func (l *LocalStorage) IsConfinedTempPath(tmpPath string) bool {
@@ -117,12 +133,12 @@ func (l *LocalStorage) IsConfinedTempPath(tmpPath string) bool {
 	if err != nil || relTmp == "." || strings.HasPrefix(relTmp, "..") || filepath.IsAbs(relTmp) {
 		return false
 	}
-	return !isSymlink(cleanTmp)
+	return filepath.Dir(cleanTmp) == l.tmpDir && !isSymlink(l.tmpDir) && !isSymlink(cleanTmp)
 }
 
 func (l *LocalStorage) RemoveTempFile(tmpPath string) {
 	if l.IsConfinedTempPath(tmpPath) {
-		_ = os.Remove(filepath.Clean(tmpPath))
+		_ = l.root.Remove(l.rel(tmpPath))
 	}
 }
 
@@ -135,13 +151,25 @@ func (l *LocalStorage) CommitTempFile(tmpPath, bucket, name string) (string, Obj
 	if !l.IsConfinedTempPath(cleanTmp) {
 		return "", ObjectMeta{}, ErrInvalidPath
 	}
-	if err := os.Chmod(cleanTmp, 0o600); err != nil {
+	// Publish atomically without replacing a legacy object not yet indexed.
+	if err := l.root.Link(l.rel(cleanTmp), l.rel(dst)); err != nil {
 		return "", ObjectMeta{}, err
 	}
-	if err := os.Rename(cleanTmp, dst); err != nil {
+	// Make the new directory entry durable before a move releases its source.
+	dir, err := l.root.Open(bucket)
+	if err == nil {
+		err = dir.Sync()
+		_ = dir.Close()
+	}
+	if err != nil {
+		_ = l.root.Remove(l.rel(dst))
 		return "", ObjectMeta{}, err
 	}
-	info, err := os.Lstat(dst)
+	if err := l.root.Remove(l.rel(cleanTmp)); err != nil {
+		_ = l.root.Remove(l.rel(dst))
+		return "", ObjectMeta{}, err
+	}
+	info, err := l.root.Lstat(l.rel(dst))
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return "", ObjectMeta{}, ErrInvalidPath
 	}
@@ -171,7 +199,7 @@ func (l *LocalStorage) Put(ctx context.Context, bucket, name string, r io.ReadSe
 	defer func() {
 		_ = tmp.Close()
 		if cleanup {
-			_ = os.Remove(tmpPath)
+			_ = l.root.Remove(l.rel(tmpPath))
 		}
 	}()
 
@@ -186,15 +214,12 @@ func (l *LocalStorage) Put(ctx context.Context, bucket, name string, r io.ReadSe
 	if err := tmp.Close(); err != nil {
 		return ObjectMeta{}, err
 	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return ObjectMeta{}, err
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
+	if err := l.root.Rename(l.rel(tmpPath), l.rel(dst)); err != nil {
 		return ObjectMeta{}, err
 	}
 	cleanup = false
 
-	info, err := os.Stat(dst)
+	info, err := l.root.Stat(l.rel(dst))
 	if err != nil {
 		return ObjectMeta{}, err
 	}
@@ -211,7 +236,7 @@ func (l *LocalStorage) Head(_ context.Context, bucket, name string) (ObjectMeta,
 	if err != nil {
 		return ObjectMeta{}, ErrNotFound
 	}
-	info, err := os.Stat(p)
+	info, err := l.root.Stat(l.rel(p))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ObjectMeta{}, ErrNotFound
@@ -230,7 +255,7 @@ func (l *LocalStorage) Get(_ context.Context, bucket, name string, opts GetOptio
 	if err != nil {
 		return nil, ErrNotFound
 	}
-	f, err := os.Open(p)
+	f, err := l.root.Open(l.rel(p))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrNotFound
@@ -271,7 +296,7 @@ func (l *LocalStorage) Delete(_ context.Context, bucket, name string) error {
 	if !strings.HasPrefix(absTarget, l.baseDir+string(filepath.Separator)) {
 		return ErrInvalidPath
 	}
-	err = os.Remove(absTarget)
+	err = l.root.Remove(l.rel(absTarget))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -284,12 +309,12 @@ func (l *LocalStorage) DeleteThumb(thumbPath string) {
 	}
 	p, err := l.SafeThumbPath(filepath.Base(thumbPath))
 	if err == nil {
-		_ = os.Remove(p)
+		_ = l.root.Remove(l.rel(p))
 	}
 }
 
 func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration) (int, error) {
-	entries, err := os.ReadDir(l.tmpDir)
+	entries, err := fs.ReadDir(l.root.FS(), ".tmp")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -309,7 +334,7 @@ func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration) (int, error) {
 		if info.ModTime().Before(cutoff) {
 			p := filepath.Join(l.tmpDir, entry.Name())
 			if strings.HasPrefix(p, l.tmpDir+string(filepath.Separator)) {
-				if os.Remove(p) == nil {
+				if l.root.Remove(l.rel(p)) == nil {
 					removed++
 				}
 			}
@@ -345,4 +370,42 @@ func etagMatches(header, etag string) bool {
 		}
 	}
 	return false
+}
+
+func (l *LocalStorage) Close() error        { return l.root.Close() }
+func (l *LocalStorage) SetLimit(n int64)    { l.limitBytes.Store(n) }
+func (l *LocalStorage) rel(p string) string { rel, _ := filepath.Rel(l.baseDir, p); return rel }
+func (l *LocalStorage) OpenTemp(p string, flags int) (*os.File, error) {
+	if !l.IsConfinedTempPath(p) {
+		return nil, ErrInvalidPath
+	}
+	return l.root.OpenFile(l.rel(p), flags, 0600)
+}
+func (l *LocalStorage) OpenThumb(name string) (*os.File, error) {
+	p, e := l.SafeThumbPath(name)
+	if e != nil {
+		return nil, e
+	}
+	return l.root.Open(l.rel(p))
+}
+func (l *LocalStorage) RestoreTemp(bucket, name, p string) error {
+	dst, e := l.SafePath(bucket, name)
+	if e != nil || !l.IsConfinedTempPath(p) {
+		return ErrInvalidPath
+	}
+	return l.root.Rename(l.rel(dst), l.rel(p))
+}
+
+func (l *LocalStorage) CommitThumb(tmp, name string) error {
+	dst, e := l.SafeThumbPath(name)
+	if e != nil || !l.IsConfinedTempPath(tmp) {
+		return ErrInvalidPath
+	}
+	return l.root.Rename(l.rel(tmp), l.rel(dst))
+}
+func (l *LocalStorage) ReadBucket(bucket string) ([]fs.DirEntry, error) {
+	if !IsValidBucket(bucket) || isSymlink(filepath.Join(l.baseDir, bucket)) {
+		return nil, ErrInvalidPath
+	}
+	return fs.ReadDir(l.root.FS(), bucket)
 }

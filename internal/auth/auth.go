@@ -115,13 +115,13 @@ func (m *Manager) Configure(uploadToken, adminPassword, adminPasswordHash string
 }
 
 // UpdatePasswordHash replaces the stored admin password hash without disturbing active sessions.
-// If an env ADMIN_PASSWORD fallback was configured, it is kept only for explicit env rotation.
 func (m *Manager) UpdatePasswordHash(newHash string) {
 	if newHash == "" {
 		return
 	}
 	m.mu.Lock()
 	m.adminPasswordHash = newHash
+	m.adminPassword = ""
 	m.mu.Unlock()
 }
 
@@ -468,10 +468,6 @@ func (m *Manager) CheckAdminPasswordContext(ctx context.Context, password string
 		matched := VerifyPassword(hash, password)
 		if matched {
 			return true, NeedsRehash(hash), nil
-		}
-		// Allow seamless rotation if operator updated plaintext ADMIN_PASSWORD in .env
-		if plain != "" && ConstantTimeEqual(plain, password) {
-			return true, true, nil
 		}
 		return false, false, nil
 	}

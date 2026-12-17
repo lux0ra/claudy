@@ -296,27 +296,89 @@ export const api = {
     });
   },
   async downloadZip(ids: string[]) {
-    const res = await fetch('/api/admin/files/zip', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCSRFToken(),
-      },
-      body: JSON.stringify({ ids }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'ZIP download failed');
+    const picker = (window as Window & {
+      showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+    }).showSaveFilePicker;
+    if (picker) {
+      let handle: FileSystemFileHandle;
+      try {
+        handle = await picker.call(window, { suggestedName: 'claudy.zip' });
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        throw error;
+      }
+      const res = await fetch('/api/admin/files/zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCSRFToken() },
+        body: JSON.stringify({ ids }),
+      });
+      if (!res.ok || !res.body || !res.headers.get('Content-Type')?.startsWith('application/zip')) {
+        const data = res.headers.get('Content-Type')?.includes('application/json')
+          ? await res.json().catch(() => null) : null;
+        await res.body?.cancel().catch(() => {});
+        throw new Error(data?.error || 'ZIP download failed');
+      }
+      const writer = await handle.createWritable().catch(async error => {
+        await res.body?.cancel().catch(() => {});
+        throw error;
+      });
+      await res.body.pipeTo(writer);
+      return;
     }
-    const blob = await res.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `claudy-${Date.now()}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+
+    // Native attachments stay with the browser download manager. Error
+    // documents load in the frame and never replace the admin page.
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    const key = 'claudy_zip_' + token;
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.name = key;
+    const form = document.createElement('form');
+    form.target = key;
+    form.method = 'POST';
+    form.action = '/api/admin/files/zip';
+    const add = (name: string, value: string) => {
+      const field = document.createElement('input');
+      field.type = 'hidden';
+      field.name = name;
+      field.value = value;
+      form.append(field);
+    };
+    add('csrf', getCSRFToken());
+    for (const id of ids) add('id', id);
+    add('download', token);
+    document.body.append(frame, form);
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearInterval(poll);
+        clearTimeout(timeout);
+        frame.remove();
+        form.remove();
+        if (error) reject(error);
+        else resolve();
+      };
+      const poll = setInterval(() => {
+        if (document.cookie.split('; ').includes(key + '=1')) {
+          document.cookie = key + '=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+          finish();
+        }
+      }, 250);
+      const timeout = setTimeout(() => finish(new Error('ZIP download timed out')), 120000);
+      frame.onload = () => {
+        const doc = frame.contentDocument;
+        const text = doc?.body?.textContent;
+        if (doc?.URL === 'about:blank' && !text) return;
+        let message = 'ZIP download failed';
+        try {
+          const data = JSON.parse(text || '{}');
+          if (typeof data.error === 'string') message = data.error;
+        } catch { /* Proxy error pages may contain HTML. */ }
+        finish(new Error(message));
+      };
+      frame.onerror = () => finish(new Error('ZIP download failed'));
+      try { form.submit(); }
+      catch { finish(new Error('Cannot start ZIP download')); }
+    });
   },
   createNote(payload: {
     title: string;

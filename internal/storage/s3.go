@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -180,12 +181,13 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(chosen.Unmap().String(), port))
 		},
+		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second,
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     60 * time.Second,
 	}
 	client := &http.Client{
-		Transport: tr,
+		Transport: tr, Timeout: 30 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -200,13 +202,17 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 	}, nil
 }
 
-func (s *S3Storage) Type() string                                      { return TypeOCI }
-func (s *S3Storage) Provider() string                                  { return "s3" }
-func (s *S3Storage) ProviderPreset() string                            { return s.cfg.ProviderPreset }
-func (s *S3Storage) Region() string                                    { return s.cfg.Region }
-func (s *S3Storage) Endpoint() string                                  { return s.baseEndpoint }
-func (s *S3Storage) Namespace() string                                 { return "" }
+func (s *S3Storage) Type() string                                             { return TypeOCI }
+func (s *S3Storage) Provider() string                                         { return "s3" }
+func (s *S3Storage) ProviderPreset() string                                   { return s.cfg.ProviderPreset }
+func (s *S3Storage) Region() string                                           { return s.cfg.Region }
+func (s *S3Storage) Endpoint() string                                         { return s.baseEndpoint }
+func (s *S3Storage) Namespace() string                                        { return "" }
 func (s *S3Storage) HasLifecycleDeleteRules(_ context.Context, _ string) bool { return false }
+
+func (s *S3Storage) Destination(bucket string) string {
+	return "s3/" + s.baseEndpoint + "/" + s.cfg.Region + "/" + s.resolveBucket(bucket)
+}
 
 func (s *S3Storage) resolveBucket(logicalBucket string) string {
 	switch logicalBucket {
@@ -214,8 +220,10 @@ func (s *S3Storage) resolveBucket(logicalBucket string) string {
 		return s.cfg.VideosBucket
 	case "files":
 		return s.cfg.FilesBucket
-	default:
+	case "screenshots":
 		return s.cfg.ScreenshotsBucket
+	default:
+		return ""
 	}
 }
 
@@ -248,11 +256,7 @@ func (s *S3Storage) buildURL(rawBucket, key string) (fullURL, host, canonicalURI
 	return scheme + "://" + host + canonicalURI, host, canonicalURI
 }
 
-func (s *S3Storage) signRequest(req *http.Request, host, canonicalURI string, queryPairs [][2]string, payloadHash string, extraHeaders [][2]string) {
-	now := time.Now().UTC()
-	amzDate := now.Format("20060102T150405Z")
-	dateStamp := now.Format("20060102")
-
+func canonicalQueryString(queryPairs [][2]string) string {
 	// Canonical query sorted by key then value
 	encodedPairs := make([][2]string, len(queryPairs))
 	for i, kv := range queryPairs {
@@ -273,8 +277,14 @@ func (s *S3Storage) signRequest(req *http.Request, host, canonicalURI string, qu
 		qBuf.WriteByte('=')
 		qBuf.WriteString(kv[1])
 	}
-	canonicalQuery := qBuf.String()
+	return qBuf.String()
+}
+func (s *S3Storage) signRequest(req *http.Request, host, canonicalURI string, queryPairs [][2]string, payloadHash string, extraHeaders [][2]string) {
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
 
+	canonicalQuery := canonicalQueryString(queryPairs)
 	hdrMap := map[string]string{
 		"host":                 host,
 		"x-amz-content-sha256": payloadHash,
@@ -350,6 +360,9 @@ func (s *S3Storage) doSignedRequest(
 	body io.Reader,
 	contentLength int64,
 ) (*http.Response, error) {
+	if rawBucket == "" && key != "" {
+		return nil, ErrInvalidPath
+	}
 	baseURL, host, uri := s.buildURL(rawBucket, key)
 	targetURL := baseURL
 	var dummyReq http.Request
@@ -358,29 +371,8 @@ func (s *S3Storage) doSignedRequest(
 	s.signRequest(&dummyReq, host, uri, query, payloadHash, extra)
 
 	if len(query) > 0 {
-		// Reconstruct exact sorted query string
-		encodedPairs := make([][2]string, len(query))
-		for i, kv := range query {
-			encodedPairs[i] = [2]string{awsPercentEncode(kv[0], false), awsPercentEncode(kv[1], false)}
-		}
-		sort.Slice(encodedPairs, func(i, j int) bool {
-			if encodedPairs[i][0] == encodedPairs[j][0] {
-				return encodedPairs[i][1] < encodedPairs[j][1]
-			}
-			return encodedPairs[i][0] < encodedPairs[j][0]
-		})
-		var qBuf strings.Builder
-		for i, kv := range encodedPairs {
-			if i > 0 {
-				qBuf.WriteByte('&')
-			}
-			qBuf.WriteString(kv[0])
-			qBuf.WriteByte('=')
-			qBuf.WriteString(kv[1])
-		}
-		targetURL = baseURL + "?" + qBuf.String()
+		targetURL = baseURL + "?" + canonicalQueryString(query)
 	}
-
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
 	if err != nil {
 		return nil, err
@@ -398,6 +390,23 @@ func (s *S3Storage) Put(ctx context.Context, bucket, name string, r io.ReadSeeke
 		return ObjectMeta{}, err
 	}
 	rawBucket := s.resolveBucket(bucket)
+	if rawBucket == "" {
+		return ObjectMeta{}, ErrInvalidPath
+	}
+	return s.putBucket(ctx, rawBucket, name, r, size, contentType)
+}
+
+// PutBackup accepts a physical bucket, never a media category.
+func (s *S3Storage) PutBackup(ctx context.Context, bucket, name string, r io.ReadSeeker, size int64, ct string) (ObjectMeta, error) {
+	if err := ValidateS3Bucket(bucket); err != nil {
+		return ObjectMeta{}, err
+	}
+	if err := validateS3ObjectKey(name); err != nil {
+		return ObjectMeta{}, err
+	}
+	return s.putBucket(ctx, bucket, name, r, size, ct)
+}
+func (s *S3Storage) putBucket(ctx context.Context, rawBucket, name string, r io.ReadSeeker, size int64, contentType string) (ObjectMeta, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return ObjectMeta{}, err
 	}
@@ -412,7 +421,7 @@ func (s *S3Storage) putSingle(ctx context.Context, rawBucket, name string, body 
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	extra := [][2]string{{"Content-Type", ct}}
+	extra := [][2]string{{"Content-Type", ct}, {"If-None-Match", "*"}}
 	resp, err := s.doSignedRequest(ctx, http.MethodPut, rawBucket, name, nil, s3UnsignedPayload, extra, io.NopCloser(body), size)
 	if err != nil {
 		return ObjectMeta{}, fmt.Errorf("s3 put failed: %w", err)
@@ -436,8 +445,9 @@ func (s *S3Storage) putMultipart(ctx context.Context, rawBucket, name string, r 
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	uploadMarker := rand.Text()
 	emptyHash := sha256Hex(nil)
-	initResp, err := s.doSignedRequest(ctx, http.MethodPost, rawBucket, name, [][2]string{{"uploads", ""}}, emptyHash, [][2]string{{"Content-Type", ct}}, nil, 0)
+	initResp, err := s.doSignedRequest(ctx, http.MethodPost, rawBucket, name, [][2]string{{"uploads", ""}}, emptyHash, [][2]string{{"Content-Type", ct}, {"X-Amz-Meta-Claudy-Upload", uploadMarker}}, nil, 0)
 	if err != nil {
 		return ObjectMeta{}, fmt.Errorf("s3 init multipart failed: %w", err)
 	}
@@ -477,7 +487,8 @@ func (s *S3Storage) putMultipart(ctx context.Context, rawBucket, name string, r 
 		}
 		etag := strings.TrimSpace(pResp.Header.Get("ETag"))
 		if etag == "" {
-			etag = `"` + strconv.Itoa(partNum) + `"`
+			s.abortMultipart(context.Background(), rawBucket, name, uploadID)
+			return ObjectMeta{}, errors.New("missing multipart part ETag")
 		}
 		parts = append(parts, completedPart{num: partNum, etag: etag})
 		offset += partLen
@@ -500,24 +511,41 @@ func (s *S3Storage) putMultipart(ctx context.Context, rawBucket, name string, r 
 		name,
 		[][2]string{{"uploadId", uploadID}},
 		xmlHash,
-		[][2]string{{"Content-Type", "application/xml"}},
+		[][2]string{{"Content-Type", "application/xml"}, {"If-None-Match", "*"}},
 		bytes.NewReader(xmlBytes),
 		int64(len(xmlBytes)),
 	)
 	if cerr != nil {
+		if meta, ok := s.verifyCompletion(ctx, rawBucket, name, size, uploadMarker); ok {
+			return meta, nil
+		}
 		s.abortMultipart(context.Background(), rawBucket, name, uploadID)
 		return ObjectMeta{}, fmt.Errorf("s3 complete multipart failed: %w", cerr)
 	}
-	compBody, _ := io.ReadAll(io.LimitReader(compResp.Body, 1<<20))
+	compBody, readErr := io.ReadAll(io.LimitReader(compResp.Body, (1<<20)+1))
 	_ = compResp.Body.Close()
 	if compResp.StatusCode < 200 || compResp.StatusCode >= 300 {
 		s.abortMultipart(context.Background(), rawBucket, name, uploadID)
 		return ObjectMeta{}, fmt.Errorf("s3 complete multipart HTTP %d: %s", compResp.StatusCode, truncateErr(string(compBody)))
 	}
-	etag := extractXMLTag(string(compBody), "ETag")
-	if etag == "" {
-		etag = strings.TrimSpace(compResp.Header.Get("ETag"))
+	var result struct {
+		XMLName xml.Name
+		ETag    string
+		Error   *struct{}
 	}
+	parseErr := xml.Unmarshal(compBody, &result)
+	if result.XMLName.Local == "Error" || result.Error != nil {
+		s.abortMultipart(context.Background(), rawBucket, name, uploadID)
+		return ObjectMeta{}, errors.New("S3 rejected multipart completion")
+	}
+	if readErr != nil || len(compBody) > 1<<20 || parseErr != nil || result.XMLName.Local != "CompleteMultipartUploadResult" || strings.TrimSpace(result.ETag) == "" {
+		if meta, ok := s.verifyCompletion(ctx, rawBucket, name, size, uploadMarker); ok {
+			return meta, nil
+		}
+		s.abortMultipart(context.Background(), rawBucket, name, uploadID)
+		return ObjectMeta{}, errors.New("S3 multipart completion failed or could not be verified")
+	}
+	etag := result.ETag
 	return ObjectMeta{
 		Size:         size,
 		ContentType:  ct,
@@ -526,7 +554,16 @@ func (s *S3Storage) putMultipart(ctx context.Context, rawBucket, name string, r 
 	}, nil
 }
 
+func (s *S3Storage) verifyCompletion(ctx context.Context, bucket, name string, size int64, marker string) (ObjectMeta, bool) {
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	meta, e := s.headBucket(check, bucket, name, marker)
+	return meta, e == nil && meta.Size == size && meta.ETag != ""
+}
+
 func (s *S3Storage) abortMultipart(ctx context.Context, rawBucket, name, uploadID string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	resp, err := s.doSignedRequest(ctx, http.MethodDelete, rawBucket, name, [][2]string{{"uploadId", uploadID}}, sha256Hex(nil), nil, nil, 0)
 	if err == nil && resp != nil {
 		_ = resp.Body.Close()
@@ -538,6 +575,9 @@ func (s *S3Storage) Head(ctx context.Context, bucket, name string) (ObjectMeta, 
 		return ObjectMeta{}, err
 	}
 	rawBucket := s.resolveBucket(bucket)
+	return s.headBucket(ctx, rawBucket, name, "")
+}
+func (s *S3Storage) headBucket(ctx context.Context, rawBucket, name, marker string) (ObjectMeta, error) {
 	resp, err := s.doSignedRequest(ctx, http.MethodHead, rawBucket, name, nil, sha256Hex(nil), nil, nil, 0)
 	if err != nil {
 		return ObjectMeta{}, fmt.Errorf("s3 head failed: %w", err)
@@ -548,6 +588,9 @@ func (s *S3Storage) Head(ctx context.Context, bucket, name string) (ObjectMeta, 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ObjectMeta{}, fmt.Errorf("s3 head HTTP %d", resp.StatusCode)
+	}
+	if marker != "" && resp.Header.Get("X-Amz-Meta-Claudy-Upload") != marker {
+		return ObjectMeta{}, errors.New("multipart upload identity mismatch")
 	}
 	meta := ObjectMeta{
 		ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
@@ -639,17 +682,23 @@ func (s *S3Storage) ListBuckets(ctx context.Context) ([]OCIBucketInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("s3 list buckets failed: %w", err)
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	_ = resp.Body.Close()
+	if readErr != nil || len(body) > 4<<20 {
+		return nil, errors.New("incomplete or oversized S3 listing")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("s3 list buckets HTTP %d: %s", resp.StatusCode, truncateErr(string(body)))
 	}
 	var parsed struct {
+		XMLName xml.Name `xml:"ListAllMyBucketsResult"`
 		Buckets []struct {
 			Name string `xml:"Name"`
 		} `xml:"Buckets>Bucket"`
 	}
-	_ = xml.Unmarshal(body, &parsed)
+	if err := xml.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid S3 bucket listing: %w", err)
+	}
 	out := make([]OCIBucketInfo, 0, len(parsed.Buckets))
 	for _, b := range parsed.Buckets {
 		n := strings.TrimSpace(b.Name)
@@ -662,8 +711,12 @@ func (s *S3Storage) ListBuckets(ctx context.Context) ([]OCIBucketInfo, error) {
 
 func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo, error) {
 	rawBucket := s.resolveBucket(bucket)
+	if rawBucket == "" {
+		return nil, ErrInvalidPath
+	}
 	var items []OCIObjectInfo
 	token := ""
+	seen := map[string]bool{}
 	for {
 		q := [][2]string{{"list-type", "2"}, {"max-keys", "1000"}}
 		if token != "" {
@@ -673,14 +726,18 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 		if err != nil {
 			return items, fmt.Errorf("s3 list objects failed: %w", err)
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
 		_ = resp.Body.Close()
+		if readErr != nil || len(body) > 8<<20 {
+			return nil, errors.New("incomplete or oversized S3 listing")
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return items, fmt.Errorf("s3 list objects HTTP %d", resp.StatusCode)
 		}
 		var parsed struct {
-			IsTruncated           bool   `xml:"IsTruncated"`
-			NextContinuationToken string `xml:"NextContinuationToken"`
+			XMLName               xml.Name `xml:"ListBucketResult"`
+			IsTruncated           bool     `xml:"IsTruncated"`
+			NextContinuationToken string   `xml:"NextContinuationToken"`
 			Contents              []struct {
 				Key          string `xml:"Key"`
 				Size         int64  `xml:"Size"`
@@ -709,10 +766,14 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 				LastModified: lm,
 			})
 		}
-		if !parsed.IsTruncated || parsed.NextContinuationToken == "" {
+		if !parsed.IsTruncated {
 			break
 		}
 		token = parsed.NextContinuationToken
+		if token == "" || seen[token] {
+			return nil, errors.New("invalid S3 pagination")
+		}
+		seen[token] = true
 	}
 	return items, nil
 }
@@ -1001,4 +1062,9 @@ func truncateErr(s string) string {
 		return s
 	}
 	return s[:200]
+}
+
+func (s *S3Storage) SameLocation(other *S3Storage) bool {
+	a, b := s.cfg, other.cfg
+	return s.baseEndpoint == other.baseEndpoint && a.Region == b.Region && a.ScreenshotsBucket == b.ScreenshotsBucket && a.VideosBucket == b.VideosBucket && a.FilesBucket == b.FilesBucket
 }

@@ -191,6 +191,10 @@ func (o *OCIStorage) Provider() string  { return "oci" }
 func (o *OCIStorage) Namespace() string { return o.namespace }
 func (o *OCIStorage) Region() string    { return o.region }
 
+func (o *OCIStorage) Destination(bucket string) string {
+	return "oci/" + o.region + "/" + o.namespace + "/" + o.mapBucket(bucket)
+}
+
 func (o *OCIStorage) mapBucket(bucket string) string {
 	switch bucket {
 	case "videos":
@@ -218,6 +222,7 @@ func (o *OCIStorage) Put(ctx context.Context, bucket, name string, r io.ReadSeek
 		NamespaceName: common.String(o.namespace),
 		BucketName:    common.String(o.mapBucket(bucket)),
 		ObjectName:    common.String(name),
+		IfNoneMatch:   common.String("*"),
 		ContentLength: common.Int64(size),
 		ContentType:   common.String(contentType),
 		PutObjectBody: rc,

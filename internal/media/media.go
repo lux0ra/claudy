@@ -121,15 +121,14 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 	jobCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	var localPath string
-	var cleanupTmp bool
-
+	var src *os.File
 	if job.StorageType == storage.TypeLocal {
-		var err error
-		localPath, err = p.local.SafePath(job.Bucket, job.Filename)
+		obj, err := p.local.Get(jobCtx, job.Bucket, job.Filename, storage.GetOptions{})
 		if err != nil {
 			return
 		}
+		defer obj.Body.Close()
+		src = obj.Body.(*os.File)
 	} else if job.StorageType == storage.TypeOCI {
 		obj := p.getObject()
 		if obj == nil || job.Kind != "image" {
@@ -147,81 +146,67 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 		if err != nil {
 			return
 		}
-		localPath = tmp.Name()
-		cleanupTmp = true
+		src = tmp
+		defer p.local.RemoveTempFile(tmp.Name())
+		defer tmp.Close()
 		bufPtr := storage.BufferPool.Get().(*[]byte)
 		nRead, copyErr := io.CopyBuffer(tmp, io.LimitReader(res.Body, (25<<20)+1), *bufPtr)
 		storage.BufferPool.Put(bufPtr)
-		_ = tmp.Close()
-		if copyErr != nil || nRead > 25<<20 {
-			p.local.RemoveTempFile(localPath)
+		if _, err := tmp.Seek(0, 0); err != nil || copyErr != nil || nRead > 25<<20 {
 			return
 		}
 	} else {
 		return
 	}
-	if cleanupTmp {
-		defer p.local.RemoveTempFile(localPath)
+	if job.Kind != "image" && (job.Kind != "video" || !p.hasFFmpeg) {
+		return
 	}
-
-	thumbName := job.FileID + ".jpg"
-	thumbDst, err := p.local.SafeThumbPath(thumbName)
+	out, err := p.local.CreateNamedTempFile("thumb")
 	if err != nil {
 		return
 	}
-
-	switch job.Kind {
-	case "image":
-		w, h, sz, err := generateImageThumb(localPath, thumbDst)
-		if err != nil {
-			p.logger.Debug("image thumb skipped", "id", job.FileID, "error", err)
+	defer p.local.RemoveTempFile(out.Name())
+	defer out.Close()
+	var w, h int
+	var duration int64
+	if job.Kind == "image" {
+		w, h, err = writeImageThumb(src, out)
+	} else {
+		duration = probeDurationMs(jobCtx, src, p.hasFFprobe)
+		err = generateVideoThumb(jobCtx, src, out)
+	}
+	info, statErr := out.Stat()
+	closeErr := out.Close()
+	name := job.FileID + ".jpg"
+	var size int64
+	if err != nil || statErr != nil || closeErr != nil || info.Size() == 0 {
+		if duration == 0 {
 			return
 		}
-		_ = p.db.UpdateFileMediaInfo(jobCtx, job.FileID, w, h, 0, thumbName, sz)
-		if p.onUpdate != nil {
-			p.onUpdate(job.FileID)
-		}
-
-	case "video":
-		if !p.hasFFmpeg {
+		name = ""
+	} else {
+		if err = p.local.CommitThumb(out.Name(), name); err != nil {
 			return
 		}
-		durMs := probeDurationMs(jobCtx, localPath, p.hasFFprobe)
-		sz, err := generateVideoThumb(jobCtx, localPath, thumbDst)
-		if err != nil {
-			p.logger.Debug("video thumb skipped", "id", job.FileID, "error", err)
-			if durMs > 0 {
-				_ = p.db.UpdateFileMediaInfo(jobCtx, job.FileID, 0, 0, durMs, "", 0)
-				if p.onUpdate != nil {
-					p.onUpdate(job.FileID)
-				}
-			}
-			return
-		}
-		_ = p.db.UpdateFileMediaInfo(jobCtx, job.FileID, 0, 0, durMs, thumbName, sz)
-		if p.onUpdate != nil {
-			p.onUpdate(job.FileID)
-		}
+		size = info.Size()
+	}
+	_ = p.db.UpdateFileMediaInfo(jobCtx, job.FileID, w, h, duration, name, size)
+	if p.onUpdate != nil {
+		p.onUpdate(job.FileID)
 	}
 }
 
-func generateImageThumb(srcPath, dstPath string) (origW, origH int, thumbSize int64, err error) {
-	f, err := os.Open(srcPath)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	defer f.Close()
-
+func writeImageThumb(f io.ReadSeeker, out io.Writer) (int, int, error) {
 	// Check dimensions first to guard against decompression bombs
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
-		return cfg.Width, cfg.Height, 0, nil
+		return cfg.Width, cfg.Height, nil
 	}
 	if _, err := f.Seek(0, 0); err != nil {
-		return cfg.Width, cfg.Height, 0, err
+		return cfg.Width, cfg.Height, err
 	}
 
 	br := thumbReaderPool.Get().(*bufio.Reader)
@@ -230,15 +215,10 @@ func generateImageThumb(srcPath, dstPath string) (origW, origH int, thumbSize in
 	br.Reset(nil)
 	thumbReaderPool.Put(br)
 	if err != nil {
-		return cfg.Width, cfg.Height, 0, err
+		return cfg.Width, cfg.Height, err
 	}
 
 	resized := resizeAreaFast(img, maxThumbWidth)
-	tmpDst := dstPath + ".tmp"
-	out, err := os.OpenFile(tmpDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return cfg.Width, cfg.Height, 0, err
-	}
 	bw := thumbWriterPool.Get().(*bufio.Writer)
 	bw.Reset(out)
 	encErr := jpeg.Encode(bw, resized, &jpeg.Options{Quality: 78})
@@ -247,24 +227,7 @@ func generateImageThumb(srcPath, dstPath string) (origW, origH int, thumbSize in
 	}
 	bw.Reset(nil)
 	thumbWriterPool.Put(bw)
-	if encErr != nil {
-		_ = out.Close()
-		_ = os.Remove(tmpDst)
-		return cfg.Width, cfg.Height, 0, encErr
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpDst)
-		return cfg.Width, cfg.Height, 0, err
-	}
-	if err := os.Rename(tmpDst, dstPath); err != nil {
-		_ = os.Remove(tmpDst)
-		return cfg.Width, cfg.Height, 0, err
-	}
-	info, err := os.Stat(dstPath)
-	if err != nil {
-		return cfg.Width, cfg.Height, 0, err
-	}
-	return cfg.Width, cfg.Height, info.Size(), nil
+	return cfg.Width, cfg.Height, encErr
 }
 
 // resizeAreaFast downscales images with integer area averaging and zero per-pixel interface allocations.
@@ -481,54 +444,32 @@ func resizeAreaFast(src image.Image, maxW int) image.Image {
 	}
 }
 
-func generateVideoThumb(ctx context.Context, srcPath, dstPath string) (int64, error) {
+// Pass an already confined descriptor, keeping the input seekable for MP4.
+func generateVideoThumb(ctx context.Context, src, out *os.File) error {
 	vctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	tmpDst := dstPath + ".tmp.jpg"
-	cmd := exec.CommandContext(vctx, "ffmpeg",
-		"-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-		"-threads", "1",
-		"-ss", "00:00:01",
-		"-t", "5",
-		"-i", srcPath,
-		"-an", "-sn", "-dn",
-		"-vframes", "1",
-		"-max_muxing_queue_size", "256",
-		"-vf", "scale='min(480,iw)':-2",
-		"-q:v", "5",
-		tmpDst,
-	)
-	if err := cmd.Run(); err != nil {
-		// Retry at 00:00:00 for very short (<1s) clips
-		cmd2 := exec.CommandContext(vctx, "ffmpeg",
-			"-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-			"-threads", "1",
-			"-t", "5",
-			"-i", srcPath,
-			"-an", "-sn", "-dn",
-			"-vframes", "1",
-			"-max_muxing_queue_size", "256",
-			"-vf", "scale='min(480,iw)':-2",
-			"-q:v", "5",
-			tmpDst,
-		)
-		if err2 := cmd2.Run(); err2 != nil {
-			_ = os.Remove(tmpDst)
-			return 0, err2
+	var err error
+	for _, seek := range []string{"00:00:01", "00:00:00"} {
+		if err = out.Truncate(0); err != nil {
+			return err
+		}
+		if _, err = out.Seek(0, 0); err != nil {
+			return err
+		}
+		if _, err = src.Seek(0, 0); err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(vctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1", "-ss", seek, "-t", "5", "-i", "/dev/fd/3", "-an", "-sn", "-dn", "-vframes", "1", "-max_muxing_queue_size", "256", "-vf", "scale='min(480,iw)':-2", "-q:v", "5", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1")
+		cmd.ExtraFiles = []*os.File{src}
+		cmd.Stdout = out
+		err = cmd.Run()
+		if info, e := out.Stat(); err == nil && e == nil && info.Size() > 0 {
+			return nil
 		}
 	}
-	if err := os.Rename(tmpDst, dstPath); err != nil {
-		_ = os.Remove(tmpDst)
-		return 0, err
-	}
-	info, err := os.Stat(dstPath)
-	if err != nil {
-		return 0, err
-	}
-	return info.Size(), nil
+	return err
 }
-
-func probeDurationMs(ctx context.Context, srcPath string, hasFFprobe bool) int64 {
+func probeDurationMs(ctx context.Context, src *os.File, hasFFprobe bool) int64 {
 	if !hasFFprobe {
 		return 0
 	}
@@ -536,8 +477,9 @@ func probeDurationMs(ctx context.Context, srcPath string, hasFFprobe bool) int64
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
-		srcPath,
+		"/dev/fd/3",
 	)
+	cmd.ExtraFiles = []*os.File{src}
 	out, err := cmd.Output()
 	if err != nil {
 		return 0

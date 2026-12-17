@@ -27,6 +27,7 @@ type Alert struct {
 }
 
 type Tracker struct {
+	flushMu    sync.Mutex
 	db         *db.DB
 	logger     *slog.Logger
 	localLimit int64
@@ -168,6 +169,8 @@ func (t *Tracker) Run(ctx context.Context) {
 }
 
 func (t *Tracker) Flush(ctx context.Context) {
+	t.flushMu.Lock()
+	defer t.flushMu.Unlock()
 	t.dirty.Store(false)
 	t.lastFlushUnixNs.Store(time.Now().UnixNano())
 
@@ -190,8 +193,30 @@ func (t *Tracker) Flush(ctx context.Context) {
 	}
 	t.mu.Unlock()
 
+	restore := func() {
+		t.bytesIn.Add(bi)
+		t.bytesOut.Add(bo)
+		t.uploads.Add(up)
+		t.downloads.Add(dl)
+		t.views.Add(vw)
+		t.apiErrors.Add(er)
+		t.mu.Lock()
+		for id, n := range vDeltas {
+			if len(t.viewDeltas) < 10000 || t.viewDeltas[id] != 0 {
+				t.viewDeltas[id] += n
+			}
+		}
+		for id, n := range dDeltas {
+			if len(t.dlDeltas) < 10000 || t.dlDeltas[id] != 0 {
+				t.dlDeltas[id] += n
+			}
+		}
+		t.mu.Unlock()
+		t.dirty.Store(true)
+	}
 	usage, err := t.db.StorageUsage(ctx)
 	if err != nil {
+		restore()
 		return
 	}
 
@@ -233,6 +258,7 @@ func (t *Tracker) Flush(ctx context.Context) {
 		OCIBytes:   usage.OCIPhysicalBytes,
 	}
 	if err := t.db.FlushTraffic(ctx, bucket, vDeltas, dDeltas); err != nil {
+		restore()
 		t.logger.Warn("analytics flush failed", "error", err)
 	}
 }

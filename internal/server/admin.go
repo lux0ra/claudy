@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"macshot-go/internal/auth"
+	"macshot-go/internal/cleaner"
 	"macshot-go/internal/db"
 	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
@@ -35,7 +37,7 @@ func (s *Server) toDTO(rec db.FileRecord) fileDTO {
 		FileRecord: rec,
 		URL:        direct,
 		RawURL:     direct,
-		ViewURL:    s.cfg.BaseURL + "/" + rec.ID,
+		ViewURL:    s.configSnapshot().BaseURL + "/" + rec.ID,
 	}
 	if rec.ThumbPath != "" {
 		dto.ThumbURL = "/api/files/" + rec.ID + "/thumb"
@@ -62,7 +64,7 @@ func (s *Server) isSameOrigin(r *http.Request) bool {
 	if err != nil || origURL.Host == "" {
 		return false
 	}
-	if baseURL, err := url.Parse(s.cfg.BaseURL); err == nil && strings.EqualFold(origURL.Host, baseURL.Host) {
+	if baseURL, err := url.Parse(s.configSnapshot().BaseURL); err == nil && strings.EqualFold(origURL.Host, baseURL.Host) {
 		return true
 	}
 	if r.Host != "" && strings.EqualFold(origURL.Host, r.Host) {
@@ -375,28 +377,19 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) error {
-	unused, err := s.db.DeleteFileAndReleaseBlob(r.Context(), rec.ID)
+	defer s.db.BeginObject()()
+	defer s.db.LockRecord(rec)()
+	rec, unused, err := s.db.RemoveRecord(r.Context(), rec.ID, false)
 	if err != nil {
 		return err
 	}
 	s.metaCache.Invalidate(rec.ID)
 	s.local.DeleteThumb(rec.ThumbPath)
-
-	// Reference-counted blob deletion: only remove physical object if no other file points to it
 	if !unused {
 		return nil
 	}
-	switch rec.StorageType {
-	case storage.TypeLocal:
-		return s.local.Delete(r.Context(), rec.Bucket, rec.Filename)
-	case storage.TypeOCI:
-		if obj := s.getObject(); obj != nil {
-			return obj.Delete(r.Context(), rec.Bucket, rec.Filename)
-		}
-	}
-	return nil
+	return cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec)
 }
-
 func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rec, err := s.db.GetByID(r.Context(), id)
@@ -417,7 +410,31 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
-// POST /api/admin/files/{id}/move — Copy -> verify size -> atomic DB update -> delete source.
+// copyMove hashes exactly the expected bytes and probes EOF separately so the
+// size limit cannot turn a longer source into an apparently valid copy.
+func copyMove(dst io.Writer, src io.Reader, size int64, expected string) (string, error) {
+	hash := sha256.New()
+	buf := storage.BufferPool.Get().(*[]byte)
+	defer storage.BufferPool.Put(buf)
+	n, err := io.CopyBuffer(io.MultiWriter(dst, hash), io.LimitReader(src, size), *buf)
+	if err != nil {
+		return "", err
+	}
+	var extra [1]byte
+	if n != size {
+		return "", io.ErrUnexpectedEOF
+	}
+	if count, e := io.ReadFull(src, extra[:]); count != 0 || e != io.EOF {
+		return "", errors.New("source exceeds expected size or failed at EOF")
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	if expected != "" && !strings.EqualFold(digest, expected) {
+		return "", errors.New("content checksum mismatch")
+	}
+	return digest, nil
+}
+
+// POST /api/admin/files/{id}/move — Copy -> verify length and SHA-256 -> atomic DB update -> delete source.
 func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -433,6 +450,7 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Target must be 'local' or 'oci'")
 		return
 	}
+	defer s.db.BeginObject()()
 	if target == storage.TypeOCI && s.getObject() == nil {
 		jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
 		return
@@ -447,12 +465,17 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Database error")
 		return
 	}
+	defer s.db.LockRecord(rec)()
+	rec, err = s.db.GetByID(r.Context(), id)
+	if err != nil {
+		jsonError(w, 409, "File changed during move")
+		return
+	}
 	if rec.StorageType == target {
 		jsonReply(w, http.StatusOK, s.toDTO(rec))
 		return
 	}
 
-	usage, _ := s.db.StorageUsage(r.Context())
 	newFilename := rec.ID + "." + rec.Ext
 	if rec.Ext == "" {
 		newFilename = rec.Filename
@@ -462,6 +485,27 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		newBucket = "files"
 	}
 
+	// A deduplicated sibling may still own the old physical name on the target.
+	if refs, e := s.db.CountBlobRefs(r.Context(), target, newBucket+"/"+newFilename); e != nil {
+		jsonError(w, 500, "Failed checking target")
+		return
+	} else if refs > 0 {
+		fresh, e := s.generateUniqueID(r.Context())
+		if e != nil {
+			jsonError(w, 500, "Failed allocating target")
+			return
+		}
+		newFilename = fresh + filepath.Ext(newFilename)
+	}
+	defer s.db.LockTarget(newFilename)()
+	if refs, e := s.db.CountBlobRefs(r.Context(), target, newBucket+"/"+newFilename); e != nil || refs != 0 {
+		jsonError(w, 409, "Target unavailable")
+		return
+	}
+	if s.db.Pending(r.Context(), newBucket, newFilename) {
+		jsonError(w, 409, "Previous removal pending")
+		return
+	}
 	var newPath, newETag string
 
 	if target == storage.TypeLocal {
@@ -471,7 +515,9 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Check SSD space before copying from object storage
-		if err := s.local.CheckSpace(rec.Size, usage.LocalPhysicalBytes+usage.TempUploadBytes); err != nil {
+		reservation := &diskReservation{s: s}
+		defer reservation.release()
+		if err := reservation.grow(r.Context(), rec.Size); err != nil {
 			jsonError(w, http.StatusInsufficientStorage, "Insufficient local SSD space for move")
 			return
 		}
@@ -487,13 +533,21 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tmpPath := tmp.Name()
-		bufPtr := storage.BufferPool.Get().(*[]byte)
-		written, copyErr := io.CopyBuffer(tmp, res.Body, *bufPtr)
-		storage.BufferPool.Put(bufPtr)
+		digest, copyErr := copyMove(reservation.writer(tmp), res.Body, rec.Size, rec.SHA256)
 		_ = res.Body.Close()
-		_ = tmp.Sync()
-		_ = tmp.Close()
-		if copyErr != nil || written != rec.Size {
+		if copyErr == nil {
+			if _, copyErr = tmp.Seek(0, io.SeekStart); copyErr == nil {
+				_, copyErr = copyMove(io.Discard, tmp, rec.Size, digest)
+			}
+		}
+		syncErr := tmp.Sync()
+		closeErr := tmp.Close()
+		if syncErr != nil || closeErr != nil {
+			s.local.RemoveTempFile(tmpPath)
+			jsonError(w, 500, "Move write failed")
+			return
+		}
+		if copyErr != nil {
 			s.local.RemoveTempFile(tmpPath)
 			jsonError(w, http.StatusBadGateway, "Integrity verification failed during move")
 			return
@@ -518,16 +572,30 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusNotFound, "Source local file missing")
 			return
 		}
+		digest, verifyErr := copyMove(io.Discard, res.Body, rec.Size, rec.SHA256)
+		if verifyErr == nil {
+			_, verifyErr = res.ReadSeeker.Seek(0, io.SeekStart)
+		}
+		if verifyErr != nil {
+			res.Body.Close()
+			jsonError(w, 502, "Source integrity verification failed")
+			return
+		}
 		meta, err := obj.Put(r.Context(), newBucket, newFilename, res.ReadSeeker, rec.Size, rec.MIMEType)
 		_ = res.Body.Close()
 		if err != nil {
 			jsonError(w, http.StatusBadGateway, "Failed uploading to object storage")
 			return
 		}
-		// Verify object size on remote before swapping
-		headMeta, err := obj.Head(r.Context(), newBucket, newFilename)
-		if err != nil || headMeta.Size != rec.Size {
-			_ = obj.Delete(r.Context(), newBucket, newFilename)
+		// An ETag is not necessarily a digest. Verify the persisted bytes before
+		// switching ownership, including for legacy files with no stored hash.
+		check, verifyErr := obj.Get(r.Context(), newBucket, newFilename, storage.GetOptions{})
+		if verifyErr == nil {
+			_, verifyErr = copyMove(io.Discard, check.Body, rec.Size, digest)
+			_ = check.Body.Close()
+		}
+		if verifyErr != nil {
+			s.compensate(db.FileRecord{StorageType: target, Bucket: newBucket, Filename: newFilename, Size: rec.Size}, finalizeInput{})
 			jsonError(w, http.StatusBadGateway, "Object storage integrity verification failed")
 			return
 		}
@@ -536,35 +604,25 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Atomically update DB record; short public URL /{id} and /{id}.{ext} stay identical!
-	oldStorage, oldPath, oldBucket, oldFilename := rec.StorageType, rec.StoragePath, rec.Bucket, rec.Filename
-	if err := s.db.UpdateFileStorage(r.Context(), rec.ID, target, newPath, newBucket, newFilename, newETag); err != nil {
-		jsonError(w, http.StatusInternalServerError, "Failed updating metadata")
+	next := rec
+	next.StorageType = target
+	next.StoragePath = newPath
+	next.Bucket = newBucket
+	next.Filename = newFilename
+	next.ETag = newETag
+	unused, err := s.db.MoveFile(r.Context(), rec, next)
+	if err != nil {
+		s.compensate(next, finalizeInput{})
+		jsonError(w, 500, "Failed updating metadata")
 		return
 	}
-	if rec.SHA256 != "" {
-		_ = s.db.UpsertBlob(r.Context(), db.BlobRecord{
-			SHA256:      rec.SHA256,
-			StorageType: target,
-			StoragePath: newPath,
-			Bucket:      newBucket,
-			Filename:    newFilename,
-			Size:        rec.Size,
-			CreatedAt:   time.Now().UTC(),
-		})
-	}
 	s.metaCache.Invalidate(rec.ID)
-
-	// Delete source copy only if no other deduplicated record references it
-	if unused, err := s.db.DeleteBlobIfUnused(r.Context(), oldStorage, oldPath); err == nil && unused {
-		if oldStorage == storage.TypeLocal {
-			_ = s.local.Delete(r.Context(), oldBucket, oldFilename)
-		} else if obj := s.getObject(); obj != nil {
-			_ = obj.Delete(r.Context(), oldBucket, oldFilename)
+	if unused {
+		if err := cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec); err != nil {
+			s.logger.Warn("move cleanup pending", "error", err)
 		}
 	}
-
-	updated, _ := s.lookupFileByID(r.Context(), rec.ID)
-	jsonReply(w, http.StatusOK, s.toDTO(updated))
+	jsonReply(w, http.StatusOK, s.toDTO(next))
 }
 
 // POST /api/admin/files/bulk — Bulk delete, pin, unpin, or set retention.
@@ -634,12 +692,32 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/admin/files/zip — Streams a ZIP archive directly to the client without buffering in RAM.
+// A native form submission lets the browser stream the attachment straight to disk.
+// Keep the JSON/header API for existing clients.
+func (s *Server) zipDownload(w http.ResponseWriter, r *http.Request) {
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if err := r.ParseForm(); err != nil {
+			jsonError(w, 400, "Invalid ZIP form")
+			return
+		}
+		r.Header.Set(auth.CSRFHeaderName, r.PostForm.Get("csrf"))
+	}
+	s.requireAdminCSRF(s.handleAdminZipFiles)(w, r)
+}
+
 func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 	var body struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.IDs) == 0 {
+	if r.PostForm != nil {
+		body.IDs = r.PostForm["id"]
+	} else if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonError(w, 400, "Invalid ZIP request")
+		return
+	}
+	if len(body.IDs) == 0 {
 		jsonError(w, http.StatusBadRequest, "No files selected")
 		return
 	}
@@ -648,44 +726,71 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	defer s.db.BeginObject()()
 	recs, err := s.db.GetByIDs(r.Context(), body.IDs)
-	if err != nil || len(recs) == 0 {
-		jsonError(w, http.StatusNotFound, "No matching files found")
+	if err != nil {
+		jsonError(w, 500, "Failed reading file metadata")
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="claudy-%s.zip"`, time.Now().UTC().Format("20060102-150405")))
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-
+	selected := make(map[string]bool, len(body.IDs))
+	for _, id := range body.IDs {
+		selected[id] = true
+	}
+	if len(recs) != len(selected) {
+		jsonError(w, 404, "Some selected files no longer exist")
+		return
+	}
+	backend := func(rec db.FileRecord) storage.Backend {
+		if rec.StorageType == storage.TypeLocal {
+			return s.local
+		}
+		return s.getObject()
+	}
+	// Preflight without keeping up to 100 open response bodies.
+	for _, rec := range recs {
+		b := backend(rec)
+		if b == nil {
+			jsonError(w, 503, "Object storage offline")
+			return
+		}
+		meta, e := b.Head(r.Context(), rec.Bucket, rec.Filename)
+		if e != nil || meta.Size != rec.Size {
+			jsonError(w, 502, "A selected file is unavailable or incomplete")
+			return
+		}
+	}
 	zw := zip.NewWriter(w)
-	defer zw.Close()
+	// Never finalize a partial archive as a successful download.
 
 	usedNames := make(map[string]int, len(recs))
 	bufPtr := storage.BufferPool.Get().(*[]byte)
 	defer storage.BufferPool.Put(bufPtr)
 
-	for _, rec := range recs {
+	for index, rec := range recs {
 		if r.Context().Err() != nil {
-			return
+			panic(http.ErrAbortHandler)
 		}
-		var rc io.ReadCloser
-		if rec.StorageType == storage.TypeLocal {
-			res, err := s.local.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
-			if err != nil {
-				continue
+		res, e := backend(rec).Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
+		if e != nil {
+			if index == 0 {
+				jsonError(w, 502, "Failed opening ZIP source")
+				return
 			}
-			rc = res.Body
-		} else if obj := s.getObject(); obj != nil {
-			res, err := obj.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
-			if err != nil {
-				continue
-			}
-			rc = res.Body
-		} else {
-			continue
+			panic(http.ErrAbortHandler)
 		}
+		if index == 0 {
+			if token := r.PostForm.Get("download"); len(token) == 32 {
+				if _, e := hex.DecodeString(token); e == nil {
+					http.SetCookie(w, &http.Cookie{Name: "claudy_zip_" + token, Value: "1", Path: "/", MaxAge: 120, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
+				}
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="claudy-%s.zip"`, time.Now().UTC().Format("20060102-150405")))
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+
+		}
+		rc := res.Body
 
 		entryName := uniqueZipName(rec.OriginalName, usedNames)
 		hdr := &zip.FileHeader{
@@ -700,16 +805,19 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 		ew, err := zw.CreateHeader(hdr)
 		if err != nil {
 			_ = rc.Close()
-			return
+			panic(http.ErrAbortHandler)
 		}
 		n, copyErr := io.CopyBuffer(ew, rc, *bufPtr)
 		_ = rc.Close()
 		if s.analytics != nil && n > 0 {
 			s.analytics.AddBytesOut(n)
 		}
-		if copyErr != nil {
-			return
+		if copyErr != nil || n != rec.Size {
+			panic(http.ErrAbortHandler)
 		}
+	}
+	if err := zw.Close(); err != nil {
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -718,14 +826,15 @@ func uniqueZipName(name string, used map[string]int) string {
 	if clean == "" {
 		clean = "file"
 	}
-	count := used[clean]
-	used[clean] = count + 1
-	if count == 0 {
-		return clean
-	}
 	ext := filepath.Ext(clean)
 	base := strings.TrimSuffix(clean, ext)
-	return fmt.Sprintf("%s (%d)%s", base, count, ext)
+	candidate := clean
+	for i := used[clean]; used[candidate] != 0; i++ {
+		candidate = fmt.Sprintf("%s (%d)%s", base, i, ext)
+		used[clean] = i + 1
+	}
+	used[candidate] = 1
+	return candidate
 }
 
 // POST /api/admin/notes — Creates a text or source code note (Pastebin / Gist).
@@ -763,12 +872,19 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 		title = title + "." + ext
 	}
 
+	reservation := &diskReservation{s: s}
+	defer reservation.release()
+	if err := reservation.grow(r.Context(), int64(len(body.Content))); err != nil {
+		jsonError(w, 507, "Insufficient storage space")
+		return
+	}
 	tmp, err := s.local.CreateNamedTempFile("note")
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to allocate temp storage")
 		return
 	}
 	tmpPath := tmp.Name()
+	defer s.local.RemoveTempFile(tmpPath)
 	raw := []byte(body.Content)
 	sum := sha256.Sum256(raw)
 	if _, err := tmp.Write(raw); err != nil {
@@ -778,11 +894,14 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.SyncUploads {
-		_ = tmp.Sync()
+		err = tmp.Sync()
 	}
-	_ = tmp.Close()
+	if closeErr := tmp.Close(); err != nil || closeErr != nil {
+		jsonError(w, 500, "Note write failed")
+		return
+	}
 
-	retDays := s.cfg.RetentionDays
+	retDays := s.configSnapshot().RetentionDays
 	if body.RetentionDays != nil {
 		retDays = *body.RetentionDays
 		if retDays < 0 {
@@ -990,7 +1109,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"local_bytes":          usage.LocalBytes,
 			"local_physical_bytes": usage.LocalPhysicalBytes,
 			"local_count":          usage.LocalCount,
-			"local_limit_bytes":    s.cfg.LocalStorageLimitBytes,
+			"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
 			"min_free_disk":        s.cfg.MinFreeDiskBytes,
 			"oci_bytes":            usage.OCIBytes,
 			"oci_physical_bytes":   usage.OCIPhysicalBytes,
@@ -1008,7 +1127,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"temp_upload_bytes":    usage.TempUploadBytes,
 			"by_kind":              usage.ByKind,
 			"by_kind_bytes":        usage.ByKindBytes,
-			"retention_days":       s.cfg.RetentionDays,
+			"retention_days":       s.configSnapshot().RetentionDays,
 			"max_image_bytes":      s.cfg.MaxImageSizeBytes,
 			"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
 			"max_file_bytes":       s.cfg.MaxFileSizeBytes,

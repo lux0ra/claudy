@@ -278,6 +278,12 @@ func (s *Server) handleOCITest(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/setup/complete — Completes initial Setup Wizard and locks setup endpoints permanently.
 func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+	if !s.isSetupNeeded() {
+		jsonError(w, 403, "Setup already completed")
+		return
+	}
 	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
 	if !s.authLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
 		w.Header().Set("Retry-After", "60")
@@ -371,15 +377,19 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Failed generating upload token")
 		return
 	}
-	tokID, _ := storage.GenerateShortID()
-	_ = s.db.CreateAPIToken(r.Context(), db.APIToken{
+	tokID, err := storage.GenerateShortID()
+	if err != nil {
+		jsonError(w, 500, "Token generation failed")
+		return
+	}
+	token := db.APIToken{
 		ID:        tokID,
 		Name:      "Initial Upload Token",
 		TokenHash: tokHash,
 		Prefix:    prefix,
 		Scopes:    "upload",
 		CreatedAt: time.Now().UTC(),
-	})
+	}
 
 	limitBytes := s.cfg.LocalStorageLimitBytes
 	if body.LocalStorageLimit != "" {
@@ -425,13 +435,10 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		"s3_videos_bucket":       body.S3.VideosBucket,
 		"s3_files_bucket":        body.S3.FilesBucket,
 	}
-	for k, v := range settings {
-		if err := s.db.SetSetting(r.Context(), k, v); err != nil {
-			jsonError(w, http.StatusInternalServerError, "Failed saving setup settings")
-			return
-		}
+	if err := s.db.SaveSettings(r.Context(), settings, &token); err != nil {
+		jsonError(w, 500, "Failed saving setup settings")
+		return
 	}
-
 	s.cfgMu.Lock()
 	s.cfg.SetupMode = false
 	s.cfg.SetupToken = ""
@@ -440,6 +447,7 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.cfg.ObjectProvider = provider
 	s.cfg.OCIDisabled = mode == config.ModeLocal
 	s.cfg.LocalStorageLimitBytes = limitBytes
+	s.local.SetLimit(limitBytes)
 	s.cfg.RetentionDays = retDays
 	s.cfg.RoutingImages = settings["routing_images"]
 	s.cfg.RoutingVideos = settings["routing_videos"]
@@ -458,17 +466,16 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.cfg.S3VideosBucket = body.S3.VideosBucket
 	s.cfg.S3FilesBucket = body.S3.FilesBucket
 	s.setObject(objStore)
+	s.auth.Configure("", "", pwHash, sessSecret, strings.HasPrefix(baseURL, "https://"))
 	s.cfgMu.Unlock()
-
-	s.auth.Configure(rawTok, "", pwHash, sessSecret, strings.HasPrefix(baseURL, "https://"))
 
 	// Optional opt-in import of existing OCI/S3 objects (never automatic during setup!)
 	if body.ImportExisting && s.cleaner != nil && objStore != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		s.imports.Go(func() {
+			ctx, cancel := context.WithTimeout(s.background, 2*time.Minute)
 			defer cancel()
 			_, _ = s.cleaner.SyncExistingFiles(ctx)
-		}()
+		})
 	}
 
 	csrfToken, _ := s.auth.IssueSession(w)
@@ -555,23 +562,28 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 		newS3 = st
 	}
 
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
+	unlock := s.db.TryConfigure()
+	if unlock == nil {
+		jsonError(w, 409, "Storage operations in progress")
+		return
+	}
+	defer unlock()
+	next := s.configSnapshot()
+	values := map[string]string{}
 
-	if body.S3 != nil && newS3 != nil {
-		s.setObject(newS3)
-		s.cfg.ObjectProvider = config.ProviderS3
-		s.cfg.OCIDisabled = false
-		s.cfg.S3ProviderPreset = body.S3.ProviderPreset
-		s.cfg.S3Endpoint = body.S3.Endpoint
-		s.cfg.S3Region = body.S3.Region
-		s.cfg.S3AccessKeyID = body.S3.AccessKeyID
-		s.cfg.S3SecretAccessKey = body.S3.SecretAccessKey
-		s.cfg.S3SessionToken = body.S3.SessionToken
-		s.cfg.S3ForcePathStyle = body.S3.ForcePathStyle
-		s.cfg.S3ScreenshotsBucket = body.S3.ScreenshotsBucket
-		s.cfg.S3VideosBucket = body.S3.VideosBucket
-		s.cfg.S3FilesBucket = body.S3.FilesBucket
+	if newS3 != nil {
+		next.ObjectProvider = config.ProviderS3
+		next.OCIDisabled = false
+		next.S3ProviderPreset = body.S3.ProviderPreset
+		next.S3Endpoint = body.S3.Endpoint
+		next.S3Region = body.S3.Region
+		next.S3AccessKeyID = body.S3.AccessKeyID
+		next.S3SecretAccessKey = body.S3.SecretAccessKey
+		next.S3SessionToken = body.S3.SessionToken
+		next.S3ForcePathStyle = body.S3.ForcePathStyle
+		next.S3ScreenshotsBucket = body.S3.ScreenshotsBucket
+		next.S3VideosBucket = body.S3.VideosBucket
+		next.S3FilesBucket = body.S3.FilesBucket
 		s3Force := "false"
 		if body.S3.ForcePathStyle {
 			s3Force = "true"
@@ -589,7 +601,7 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 			{"s3_videos_bucket", body.S3.VideosBucket},
 			{"s3_files_bucket", body.S3.FilesBucket},
 		} {
-			_ = s.db.SetSetting(r.Context(), kv[0], kv[1])
+			values[kv[0]] = kv[1]
 		}
 	}
 
@@ -599,62 +611,104 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 			jsonError(w, http.StatusBadRequest, "Mode must be local, object, or hybrid")
 			return
 		}
-		hasObj := s.getObject() != nil
+		hasObj := s.getObject() != nil || newS3 != nil
 		// Prevent disabling a storage backend while files still reside in it
 		if target == config.ModeLocal {
-			if cnt, _ := s.db.CountByStorageType(r.Context(), storage.TypeOCI); cnt > 0 {
+			if cnt, err := s.db.CountByStorageType(r.Context(), storage.TypeOCI); err != nil || cnt > 0 || s.db.PendingCloud(r.Context()) {
 				jsonError(w, http.StatusConflict, "Cannot switch to local-only mode while files remain in object storage; move or delete them first")
 				return
 			}
-			s.cfg.OCIDisabled = true
+			next.OCIDisabled = true
 		} else if target == config.ModeObject {
 			if !hasObj {
 				jsonError(w, http.StatusBadRequest, "Object storage is not configured")
 				return
 			}
-			if cnt, _ := s.db.CountByStorageType(r.Context(), storage.TypeLocal); cnt > 0 {
+			if cnt, err := s.db.CountByStorageType(r.Context(), storage.TypeLocal); err != nil || cnt > 0 {
 				jsonError(w, http.StatusConflict, "Cannot switch to object-only mode while files remain on local SSD; move or delete them first")
 				return
 			}
-			s.cfg.OCIDisabled = false
+			next.OCIDisabled = false
 		} else if target == config.ModeHybrid {
 			if !hasObj {
 				jsonError(w, http.StatusBadRequest, "Object storage is not configured")
 				return
 			}
-			s.cfg.OCIDisabled = false
+			next.OCIDisabled = false
 		}
-		s.cfg.StorageMode = target
-		_ = s.db.SetSetting(r.Context(), "storage_mode", target)
+		next.StorageMode = target
+		values["storage_mode"] = target
 	}
 
 	if body.RoutingImages != nil {
-		s.cfg.RoutingImages = defaultRoute(*body.RoutingImages)
-		_ = s.db.SetSetting(r.Context(), "routing_images", s.cfg.RoutingImages)
+		next.RoutingImages = defaultRoute(*body.RoutingImages)
+		values["routing_images"] = next.RoutingImages
 	}
 	if body.RoutingVideos != nil {
-		s.cfg.RoutingVideos = defaultRoute(*body.RoutingVideos)
-		_ = s.db.SetSetting(r.Context(), "routing_videos", s.cfg.RoutingVideos)
+		next.RoutingVideos = defaultRoute(*body.RoutingVideos)
+		values["routing_videos"] = next.RoutingVideos
 	}
 	if body.RoutingFiles != nil {
-		s.cfg.RoutingFiles = defaultRoute(*body.RoutingFiles)
-		_ = s.db.SetSetting(r.Context(), "routing_files", s.cfg.RoutingFiles)
+		next.RoutingFiles = defaultRoute(*body.RoutingFiles)
+		values["routing_files"] = next.RoutingFiles
 	}
 	if body.ObjectProvider != nil {
 		if strings.EqualFold(strings.TrimSpace(*body.ObjectProvider), config.ProviderS3) {
-			s.cfg.ObjectProvider = config.ProviderS3
+			next.ObjectProvider = config.ProviderS3
+		} else if strings.EqualFold(strings.TrimSpace(*body.ObjectProvider), config.ProviderOCI) {
+			next.ObjectProvider = config.ProviderOCI
 		} else {
-			s.cfg.ObjectProvider = config.ProviderOCI
+			jsonError(w, 400, "Invalid provider")
+			return
 		}
-		_ = s.db.SetSetting(r.Context(), "object_provider", s.cfg.ObjectProvider)
+		values["object_provider"] = next.ObjectProvider
 	}
 
+	current := s.getObject()
+	if newS3 != nil && next.ObjectProvider != config.ProviderS3 || newS3 == nil && body.ObjectProvider != nil && (current == nil || current.Provider() != next.ObjectProvider) {
+		jsonError(w, 400, "Provider configuration required")
+		return
+	}
+	if newS3 != nil {
+		old, ok := current.(*storage.S3Storage)
+		if !ok || !old.SameLocation(newS3) {
+			if n, e := s.db.CountByStorageType(r.Context(), storage.TypeOCI); e != nil || n != 0 || s.db.PendingCloud(r.Context()) {
+				jsonError(w, 409, "Move existing objects and finish pending deletes first")
+				return
+			}
+		}
+	}
+	if err := s.db.SaveSettings(r.Context(), values, nil); err != nil {
+		jsonError(w, 500, "Failed saving storage configuration")
+		return
+	}
+	s.cfgMu.Lock()
+	if newS3 != nil {
+		s.setObject(newS3)
+	}
+	s.cfg.OCIDisabled = next.OCIDisabled
+	s.cfg.ObjectProvider = next.ObjectProvider
+	s.cfg.RoutingFiles = next.RoutingFiles
+	s.cfg.RoutingImages = next.RoutingImages
+	s.cfg.RoutingVideos = next.RoutingVideos
+	s.cfg.S3AccessKeyID = next.S3AccessKeyID
+	s.cfg.S3Endpoint = next.S3Endpoint
+	s.cfg.S3FilesBucket = next.S3FilesBucket
+	s.cfg.S3ForcePathStyle = next.S3ForcePathStyle
+	s.cfg.S3ProviderPreset = next.S3ProviderPreset
+	s.cfg.S3Region = next.S3Region
+	s.cfg.S3ScreenshotsBucket = next.S3ScreenshotsBucket
+	s.cfg.S3SecretAccessKey = next.S3SecretAccessKey
+	s.cfg.S3SessionToken = next.S3SessionToken
+	s.cfg.S3VideosBucket = next.S3VideosBucket
+	s.cfg.StorageMode = next.StorageMode
+	s.cfgMu.Unlock()
 	jsonReply(w, http.StatusOK, map[string]any{
-		"mode": s.cfg.StorageMode,
+		"mode": next.StorageMode,
 		"routing": map[string]string{
-			"images": s.cfg.RoutingImages,
-			"videos": s.cfg.RoutingVideos,
-			"files":  s.cfg.RoutingFiles,
+			"images": next.RoutingImages,
+			"videos": next.RoutingVideos,
+			"files":  next.RoutingFiles,
 		},
 	})
 }

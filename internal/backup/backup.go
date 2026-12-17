@@ -100,7 +100,11 @@ func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
 	// Optional upload to private OCI/S3 backup bucket if configured
 	if h := m.ociRef.Load(); h != nil && h.Backend != nil && m.ociBucket != "" {
 		if f, err := os.Open(dest); err == nil {
-			_, upErr := h.Backend.Put(ctx, m.ociBucket, "db-backups/"+name, f, info.Size(), "application/vnd.sqlite3")
+			put := h.Backend.Put
+			if s3, ok := h.Backend.(*storage.S3Storage); ok {
+				put = s3.PutBackup
+			}
+			_, upErr := put(ctx, m.ociBucket, "db-backups/"+name, f, info.Size(), "application/vnd.sqlite3")
 			_ = f.Close()
 			if upErr != nil {
 				m.logger.Warn("oci backup upload failed", "name", name, "error", upErr)
@@ -125,13 +129,23 @@ func (m *Manager) List() ([]BackupInfo, error) {
 		}
 		return nil, err
 	}
+	active, err := os.Stat(m.db.Path())
+	if err != nil {
+		return nil, err
+	}
 	out := make([]BackupInfo, 0)
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".db") {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if parsed, err := time.Parse("claudy-20060102-150405.db", e.Name()); err != nil || parsed.Format("claudy-20060102-150405.db") != e.Name() {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
+			continue
+		}
+		if os.SameFile(info, active) {
 			continue
 		}
 		out = append(out, BackupInfo{
@@ -153,6 +167,11 @@ func (m *Manager) pruneOld() {
 	}
 	for _, old := range list[m.keepCount:] {
 		p := filepath.Join(m.backupDir, filepath.Base(old.Name))
+		info, e := os.Stat(p)
+		active, a := os.Stat(m.db.Path())
+		if e != nil || a != nil || os.SameFile(info, active) {
+			continue
+		}
 		if strings.HasPrefix(p, m.backupDir+string(filepath.Separator)) {
 			_ = os.Remove(p)
 		}

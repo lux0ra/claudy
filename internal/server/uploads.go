@@ -59,14 +59,15 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if req.Size <= 0 || req.Size > s.cfg.MaxUploadBytes() {
+	if req.Size <= 0 || req.Size > s.configSnapshot().MaxUploadBytes() {
 		jsonError(w, http.StatusRequestEntityTooLarge, "Invalid or oversized file")
 		return
 	}
 
 	// Check local SSD space including active resumable upload temp bytes
-	usage, _ := s.db.StorageUsage(r.Context())
-	if err := s.local.CheckSpace(req.Size, usage.LocalPhysicalBytes+usage.TempUploadBytes); err != nil {
+	s.spaceMu.Lock()
+	defer s.spaceMu.Unlock()
+	if err := s.checkReservation(r.Context(), req.Size); err != nil {
 		jsonError(w, http.StatusInsufficientStorage, "Insufficient storage space")
 		return
 	}
@@ -86,7 +87,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	retDays := s.cfg.RetentionDays
+	retDays := s.configSnapshot().RetentionDays
 	if req.RetentionDays != nil {
 		retDays = *req.RetentionDays
 		if retDays < 0 {
@@ -136,6 +137,7 @@ func (s *Server) handleResumableHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	defer s.db.LockSession(id)()
 	sess, err := s.db.GetUploadSession(r.Context(), id)
 	if err != nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -158,7 +160,13 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	release := s.uploadSlot(w)
+	if release == nil {
+		return
+	}
+	defer release()
 	id := r.PathValue("id")
+	defer s.db.LockSession(id)()
 	sess, err := s.db.GetUploadSession(r.Context(), id)
 	if err != nil {
 		jsonError(w, http.StatusNotFound, "Upload session not found")
@@ -200,12 +208,30 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.OpenFile(sess.TempPath, os.O_WRONLY, 0o600)
+	f, err := s.local.OpenTemp(sess.TempPath, os.O_WRONLY)
 	if err != nil {
 		jsonError(w, http.StatusGone, "Upload temp file missing")
 		return
 	}
 	defer f.Close()
+	info, e := f.Stat()
+	if e != nil || info.Size() < offset {
+		jsonError(w, 409, "Upload buffer incomplete")
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = f.Truncate(offset)
+		}
+	}()
+	s.spaceMu.Lock()
+	e = s.checkReservation(r.Context(), 0)
+	s.spaceMu.Unlock()
+	if e != nil {
+		jsonError(w, 507, "Insufficient storage space")
+		return
+	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		jsonError(w, http.StatusInternalServerError, "Seek failed")
 		return
@@ -225,6 +251,12 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.cfg.SyncUploads {
+		if e := f.Sync(); e != nil {
+			jsonError(w, 500, "Sync failed")
+			return
+		}
+	}
 	newOffset := offset + written
 	advanced, err := s.db.AdvanceUploadSession(r.Context(), id, offset, newOffset)
 	if err != nil || !advanced {
@@ -233,6 +265,7 @@ func (s *Server) handleResumablePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	committed = true
 	if s.analytics != nil {
 		s.analytics.AddBytesIn(written)
 	}
@@ -250,7 +283,13 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	release := s.uploadSlot(w)
+	if release == nil {
+		return
+	}
+	defer release()
 	id := r.PathValue("id")
+	defer s.db.LockSession(id)()
 	sess, err := s.db.GetUploadSession(r.Context(), id)
 	if err != nil {
 		jsonError(w, http.StatusNotFound, "Upload session not found")
@@ -258,6 +297,10 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	}
 	if sess.OwnerHash != owner {
 		jsonError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if time.Now().After(sess.ExpiresAt) {
+		jsonError(w, 410, "Upload session expired")
 		return
 	}
 	if sess.UploadedBytes != sess.TotalSize {
@@ -269,7 +312,7 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusGone, "Invalid upload buffer path")
 		return
 	}
-	f, err := os.Open(sess.TempPath)
+	f, err := s.local.OpenTemp(sess.TempPath, os.O_RDONLY)
 	if err != nil {
 		jsonError(w, http.StatusGone, "Upload temp file missing")
 		return
@@ -293,9 +336,14 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 
 	detected := storage.DetectAnyFormat(headBuf, sess.OriginalName)
+	if actualSize > s.typeLimit(detected) {
+		jsonError(w, 413, "File exceeds type limit")
+		return
+	}
 	useLocal := s.resolveUseLocal(detected, sess.StorageTarget)
 
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{
+		SessionID:     id,
 		TempPath:      sess.TempPath,
 		OriginalName:  sess.OriginalName,
 		Size:          actualSize,
@@ -311,7 +359,6 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	_ = s.db.DeleteUploadSession(r.Context(), id)
 	if s.analytics != nil {
 		s.analytics.IncUpload()
 	}
@@ -336,6 +383,7 @@ func (s *Server) handleResumableDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	defer s.db.LockSession(id)()
 	sess, err := s.db.GetUploadSession(r.Context(), id)
 	if err != nil {
 		jsonError(w, http.StatusNotFound, "Upload session not found")

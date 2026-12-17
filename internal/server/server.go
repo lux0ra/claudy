@@ -36,26 +36,31 @@ import (
 )
 
 type Server struct {
-	cfgMu            sync.RWMutex
-	cfg              config.Config
-	db               *db.DB
-	local            *storage.LocalStorage
-	objectRef        atomic.Pointer[storage.ObjectHolder]
-	auth             *auth.Manager
-	stats            *sysstats.Collector
-	cleaner          *cleaner.Cleaner
-	media            *media.Processor
-	analytics        *analytics.Tracker
-	backups          *backup.Manager
-	logger           *slog.Logger
-	webFS            fs.FS
-	indexHTML        string
-	indexPrefix      string
-	indexSuffix      string
-	indexHasMarker   bool
-	indexPlainBytes  []byte
-	metaCache        *metaCache
-	ociLifecycleWarn atomic.Bool
+	background          context.Context
+	imports             sync.WaitGroup
+	setupMu             sync.Mutex
+	spaceMu             sync.Mutex
+	reserved, unwritten int64
+	cfgMu               sync.RWMutex
+	cfg                 config.Config
+	db                  *db.DB
+	local               *storage.LocalStorage
+	objectRef           atomic.Pointer[storage.ObjectHolder]
+	auth                *auth.Manager
+	stats               *sysstats.Collector
+	cleaner             *cleaner.Cleaner
+	media               *media.Processor
+	analytics           *analytics.Tracker
+	backups             *backup.Manager
+	logger              *slog.Logger
+	webFS               fs.FS
+	indexHTML           string
+	indexPrefix         string
+	indexSuffix         string
+	indexHasMarker      bool
+	indexPlainBytes     []byte
+	metaCache           *metaCache
+	ociLifecycleWarn    atomic.Bool
 
 	uploadSem       chan struct{}
 	uploadLimit     *ratelimit.Limiter
@@ -65,6 +70,7 @@ type Server struct {
 }
 
 type Dependencies struct {
+	Background       context.Context
 	Config           config.Config
 	DB               *db.DB
 	Local            *storage.LocalStorage
@@ -81,7 +87,11 @@ type Dependencies struct {
 }
 
 func New(deps Dependencies) *Server {
+	if deps.Background == nil {
+		deps.Background = context.Background()
+	}
 	s := &Server{
+		background:      deps.Background,
 		cfg:             deps.Config,
 		db:              deps.DB,
 		local:           deps.Local,
@@ -103,6 +113,9 @@ func New(deps Dependencies) *Server {
 	s.setObject(deps.OCI)
 	s.ociLifecycleWarn.Store(deps.OCILifecycleWarn)
 
+	if deps.Cleaner != nil {
+		deps.Cleaner.Invalidate = s.metaCache.Invalidate
+	}
 	if deps.Media != nil {
 		deps.Media.SetOnUpdate(s.metaCache.Invalidate)
 	}
@@ -165,7 +178,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/files/{id}", s.requireAdminCSRF(s.handleAdminDeleteFile))
 	mux.HandleFunc("POST /api/admin/files/{id}/move", s.requireAdminCSRF(s.handleAdminMoveFile))
 	mux.HandleFunc("POST /api/admin/files/bulk", s.requireAdminCSRF(s.handleAdminBulkFiles))
-	mux.HandleFunc("POST /api/admin/files/zip", s.requireAdminCSRF(s.handleAdminZipFiles))
+	mux.HandleFunc("POST /api/admin/files/zip", s.zipDownload)
 	mux.HandleFunc("POST /api/admin/upload", s.requireAdminCSRF(s.handleAdminUpload))
 	mux.HandleFunc("POST /api/admin/notes", s.requireAdminCSRF(s.handleAdminCreateNote))
 	mux.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
@@ -328,6 +341,11 @@ func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	return n, err
 }
 
+func (s *Server) configSnapshot() config.Config {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
 func (s *Server) getObject() storage.ObjectBackend {
 	h := s.objectRef.Load()
 	if h == nil {
@@ -344,6 +362,8 @@ func (s *Server) setObject(b storage.ObjectBackend) {
 	}
 	if s.cleaner != nil {
 		s.cleaner.SetObjectBackend(b)
+	} else if s.db != nil && s.local != nil {
+		s.db.SetDestinations(s.local.BaseDir(), b)
 	}
 	if s.media != nil {
 		s.media.SetObjectBackend(b)
@@ -429,10 +449,21 @@ func (s *Server) checkUploadAuth(ctx context.Context, rawToken string) bool {
 	if tok.ExpiresAt != nil && time.Now().UTC().After(*tok.ExpiresAt) {
 		return false
 	}
-	if !strings.Contains(tok.Scopes, "upload") && !strings.Contains(tok.Scopes, "admin") {
+	allowed := false
+	for scope := range strings.FieldsFuncSeq(tok.Scopes, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
+		if scope == "upload" || scope == "admin" {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
 		return false
 	}
-	go s.db.TouchAPIToken(context.Background(), tok.ID)
+	if tok.LastUsedAt == nil || time.Since(*tok.LastUsedAt) > time.Minute {
+		touch, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		s.db.TouchAPIToken(touch, tok.ID)
+	}
 	return true
 }
 
@@ -450,6 +481,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 type finalizeInput struct {
+	SessionID     string
 	TempPath      string
 	OriginalName  string
 	Size          int64
@@ -480,6 +512,17 @@ func (s *Server) generateUniqueID(ctx context.Context) (string, error) {
 }
 
 func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput) (db.FileRecord, error) {
+	defer s.db.BeginObject()()
+	defer s.db.LockBlob(in.SHA256)()
+	if err := ctx.Err(); err != nil {
+		return db.FileRecord{}, err
+	}
+	mode := s.configSnapshot().StorageMode
+	if mode == config.ModeLocal {
+		in.UseLocal = true
+	} else if mode == config.ModeObject {
+		in.UseLocal = false
+	}
 	id, err := s.generateUniqueID(ctx)
 	if err != nil {
 		return db.FileRecord{}, err
@@ -508,20 +551,20 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		if existingBlob, err := s.db.FindBlob(ctx, in.SHA256, targetStorage); err == nil && existingBlob.Size == in.Size {
 			// Verify physical object still exists before deduplicating
 			var headErr error
+			var head storage.ObjectMeta
 			if targetStorage == storage.TypeLocal {
-				_, headErr = s.local.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
+				head, headErr = s.local.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
 			} else if obj := s.getObject(); obj != nil {
-				_, headErr = obj.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
+				head, headErr = obj.Head(ctx, existingBlob.Bucket, existingBlob.Filename)
 			} else {
 				headErr = storage.ErrNotFound
 			}
-			if headErr == nil {
+			if headErr == nil && head.Size == in.Size {
 				storagePath = existingBlob.StoragePath
 				bucket = existingBlob.Bucket
 				storedFilename = existingBlob.Filename
 				etag = `"` + in.SHA256[:24] + `"`
 				deduped = true
-				s.local.RemoveTempFile(in.TempPath)
 			}
 		}
 	}
@@ -529,6 +572,13 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 	if !deduped {
 		bucket = in.Detected.Bucket
 		storedFilename = filename
+		defer s.db.LockTarget(filename)()
+		if s.db.Pending(ctx, bucket, filename) {
+			return db.FileRecord{}, errors.New("target pending deletion")
+		}
+		if refs, e := s.db.CountBlobRefs(ctx, targetStorage, bucket+"/"+filename); e != nil || refs != 0 {
+			return db.FileRecord{}, errors.New("target unavailable")
+		}
 		if targetStorage == storage.TypeLocal {
 			relPath, meta, err := s.local.CommitTempFile(in.TempPath, bucket, storedFilename)
 			if err != nil {
@@ -539,16 +589,15 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		} else {
 			obj := s.getObject()
 			if obj == nil {
-				s.local.RemoveTempFile(in.TempPath)
 				return db.FileRecord{}, errors.New("object storage is not configured")
 			}
-			f, err := os.Open(in.TempPath)
+			f, err := s.local.OpenTemp(in.TempPath, os.O_RDONLY)
 			if err != nil {
 				return db.FileRecord{}, err
 			}
 			meta, putErr := obj.Put(ctx, bucket, storedFilename, f, in.Size, in.Detected.MIME)
 			_ = f.Close()
-			s.local.RemoveTempFile(in.TempPath)
+
 			if putErr != nil {
 				return db.FileRecord{}, putErr
 			}
@@ -556,17 +605,6 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 			etag = meta.ETag
 		}
 
-		if in.SHA256 != "" {
-			_ = s.db.UpsertBlob(ctx, db.BlobRecord{
-				SHA256:      in.SHA256,
-				StorageType: targetStorage,
-				StoragePath: storagePath,
-				Bucket:      bucket,
-				Filename:    storedFilename,
-				Size:        in.Size,
-				CreatedAt:   time.Now().UTC(),
-			})
-		}
 	}
 
 	now := time.Now().UTC()
@@ -600,29 +638,36 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		Language:     lang,
 		IsNote:       in.IsNote,
 	}
-	if err := s.db.InsertFile(ctx, rec); err != nil {
+	s.spaceMu.Lock()
+	err = s.db.CommitFile(ctx, rec, in.SessionID)
+	s.spaceMu.Unlock()
+	if err != nil {
+		if !deduped {
+			s.compensate(rec, in)
+		}
 		return db.FileRecord{}, err
 	}
+	s.local.RemoveTempFile(in.TempPath)
 	s.metaCache.Set(rec)
 	return rec, nil
 }
 
 func (s *Server) uploadResponse(rec db.FileRecord) map[string]any {
 	shortDirect := s.shortDirectURL(rec)
-	viewURL := s.cfg.BaseURL + "/" + rec.ID
+	viewURL := s.configSnapshot().BaseURL + "/" + rec.ID
 	return map[string]any{
-		"url":          shortDirect,
-		"raw_url":      shortDirect,
-		"view_url":     viewURL,
-		"id":           rec.ID,
-		"filename":     rec.ID + "." + rec.Ext,
+		"url":           shortDirect,
+		"raw_url":       shortDirect,
+		"view_url":      viewURL,
+		"id":            rec.ID,
+		"filename":      rec.ID + "." + rec.Ext,
 		"original_name": rec.OriginalName,
-		"size":         rec.Size,
-		"type":         rec.MIMEType,
-		"kind":         rec.Kind,
-		"storage_type": rec.StorageType,
-		"expires_at":   rec.ExpiresAt,
-		"pinned":       rec.Pinned,
+		"size":          rec.Size,
+		"type":          rec.MIMEType,
+		"kind":          rec.Kind,
+		"storage_type":  rec.StorageType,
+		"expires_at":    rec.ExpiresAt,
+		"pinned":        rec.Pinned,
 	}
 }
 
@@ -631,7 +676,7 @@ func (s *Server) shortDirectURL(rec db.FileRecord) string {
 	if ext == "" {
 		ext = storage.SanitizeExt(rec.Filename)
 	}
-	return s.cfg.BaseURL + "/" + rec.ID + "." + ext
+	return s.configSnapshot().BaseURL + "/" + rec.ID + "." + ext
 }
 
 func readCappedFormField(r io.Reader, maxLen int) (string, bool) {
@@ -651,23 +696,12 @@ func readCappedFormField(r io.Reader, maxLen int) (string, bool) {
 
 // processUpload streams multipart uploads directly to SSD temp file while hashing SHA-256 on the fly.
 func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
-	select {
-	case s.uploadSem <- struct{}{}:
-		if s.analytics != nil {
-			s.analytics.IncActiveUpload()
-		}
-		defer func() {
-			<-s.uploadSem
-			if s.analytics != nil {
-				s.analytics.DecActiveUpload()
-			}
-		}()
-	default:
-		jsonError(w, http.StatusTooManyRequests, "Too many concurrent uploads, try again shortly")
+	release := s.uploadSlot(w)
+	if release == nil {
 		return
 	}
-
-	maxAllowed := s.cfg.MaxUploadBytes()
+	defer release()
+	maxAllowed := s.configSnapshot().MaxUploadBytes()
 	r.Body = http.MaxBytesReader(w, r.Body, maxAllowed+2<<20)
 	defer r.Body.Close()
 
@@ -678,7 +712,7 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	storageOverride := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("storage")))
-	retDays := s.cfg.RetentionDays
+	retDays := s.configSnapshot().RetentionDays
 	if qRet := strings.TrimSpace(r.URL.Query().Get("retention_days")); qRet != "" {
 		if v, err := strconv.Atoi(qRet); err == nil && v >= 0 {
 			retDays = v
@@ -759,20 +793,13 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	detected := storage.DetectAnyFormat(headBuf, origName)
-	typeLimit := s.cfg.MaxFileSizeBytes
-	if detected.IsImage {
-		typeLimit = s.cfg.MaxImageSizeBytes
-	} else if detected.IsVideo {
-		typeLimit = s.cfg.MaxVideoSizeBytes
-	}
-
-	usage, _ := s.db.StorageUsage(r.Context())
-	if err := s.local.CheckSpace(0, usage.LocalPhysicalBytes+usage.TempUploadBytes); err != nil {
-		s.logger.Warn("upload rejected: insufficient disk space", "error", err)
-		jsonError(w, http.StatusInsufficientStorage, "Insufficient storage space")
+	typeLimit := s.typeLimit(detected)
+	reservation := &diskReservation{s: s}
+	defer reservation.release()
+	if err := reservation.grow(r.Context(), int64(hn)); err != nil {
+		jsonError(w, 507, "Insufficient storage space")
 		return
 	}
-
 	tmpFile, err := s.local.CreateTempFile()
 	if err != nil {
 		s.logger.Error("create temp file failed", "error", err)
@@ -784,13 +811,13 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		_ = tmpFile.Close()
 		if removeTmp {
-			_ = os.Remove(tmpPath)
+			s.local.RemoveTempFile(tmpPath)
 		}
 	}()
 
 	hasher := sha256.New()
 	bw := storage.BufWriterPool.Get().(*bufio.Writer)
-	bw.Reset(tmpFile)
+	bw.Reset(reservation.writer(tmpFile))
 	_, _ = hasher.Write(headBuf)
 	_, writeErr := bw.Write(headBuf)
 	written := int64(hn)
@@ -812,6 +839,9 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 				written += int64(nr)
 				if written > typeLimit {
 					tooLarge = true
+					break
+				}
+				if writeErr = reservation.grow(r.Context(), written); writeErr != nil {
 					break
 				}
 				_, _ = hasher.Write(buf[:nr])
@@ -849,6 +879,10 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Upload interrupted")
 		return
 	}
+	if errors.Is(writeErr, storage.ErrInsufficientSpace) {
+		jsonError(w, 507, "Insufficient storage space")
+		return
+	}
 	if writeErr != nil {
 		jsonError(w, http.StatusInternalServerError, "Storage write failed")
 		return
@@ -870,13 +904,6 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 
 	// Determine target storage according to STORAGE_MODE (local | object | hybrid) & routing rules
 	useLocal := s.resolveUseLocal(detected, storageOverride)
-
-	if useLocal {
-		if err := s.local.CheckSpace(written, usage.LocalPhysicalBytes+usage.TempUploadBytes); err != nil {
-			jsonError(w, http.StatusInsufficientStorage, "Insufficient storage space")
-			return
-		}
-	}
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{
@@ -967,6 +994,7 @@ func (s *Server) lookupFileByID(ctx context.Context, id string) (db.FileRecord, 
 	if err != nil {
 		return db.FileRecord{}, err
 	}
+
 	s.metaCache.Set(rec)
 	return rec, nil
 }
@@ -1040,6 +1068,10 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 		}
 	}
 
+	if s.db.Pending(r.Context(), bucket, name) {
+		http.NotFound(w, r)
+		return
+	}
 	if _, err := s.local.Head(r.Context(), bucket, name); err == nil {
 		fmtInfo, _ := storage.FormatFromHint("", name)
 		s.serveFromLocal(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext))
@@ -1228,7 +1260,7 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 			s.analytics.RecordView(rec.ID)
 		}
 		directURL := s.shortDirectURL(rec)
-		viewURL := s.cfg.BaseURL + "/" + rec.ID
+		viewURL := s.configSnapshot().BaseURL + "/" + rec.ID
 		title := html.EscapeString(rec.OriginalName)
 		desc := html.EscapeString(fmt.Sprintf("%s • %s", rec.MIMEType, formatBytes(rec.Size)))
 
@@ -1275,14 +1307,15 @@ func (s *Server) handleFileThumb(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	p, err := s.local.SafeThumbPath(rec.ThumbPath)
+	f, err := s.local.OpenThumb(rec.ThumbPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
-	http.ServeFile(w, r, p)
+	defer f.Close()
+	http.ServeContent(w, r, rec.ThumbPath, time.Time{}, f)
 }
 
 func (s *Server) handleFileText(w http.ResponseWriter, r *http.Request) {
@@ -1428,3 +1461,20 @@ func jsonReply(w http.ResponseWriter, status int, val any) {
 func jsonError(w http.ResponseWriter, status int, msg string) {
 	jsonReply(w, status, map[string]string{"error": msg})
 }
+
+func (s *Server) compensate(rec db.FileRecord, in finalizeInput) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if rec.StorageType == storage.TypeLocal && in.SessionID != "" && s.local.RestoreTemp(rec.Bucket, rec.Filename, in.TempPath) == nil {
+		return
+	}
+	if err := s.db.QueueDelete(ctx, rec); err != nil {
+		s.logger.Error("cannot queue rollback", "error", err)
+		return
+	}
+	if err := cleaner.DeletePhysical(ctx, s.db, s.local, s.getObject(), rec); err != nil {
+		s.logger.Error("upload rollback pending", "error", err)
+	}
+}
+
+func (s *Server) WaitImports() { s.imports.Wait() }

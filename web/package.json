@@ -1,14 +1,14 @@
 {
   "name": "claudy-web",
   "private": true,
-  "version": "2.1.2",
+  "version": "2.2.1",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/markdown.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

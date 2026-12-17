@@ -645,9 +645,166 @@ func TestPublicInfoAndSetupWizardSecurity(t *testing.T) {
 	if upRes.StatusCode != 200 {
 		t.Fatalf("expected 200 upload in local mode, got %d", upRes.StatusCode)
 	}
+	tok, e := database.FindAPITokenByHash(t.Context(), auth.HashToken(compData.UploadToken))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = database.RevokeAPIToken(t.Context(), tok.ID); e != nil {
+		t.Fatal(e)
+	}
+	revoked := multipartUpload(t, ts.URL+"/api/upload", compData.UploadToken, "revoked.png", samplePNG)
+	defer revoked.Body.Close()
+	if revoked.StatusCode != 401 {
+		t.Fatal("revoked initial token accepted")
+	}
 }
 
 func jsonInt(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestConcurrentChunksAndReservations(t *testing.T) {
+	const size = 128 << 10
+	env := newTestEnv(t, 3, size)
+	init := func(want int) string {
+		req, _ := http.NewRequest("POST", env.ts.URL+"/api/uploads", strings.NewReader(`{"filename":"clip.bin","size":131072}`))
+		req.Header.Set("X-Upload-Token", env.cfg.UploadToken)
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("init: %d want %d", res.StatusCode, want)
+		}
+		var out struct{ ID string }
+		json.NewDecoder(res.Body).Decode(&out)
+		return out.ID
+	}
+	id := init(201)
+	init(507)
+	uri := env.ts.URL + "/api/uploads/" + id
+	type result struct {
+		value  byte
+		status int
+	}
+	race := func(method, url string) []result {
+		start := make(chan struct{})
+		done := make(chan result, 2)
+		for _, v := range []byte{1, 2} {
+			go func() {
+				var data []byte
+				if method == "PATCH" {
+					data = bytes.Repeat([]byte{v}, size)
+				}
+				req, _ := http.NewRequest(method, url, bytes.NewReader(data))
+				req.Header.Set("X-Upload-Token", env.cfg.UploadToken)
+				req.Header.Set("Upload-Offset", "0")
+				<-start
+				res, e := http.DefaultClient.Do(req)
+				if e != nil {
+					done <- result{v, 0}
+					return
+				}
+				res.Body.Close()
+				done <- result{v, res.StatusCode}
+			}()
+		}
+		close(start)
+		a, b := <-done, <-done
+		if b.status == 200 {
+			a, b = b, a
+		}
+		return []result{a, b}
+	}
+	r := race("PATCH", uri)
+	if r[0].status != 200 || r[1].status != 409 {
+		t.Fatalf("chunk results %v", r)
+	}
+	sess, e := env.db.GetUploadSession(t.Context(), id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, e := os.ReadFile(sess.TempPath)
+	if e != nil || !bytes.Equal(data, bytes.Repeat([]byte{r[0].value}, size)) {
+		t.Fatal("losing writer changed accepted chunk")
+	}
+	r = race("POST", uri+"/complete")
+	if r[0].status != 200 || r[1].status != 404 {
+		t.Fatalf("completion results %v", r)
+	}
+}
+func TestNativeZipCSRF(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	cookies, csrf := loginAdmin(t, env)
+	up := multipartUpload(t, env.ts.URL+"/api/upload", env.cfg.UploadToken, "abc.png", samplePNG)
+	var out struct{ ID string }
+	json.NewDecoder(up.Body).Decode(&out)
+	up.Body.Close()
+	for token, want := range map[string]int{"invalid": 403, csrf: 200} {
+		req, _ := http.NewRequest("POST", env.ts.URL+"/api/admin/files/zip", strings.NewReader("csrf="+token+"&id="+out.ID))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		data, e := io.ReadAll(res.Body)
+		res.Body.Close()
+		if e != nil || res.StatusCode != want {
+			t.Fatalf("ZIP status %d, want %d", res.StatusCode, want)
+		}
+		if want == 200 {
+			if _, e := zip.NewReader(bytes.NewReader(data), int64(len(data))); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+}
+
+func TestPendingDeleteBlocksLegacyAndImport(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	up := multipartUpload(t, env.ts.URL+"/api/upload", env.cfg.UploadToken, "abc.png", samplePNG)
+	var out struct{ ID string }
+	json.NewDecoder(up.Body).Decode(&out)
+	up.Body.Close()
+	f, unused, e := env.db.RemoveRecord(t.Context(), out.ID, false)
+	if e != nil || !unused {
+		t.Fatal(e)
+	}
+	cl := cleaner.New(env.db, env.local, nil, 30, time.Hour, slog.Default())
+	if added, e := cl.SyncExistingFiles(t.Context()); e != nil || added != 0 {
+		t.Fatal("reimported pending file")
+	}
+	res, e := http.Get(env.ts.URL + "/raw/" + f.Bucket + "/" + f.Filename)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatalf("legacy URL returned %d", res.StatusCode)
+	}
+}
+func TestRejectedStorageChangeIsAtomic(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	cookies, csrf := loginAdmin(t, env)
+	req, _ := http.NewRequest("PATCH", env.ts.URL+"/api/admin/storage", strings.NewReader(`{"mode":"invalid","s3":{"provider_preset":"custom","endpoint":"https://example.com","region":"us-east-1","access_key_id":"test","secret_access_key":"test","screenshots_bucket":"images"}}`))
+	req.Header.Set(auth.CSRFHeaderName, csrf)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	res, e := http.DefaultClient.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	res.Body.Close()
+	if res.StatusCode != 400 {
+		t.Fatalf("status: %d", res.StatusCode)
+	}
+	if _, ok, e := env.db.GetSetting(t.Context(), "object_provider"); ok || e != nil {
+		t.Fatal("partial settings persisted")
+	}
 }

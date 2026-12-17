@@ -2,6 +2,7 @@ package cleaner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 )
 
 type Cleaner struct {
+	Invalidate    func(string)
 	db            *db.DB
 	local         *storage.LocalStorage
 	ociRef        atomic.Pointer[storage.ObjectHolder]
@@ -35,6 +37,7 @@ func New(database *db.DB, local *storage.LocalStorage, oci storage.ObjectBackend
 }
 
 func (c *Cleaner) SetObjectBackend(b storage.ObjectBackend) {
+	c.db.SetDestinations(c.local.BaseDir(), b)
 	if b == nil {
 		c.ociRef.Store(nil)
 		return
@@ -87,14 +90,30 @@ func (c *Cleaner) cleanExpiredSessions(ctx context.Context) {
 		return
 	}
 	for _, s := range sessions {
+		unlock := c.db.LockSession(s.ID)
 		c.local.RemoveTempFile(s.TempPath)
 		_ = c.db.DeleteUploadSession(ctx, s.ID)
+		unlock()
 	}
 	c.logger.Info("cleaned expired resumable upload sessions", "count", len(sessions))
 }
 
 func (c *Cleaner) cleanExpired(ctx context.Context) {
 	// Per-file expires_at cleanup always runs, even when global RETENTION_DAYS is 0.
+	pending, e := c.db.PendingDeletes(ctx)
+	if e != nil {
+		c.logger.Warn("pending deletes unavailable", "error", e)
+	}
+	for _, f := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		done := c.db.BeginObject()
+		if err := DeletePhysical(ctx, c.db, c.local, c.getObject(), f); err != nil {
+			c.logger.Warn("delete retry failed", "error", err)
+		}
+		done()
+	}
 	expired, err := c.db.ListExpired(ctx, time.Now().UTC(), 100)
 	if err != nil {
 		c.logger.Warn("list expired files failed", "error", err)
@@ -113,27 +132,29 @@ func (c *Cleaner) cleanExpired(ctx context.Context) {
 			continue
 		}
 		// Atomically remove DB record + release blob ref inside one SQLite tx.
-		unused, err := c.db.DeleteFileAndReleaseBlob(ctx, rec.ID)
+		done := c.db.BeginObject()
+		unlock := c.db.LockRecord(rec)
+		rec, unused, err := c.db.RemoveRecord(ctx, rec.ID, true)
 		if err != nil {
+			unlock()
+			done()
+			if errors.Is(err, db.ErrNotFound) {
+				continue
+			}
 			c.logger.Warn("failed deleting expired db record", "id", rec.ID, "error", err)
 			continue
 		}
+		if c.Invalidate != nil {
+			c.Invalidate(rec.ID)
+		}
 		c.local.DeleteThumb(rec.ThumbPath)
-
 		if unused {
-			var delErr error
-			switch rec.StorageType {
-			case storage.TypeLocal:
-				delErr = c.local.Delete(ctx, rec.Bucket, rec.Filename)
-			case storage.TypeOCI:
-				if obj := c.getObject(); obj != nil {
-					delErr = obj.Delete(ctx, rec.Bucket, rec.Filename)
-				}
-			}
-			if delErr != nil {
-				c.logger.Warn("failed deleting expired object", "id", rec.ID, "storage", rec.StorageType, "error", delErr)
+			if err := DeletePhysical(ctx, c.db, c.local, c.getObject(), rec); err != nil {
+				c.logger.Warn("expired object pending deletion", "error", err)
 			}
 		}
+		unlock()
+		done()
 		deleted++
 	}
 	if deleted > 0 {
@@ -144,12 +165,19 @@ func (c *Cleaner) cleanExpired(ctx context.Context) {
 // SyncExistingFiles recovers metadata for pre-existing files in OCI buckets and local SSD into SQLite.
 // It never deletes, modifies, or assigns new expiration dates to existing files.
 func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
+	defer c.db.BeginObject()()
 	added := 0
+	var firstErr error
+	record := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 
 	for _, bucket := range []string{"screenshots", "videos", "files"} {
-		dir := filepath.Join(c.local.BaseDir(), bucket)
-		entries, err := os.ReadDir(dir)
+		entries, err := c.local.ReadBucket(bucket)
 		if err != nil {
+			record(err)
 			continue
 		}
 		for _, entry := range entries {
@@ -183,45 +211,55 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 				StorageType:  storage.TypeLocal,
 				StoragePath:  filepath.Join(bucket, entry.Name()),
 			}
-			if err := c.db.InsertFile(ctx, rec); err == nil {
+			if c.importExisting(ctx, rec, c.local) {
 				added++
 			}
 		}
 	}
 
 	if obj := c.getObject(); obj != nil {
-		for _, bucket := range []string{"screenshots", "videos"} {
-			objs, err := obj.ListAll(ctx, bucket)
-			if err != nil {
-				c.logger.Warn("oci backfill list failed", "bucket", bucket, "error", err)
+		seen := map[string]bool{}
+		for _, bucket := range []string{"screenshots", "videos", "files"} {
+			if ctx.Err() != nil {
+				return added, ctx.Err()
+			}
+			dest := obj.Destination(bucket)
+			if seen[dest] {
 				continue
 			}
-			for _, obj := range objs {
-				if _, err := c.db.GetByBucketAndName(ctx, bucket, obj.Name); err == nil {
+			seen[dest] = true
+			objs, err := obj.ListAll(ctx, bucket)
+			if err != nil {
+				record(err)
+				c.logger.Warn("object backfill list failed", "bucket", bucket, "error", err)
+				continue
+			}
+			for _, item := range objs {
+				if _, err := c.db.GetByBucketAndName(ctx, bucket, item.Name); err == nil {
 					continue
 				}
-				fmtInfo, ok := storage.FormatFromHint("", obj.Name)
+				fmtInfo, ok := storage.FormatFromHint("", item.Name)
 				if !ok {
 					continue
 				}
-				uploaded := obj.LastModified.UTC()
-				id := strings.TrimSuffix(obj.Name, filepath.Ext(obj.Name))
+				uploaded := item.LastModified.UTC()
+				id := strings.TrimSuffix(item.Name, filepath.Ext(item.Name))
 				rec := db.FileRecord{
 					ID:           id,
 					Bucket:       bucket,
-					Filename:     obj.Name,
+					Filename:     item.Name,
 					Ext:          fmtInfo.Ext,
 					Kind:         fmtInfo.Kind,
-					OriginalName: obj.Name,
+					OriginalName: item.Name,
 					MIMEType:     fmtInfo.MIME,
-					Size:         obj.Size,
+					Size:         item.Size,
 					UploadedAt:   uploaded,
 					ExpiresAt:    nil, // Never auto-expire legacy imported files
 					StorageType:  storage.TypeOCI,
-					StoragePath:  bucket + "/" + obj.Name,
-					ETag:         obj.ETag,
+					StoragePath:  bucket + "/" + item.Name,
+					ETag:         item.ETag,
 				}
-				if err := c.db.InsertFile(ctx, rec); err == nil {
+				if c.importExisting(ctx, rec, obj) {
 					added++
 				}
 			}
@@ -231,5 +269,65 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 	if added > 0 {
 		c.logger.Info("recovered existing file metadata into sqlite", "added", added)
 	}
-	return added, nil
+	if ctx.Err() != nil {
+		return added, ctx.Err()
+	}
+	return added, firstErr
+}
+
+// A listing may predate a concurrent move or delete. Revalidate under the
+// same filename locks as publication and cleanup before registering a file.
+func (c *Cleaner) importExisting(ctx context.Context, f db.FileRecord, b storage.Backend) bool {
+	defer c.db.LockTarget(f.Filename)()
+	defer c.db.LockRemoval(f.Filename)()
+	if c.db.Pending(ctx, f.Bucket, f.Filename) {
+		return false
+	}
+	if n, e := c.db.CountBlobRefs(ctx, f.StorageType, f.StoragePath); e != nil || n != 0 {
+		return false
+	}
+	meta, e := b.Head(ctx, f.Bucket, f.Filename)
+	if e != nil || meta.Size != f.Size {
+		return false
+	}
+	return c.db.InsertFile(ctx, f) == nil
+}
+
+// An unsuccessful removal stays queued across restarts.
+func DeletePhysical(ctx context.Context, d *db.DB, l *storage.LocalStorage, obj storage.ObjectBackend, f db.FileRecord) error {
+	defer d.LockRemoval(f.Filename)()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	actual := ""
+	if f.StorageType == storage.TypeLocal {
+		actual = "local/" + l.BaseDir() + "/" + f.Bucket
+	} else if obj != nil {
+		actual = obj.Destination(f.Bucket)
+	}
+	if err := d.VerifyDelete(ctx, f, actual); err != nil {
+		return err
+	}
+	// Never remove a path that acquired a new reference after the original request.
+	refs, err := d.CountBlobRefs(ctx, f.StorageType, f.Bucket+"/"+f.Filename)
+	if err != nil {
+		return err
+	}
+	if refs > 0 {
+		return d.FinishDelete(ctx, f)
+	}
+	switch f.StorageType {
+	case storage.TypeLocal:
+		err = l.Delete(ctx, f.Bucket, f.Filename)
+	case storage.TypeOCI:
+		if obj == nil {
+			return errors.New("object storage offline")
+		}
+		err = obj.Delete(ctx, f.Bucket, f.Filename)
+	default:
+		return storage.ErrInvalidPath
+	}
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	return d.FinishDelete(ctx, f)
 }

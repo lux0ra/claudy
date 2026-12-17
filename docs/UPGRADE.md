@@ -2,6 +2,16 @@
 
 **English** · [Русский](ru/UPGRADE.md)
 
+## Upgrading to 2.2.1
+
+Back up SQLite, configuration and media before upgrading. Schema v5 preserves v4 removal requests without a known destination. They remain hidden from import and are never automatically executed. A suspended cloud entry blocks switching destinations. Review the rows below against the original storage configuration and backups. Never infer ownership from a matching filename alone.
+
+Local storage and backups require a filesystem supporting hard links. S3 writes use conditional creation. A storage configuration change can return HTTP 409 while transfers are active. Retry after they finish.
+
+```sql
+SELECT storage_type, bucket, filename FROM pending_deletes WHERE destination = '';
+```
+
 ## Automated SQLite Backups
 
 Claudy creates daily consistent SQLite snapshots using `VACUUM INTO` followed by `PRAGMA integrity_check` in `BACKUP_DIR` (default `./data/backups`, keeping the last 7 copies).

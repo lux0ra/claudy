@@ -80,20 +80,21 @@ func (l *Limiter) Allow(key string) bool {
 }
 
 func ClientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := strings.TrimSpace(first); ip != "" {
-				return ip
-			}
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
+	}
+	if trustProxy && net.ParseIP(host).IsLoopback() {
+		for _, key := range []string{"X-Forwarded-For", "X-Real-IP"} {
+			v := r.Header.Get(key)
+			if v == "" {
+				continue
+			}
+			if ip := net.ParseIP(strings.TrimSpace(v[strings.LastIndexByte(v, ',')+1:])); ip != nil {
+				return ip.String()
+			}
+			break
+		}
 	}
 	return host
 }

@@ -219,3 +219,31 @@ func TestSetupMigrationPreservesLegacyUserWithIndependentSessionSecret(t *testin
 		t.Fatal("expected migrated session.key to persist across restarts")
 	}
 }
+
+func TestPasswordRotationBeforeServing(t *testing.T) {
+	d, e := db.Open(filepath.Join(t.TempDir(), "rotation.db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	boot := func(p string) config.Config {
+		c := config.Config{AdminPassword: p, SessionSecretFromEnv: true, SessionSecret: bytes.Repeat([]byte{7}, 32)}
+		if e := applyPersistedSettings(t.Context(), d, &c); e != nil {
+			t.Fatal(e)
+		}
+		return c
+	}
+	old := boot("first-password-abc")
+	current := boot("second-password-abc")
+	mgr := auth.NewManager("", current.AdminPassword, current.SessionSecret, false)
+	mgr.Configure("", "", current.AdminPasswordHash, nil, false)
+	if mgr.CheckAdminPassword("first-password-abc") || !mgr.CheckAdminPassword("second-password-abc") {
+		t.Fatal("password rotation failed")
+	}
+	if bytes.Equal(old.SessionSecret, current.SessionSecret) {
+		t.Fatal("old session key still active")
+	}
+	if !bytes.Equal(boot("second-password-abc").SessionSecret, current.SessionSecret) {
+		t.Fatal("unexpected session change on restart")
+	}
+}
