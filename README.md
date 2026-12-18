@@ -103,7 +103,7 @@ Claudy starts in `local` mode by default and does not initialize any cloud SDK u
 
 ## Performance & Footprint
 
-In the Linux ARM64 test, Claudy used about **8–9 MiB of cgroup memory** at idle before the first login. Argon2id temporarily raises memory use during login. [Measurement details](docs/MEMORY.md).
+In the Linux ARM64 test, Claudy used about **8–9 MiB of cgroup memory** at idle before the first login. Argon2id temporarily raises memory use during login.
 
 ## How Claudy Compares
 
