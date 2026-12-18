@@ -83,3 +83,16 @@ func TestVideoThumbnailDescriptor(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestMediaCommandIsolation(t *testing.T) {
+	t.Setenv("S3_SECRET_ACCESS_KEY", "fixture")
+	for _, name := range []string{"ffprobe", "ffmpeg"} {
+		cmd := mediaCommand(t.Context(), name, "/dev/fd/3")
+		if len(cmd.Env) != 1 || cmd.Env[0] != "LANG=C" {
+			t.Fatal("unexpected child environment")
+		}
+		if cmd.Args[1] != "-protocol_whitelist" || cmd.Args[2] != "file,pipe" || cmd.Args[3] != "-format_whitelist" {
+			t.Fatal(cmd.Args)
+		}
+	}
+}

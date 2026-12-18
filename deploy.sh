@@ -10,7 +10,7 @@ SSH_USER="${DEPLOY_USER:-ubuntu}"
 REMOTE_DIR="${DEPLOY_DIR:-~/claudy}"
 SERVICE_NAME="${DEPLOY_SERVICE:-claudy}"
 BIN_NAME="${DEPLOY_BIN:-claudy}"
-DB_FILE="${DEPLOY_DB:-./data/claudy.db}"
+DB_FILE="${DEPLOY_DB:-}"
 
 case "$ARCH" in
   amd64|arm64) ;;
@@ -48,7 +48,11 @@ scp -i "$KEY" "$BIN_NAME" "${SSH_USER}@${HOST}:${REMOTE_DIR}/${BIN_NAME}.new"
 echo "==> Creating backups, deploying, and verifying /api/health..."
 ssh -i "$KEY" "${SSH_USER}@${HOST}" "REMOTE_DIR=${REMOTE_DIR} SERVICE_NAME=${SERVICE_NAME} BIN_NAME=${BIN_NAME} DB_FILE=${DB_FILE} bash -s" <<'REMOTE'
 set -euo pipefail
-eval cd "$REMOTE_DIR"
+cd "$REMOTE_DIR"
+if [ -z "$DB_FILE" ]; then
+  DB_FILE=./data/claudy.db
+  if [ -f ./data/luxora.db ]; then DB_FILE=./data/luxora.db; fi
+fi
 umask 077
 TS=$(date +%Y%m%d_%H%M%S)
 
@@ -67,30 +71,35 @@ if [ -f "$DB_FILE" ]; then
 fi
 
 mv -f "${BIN_NAME}.new" "$BIN_NAME"
-sudo systemctl restart "$SERVICE_NAME"
-
 HEALTH_OK=0
-for i in $(seq 1 20); do
-  if curl -fsS http://127.0.0.1:8081/api/health >/dev/null 2>&1; then
-    HEALTH_OK=1
-    break
-  fi
-  sleep 1
-done
+if sudo systemctl restart "$SERVICE_NAME"; then
+  for i in $(seq 1 20); do
+    if curl --max-time 3 -fsS http://127.0.0.1:8081/api/health >/dev/null 2>&1; then
+      HEALTH_OK=1
+      break
+    fi
+    sleep 1
+  done
+fi
 
 if [ "$HEALTH_OK" -eq 1 ]; then
   echo "Health check passed!"
-  curl -fsS http://127.0.0.1:8081/api/health
-  echo
   exit 0
 fi
 
 echo "ERROR: Health check failed! Rolling back binary and SQLite database..."
 sudo journalctl -u "$SERVICE_NAME" -n 30 --no-pager || true
-sudo systemctl stop "$SERVICE_NAME" || true
+sudo systemctl stop "$SERVICE_NAME" || { echo "Cannot safely restore a live database"; exit 1; }
 if [ -f "backups/db.${TS}.db" ]; then
-  cp -f "backups/db.${TS}.db" "$DB_FILE"
-  rm -f "${DB_FILE}-wal" "${DB_FILE}-shm"
+  staged=$(mktemp "${DB_FILE}.restore.XXXXXXXX")
+  cp "backups/db.${TS}.db" "$staged"
+  if [ -f "$DB_FILE" ]; then ln "$DB_FILE" "${staged}.failed"; fi
+  for suffix in -wal -shm; do
+    if [ -f "${DB_FILE}${suffix}" ]; then
+      mv "${DB_FILE}${suffix}" "${staged}.failed${suffix}"
+    fi
+  done
+  mv -f "$staged" "$DB_FILE"
   echo "SQLite database restored from backups/db.${TS}.db"
 fi
 if [ -f "${BIN_NAME}.prev" ]; then

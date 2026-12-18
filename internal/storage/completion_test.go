@@ -4,9 +4,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestR4RejectStaleObject(t *testing.T) {
@@ -147,5 +149,52 @@ func TestInvalidListings(t *testing.T) {
 	}
 	if _, e = b.ListAll(t.Context(), "screenshots"); e == nil {
 		t.Error("invalid pagination accepted")
+	}
+}
+
+func TestS3AddressPolicy(t *testing.T) {
+	for _, test := range []struct {
+		ip, preset, host string
+		deny             bool
+	}{
+		{"127.0.0.1", "custom", "localhost", false},
+		{"127.0.0.1", "custom", "example.org", true},
+		{"10.0.0.3", "minio", "minio.lan", false},
+		{"192.168.0.2", "custom", "192.168.0.2", false},
+		{"10.0.0.3", "aws", "example.org", true},
+		{"::ffff:169.254.169.254", "minio", "minio.lan", true},
+		{"100.100.100.200", "minio", "minio.lan", true},
+		{"64:ff9b::a9fe:a9fe", "custom", "example.org", true},
+		{"168.63.129.16", "minio", "minio.lan", true},
+		{"1.1.1.1", "oci", "objectstorage.example.org", false},
+	} {
+		if blockedS3IP(netip.MustParseAddr(test.ip), test.preset, test.host) != test.deny {
+			t.Error(test)
+		}
+	}
+}
+
+func TestDownloadUsesProgressTimeout(t *testing.T) {
+	m := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "data") }))
+	defer m.Close()
+	b, e := NewS3Storage(S3Config{Endpoint: m.URL, ProviderPreset: "custom", AccessKeyID: "fixture", SecretAccessKey: "fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	b.client.Timeout = time.Nanosecond
+	res, e := b.Get(t.Context(), "files", "A11111111111.txt", GetOptions{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, ok := res.Body.(*downloadBody)
+	if !ok {
+		t.Fatal("missing progress timer")
+	}
+	if raw, e := io.ReadAll(body); e != nil || string(raw) != "data" || body.refresh.IsZero() {
+		t.Fatal(e)
+	}
+	body.Close()
+	if body.timer.Stop() {
+		t.Fatal("leaked download timer")
 	}
 }

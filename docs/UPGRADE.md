@@ -2,6 +2,16 @@
 
 **English** · [Русский](ru/UPGRADE.md)
 
+## S3 keys and session recovery
+
+Before first start, save a consistent pre-upgrade snapshot with `--backup`, the binary, configuration and media. Allow disk space for a SQLite rebuild and WAL. The first start moves stored S3 credentials to a private `.claudy-s3-*.json` file beside the database, rebuilds SQLite and truncates its WAL. Restart after resolving disk or reader conflicts. Older backups and WAL copies may contain plaintext keys. Keep them encrypted and rotate the keys when the rollback window closes.
+
+Back up the matching key file separately for each snapshot. Its name is returned by `SELECT value FROM app_settings WHERE key='s3_credentials_file'`. Retain previous files while referenced. Stop the service and set aside the old database together with its WAL and SHM before restoring. Restore the matching key file beside the database with service ownership and mode 0600. Environment credentials remain supported. For an older binary use the pre-upgrade snapshot. Rotate the session signing secret after restoring an older snapshot or binary to prevent revoked sessions becoming valid again.
+
+Logout revokes the current cookie. **Logout everywhere** revokes all admin sessions and leaves API tokens intact. Resumable uploads allow 8 open sessions per owner and 64 in total.
+
+Existing systemd installations need a unit update to pick up the installer hardening. Keep the existing service user, paths and environment file. On installations under `/home/ubuntu/macshot-go`, the service must retain access to that directory. Verify the unit, reload systemd and test both local storage and OCI after restart.
+
 ## Upgrading to 2.2.1
 
 Back up SQLite, configuration and media before upgrading. Schema v5 preserves v4 removal requests without a known destination. They remain hidden from import and are never automatically executed. A suspended cloud entry blocks switching destinations. Review the rows below against the original storage configuration and backups. Never infer ownership from a matching filename alone.

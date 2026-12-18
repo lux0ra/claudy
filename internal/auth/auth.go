@@ -51,6 +51,8 @@ const (
 var ErrHashBusy = errors.New("password hashing capacity exceeded")
 
 type Manager struct {
+	sessionMu         sync.RWMutex
+	sessions          sessionState
 	mu                sync.RWMutex
 	uploadToken       string
 	adminPassword     string
@@ -369,12 +371,20 @@ func LoadOrCreateSessionSecretFile(path string, fallback []byte) ([]byte, error)
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil, errors.New("session secret path must be a regular non-symlink file")
 		}
-		if raw, err := os.ReadFile(path); err == nil {
-			if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 32 {
-				_ = os.Chmod(path, 0o600)
-				return decoded, nil
-			}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
 		}
+		decoded, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if err != nil || len(decoded) < 32 {
+			return nil, errors.New("invalid session secret file")
+		}
+		if err = os.Chmod(path, 0600); err != nil {
+			return nil, err
+		}
+		return decoded, nil
+	} else if !os.IsNotExist(lerr) {
+		return nil, lerr
 	}
 	sec := fallback
 	if len(sec) < 32 {
@@ -414,6 +424,9 @@ func WriteSessionSecretFile(path string, secret []byte) error {
 	if _, err := f.Write([]byte(hex.EncodeToString(secret) + "\n")); err != nil {
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -421,7 +434,12 @@ func WriteSessionSecretFile(path string, secret []byte) error {
 		return err
 	}
 	cleanup = false
-	return nil
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
 }
 
 func GenerateAPIToken() (raw, prefix, hash string, err error) {
@@ -479,6 +497,8 @@ func (m *Manager) CheckAdminPasswordContext(ctx context.Context, password string
 }
 
 func (m *Manager) IssueSession(w http.ResponseWriter) (string, error) {
+	m.sessionMu.RLock()
+	defer m.sessionMu.RUnlock()
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -486,7 +506,7 @@ func (m *Manager) IssueSession(w http.ResponseWriter) (string, error) {
 	nonceHex := hex.EncodeToString(nonce[:])
 	exp := time.Now().Add(SessionTTL).Unix()
 	payload := nonceHex + "." + strconv.FormatInt(exp, 10)
-	sig := m.sign("sess:" + payload)
+	sig := m.sign(m.sessions.Epoch + "sess:" + payload)
 	val := payload + "." + sig
 
 	csrfToken := m.sign("csrf:" + nonceHex)
@@ -554,7 +574,12 @@ func (m *Manager) ValidateSession(r *http.Request) (string, bool) {
 	if !ok || expStr == "" || sig == "" || strings.IndexByte(sig, '.') >= 0 {
 		return "", false
 	}
-	expectedSig := m.signParts("sess:", nonceHex, ".", expStr)
+	m.sessionMu.RLock()
+	defer m.sessionMu.RUnlock()
+	if _, revoked := m.sessions.Revoked[nonceHex]; revoked {
+		return "", false
+	}
+	expectedSig := m.signParts(m.sessions.Epoch+"sess:", nonceHex, ".", expStr)
 	if !ConstantTimeEqual(expectedSig, sig) {
 		return "", false
 	}

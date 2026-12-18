@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"macshot-go/internal/netpolicy"
 	"net"
 	"net/http"
 	"net/netip"
@@ -110,6 +111,9 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 	}
 
 	plainHost := extractPlainHost(hostPort)
+	if ip, err := netip.ParseAddr(plainHost); err == nil && blockedS3IP(ip, cfg.ProviderPreset, plainHost) {
+		return nil, errors.New("S3 destination denied")
+	}
 	if !useHTTPS && !allowsPlainHTTP(cfg.ProviderPreset, plainHost) {
 		return nil, errors.New("S3 endpoint must use https:// for managed cloud providers")
 	}
@@ -158,7 +162,7 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 				return nil, errors.New("S3 target metadata host blocked")
 			}
 			if ip, perr := netip.ParseAddr(host); perr == nil {
-				if isBlockedMetadataAddr(ip) {
+				if blockedS3IP(ip, cfg.ProviderPreset, plainHost) {
 					return nil, errors.New("S3 target metadata IP blocked")
 				}
 				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
@@ -172,7 +176,7 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 			}
 			var chosen netip.Addr
 			for _, ip := range ips {
-				if isBlockedMetadataAddr(ip) {
+				if blockedS3IP(ip, cfg.ProviderPreset, plainHost) {
 					return nil, errors.New("S3 resolved metadata IP blocked")
 				}
 				if !chosen.IsValid() {
@@ -382,7 +386,44 @@ func (s *S3Storage) doSignedRequest(
 	if contentLength >= 0 {
 		req.ContentLength = contentLength
 	}
+	if method == http.MethodGet && key != "" {
+		// A large download may legitimately outlive the request timeout.
+		// Bound stalls independently of object size and client throughput.
+		client := *s.client
+		client.Timeout = 0
+		stream, cancel := context.WithCancel(ctx)
+		timer := time.AfterFunc(90*time.Second, cancel)
+		resp, err := client.Do(req.WithContext(stream))
+		if err != nil {
+			timer.Stop()
+			cancel()
+			return nil, err
+		}
+		resp.Body = &downloadBody{ReadCloser: resp.Body, timer: timer, cancel: cancel}
+		return resp, nil
+	}
 	return s.client.Do(req)
+}
+
+type downloadBody struct {
+	io.ReadCloser
+	timer   *time.Timer
+	cancel  context.CancelFunc
+	refresh time.Time
+}
+
+func (b *downloadBody) Read(buf []byte) (int, error) {
+	n, err := b.ReadCloser.Read(buf)
+	if now := time.Now(); n > 0 && !now.Before(b.refresh) {
+		b.timer.Reset(90 * time.Second)
+		b.refresh = now.Add(10 * time.Second)
+	}
+	return n, err
+}
+func (b *downloadBody) Close() error {
+	b.timer.Stop()
+	b.cancel()
+	return b.ReadCloser.Close()
 }
 
 func (s *S3Storage) Put(ctx context.Context, bucket, name string, r io.ReadSeeker, size int64, contentType string) (ObjectMeta, error) {
@@ -1034,14 +1075,26 @@ func validateS3ObjectKey(key string) error {
 	return nil
 }
 
-func isBlockedMetadataAddr(ip netip.Addr) bool {
+func blockedS3IP(ip netip.Addr, preset, host string) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if netpolicy.Blocked(ip) {
 		return true
 	}
-	// AWS/Oracle IMDS IPv6 fd00:ec2::254 & Alibaba Cloud IMDS 100.100.100.200
-	s := ip.String()
-	return strings.EqualFold(s, "fd00:ec2::254") || s == "100.100.100.200"
+	if !ip.IsLoopback() && !ip.IsPrivate() {
+		return false
+	}
+	// MinIO may use private DNS. Custom local endpoints must be explicit.
+	if preset == "minio" {
+		return false
+	}
+	if preset != "custom" {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return !ip.IsLoopback()
+	}
+	literal, err := netip.ParseAddr(host)
+	return err != nil || literal.Unmap() != ip
 }
 
 func isBlockedMetadataHost(hostPort string) bool {
@@ -1052,7 +1105,7 @@ func isBlockedMetadataHost(hostPort string) bool {
 		return true
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return isBlockedMetadataAddr(ip)
+		return netpolicy.Blocked(ip)
 	}
 	return false
 }

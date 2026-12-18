@@ -300,8 +300,13 @@
     }
   }
 
-  async function handleLogout() {
-    await api.logout().catch(() => {});
+  async function handleLogout(everywhere = false) {
+    try {
+      await api.logout(everywhere);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Sign out failed', 'err');
+      return;
+    }
     authenticated = false;
     files = [];
     stats = null;
@@ -671,10 +676,13 @@
               <span class="hidden sm:inline">Sync</span>
             </button>
           {/if}
+          {#if activeTab === 'settings'}
+            <button type="button" class="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onclick={() => handleLogout(true)}>Logout everywhere</button>
+          {/if}
           <ThemeToggle />
           <button
             type="button"
-            onclick={handleLogout}
+            onclick={() => handleLogout()}
             title="Sign out"
             class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           >

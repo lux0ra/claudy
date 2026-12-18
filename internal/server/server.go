@@ -253,12 +253,40 @@ func isBinaryPath(p string) bool {
 	}
 }
 
+func (s *Server) httpsBase() bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg.IsHTTPS()
+}
+
+const transferIdle = 90 * time.Second
+
+type transferBody struct {
+	io.ReadCloser
+	controller *http.ResponseController
+	remaining  int
+}
+
+func (b *transferBody) Read(p []byte) (int, error) {
+	// A trickle of individual bytes must not renew an upload indefinitely.
+	if b.remaining <= 0 {
+		_ = b.controller.SetReadDeadline(time.Now().Add(transferIdle))
+		b.remaining = 256 << 10
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= n
+	return n, err
+}
+
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if r.TLS != nil || s.httpsBase() {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 
 		p := r.URL.Path
 		if p == "/api/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -272,6 +300,9 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			start = time.Now()
 		}
 
+		if r.Body != nil && (p == "/api/upload" || p == "/api/admin/upload" || r.Method == "PATCH" && strings.HasPrefix(p, "/api/uploads/")) {
+			r.Body = &transferBody{ReadCloser: r.Body, controller: http.NewResponseController(w)}
+		}
 		var outWriter http.ResponseWriter = w
 		var gz *gzipResponseWriter
 		if r.Method == http.MethodGet &&
@@ -309,36 +340,58 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	refresh time.Time
+	status  int
+	bytes   int64
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+func (r *statusRecorder) refreshWrite() {
+	if now := time.Now(); !now.Before(r.refresh) {
+		_ = http.NewResponseController(r.ResponseWriter).SetWriteDeadline(now.Add(transferIdle))
+		r.refresh = now.Add(10 * time.Second)
+	}
+}
+
 func (r *statusRecorder) WriteHeader(code int) {
+	r.refreshWrite()
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
 
 func (r *statusRecorder) Write(p []byte) (int, error) {
+	r.refreshWrite()
 	n, err := r.ResponseWriter.Write(p)
 	r.bytes += int64(n)
 	return n, err
 }
 
 func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
-	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
-		n, err := rf.ReadFrom(src)
-		r.bytes += n
-		return n, err
+	// Keep sendfile available for ServeContent, renewing the write deadline
+	// between bounded segments without wrapping the underlying file.
+	if limited, ok := src.(*io.LimitedReader); ok {
+		if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
+			var total int64
+			for limited.N > 0 {
+				r.refreshWrite()
+				count := min(limited.N, 1<<20)
+				n, err := rf.ReadFrom(io.LimitReader(limited.R, count))
+				total += n
+				r.bytes += n
+				limited.N -= n
+				if err != nil || n < count {
+					return total, err
+				}
+			}
+			return total, nil
+		}
 	}
-	bufPtr := storage.BufferPool.Get().(*[]byte)
-	n, err := io.CopyBuffer(r.ResponseWriter, src, *bufPtr)
-	storage.BufferPool.Put(bufPtr)
-	r.bytes += n
-	return n, err
+	buf := storage.BufferPool.Get().(*[]byte)
+	defer storage.BufferPool.Put(buf)
+	return io.CopyBuffer(struct{ io.Writer }{r}, src, *buf)
 }
 
 func (s *Server) configSnapshot() config.Config {
@@ -794,6 +847,10 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 
 	detected := storage.DetectAnyFormat(headBuf, origName)
 	typeLimit := s.typeLimit(detected)
+	if int64(hn) > typeLimit {
+		jsonError(w, 413, "File exceeds type limit")
+		return
+	}
 	reservation := &diskReservation{s: s}
 	defer reservation.release()
 	if err := reservation.grow(r.Context(), int64(hn)); err != nil {
@@ -955,7 +1012,7 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Serve embedded static assets (e.g. assets/*, favicon.svg)
-	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg") {
+	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg" || clean == "theme.js") {
 		if f, err := s.webFS.Open(clean); err == nil {
 			defer f.Close()
 			if stat, err := f.Stat(); err == nil && !stat.IsDir() {
@@ -1288,6 +1345,7 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) serveIndexHTML(w http.ResponseWriter, og string) {
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)

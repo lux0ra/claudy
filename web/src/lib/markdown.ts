@@ -248,6 +248,8 @@ export function renderMarkdown(source: string): RenderedMarkdown {
       'type', 'checked', 'disabled', 'align', 'colspan', 'rowspan',
       'data-copy-idx', 'data-mermaid-idx', 'data-math-idx',
     ],
+    // These attributes hold renderer-generated array indices, never URLs.
+    ADD_URI_SAFE_ATTR: ['data-copy-idx', 'data-mermaid-idx', 'data-math-idx'],
     ALLOWED_URI_REGEXP: SAFE_URL_RE,
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'style', 'svg', 'math', 'meta', 'link', 'base'],
     ALLOW_DATA_ATTR: false,

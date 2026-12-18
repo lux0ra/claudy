@@ -237,8 +237,8 @@ export const api = {
     if (res.csrf_token) csrfToken = res.csrf_token;
     return res;
   },
-  async logout() {
-    const res = await request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' });
+  async logout(everywhere = false) {
+    const res = await request<{ authenticated: boolean }>('/api/auth/logout' + (everywhere ? '?everywhere=1' : ''), { method: 'POST' });
     csrfToken = '';
     return res;
   },

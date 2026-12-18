@@ -43,23 +43,10 @@ func main() {
 	flag.Parse()
 
 	if *backupOut != "" {
-		dbPath := os.Getenv("DB_PATH")
-		if dbPath == "" {
-			if _, err := os.Stat("./data/luxora.db"); err == nil {
-				dbPath = "./data/luxora.db"
-			} else {
-				dbPath = "./data/claudy.db"
-			}
-		}
-		database, err := db.Open(dbPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "backup open db failed: %v\n", err)
-			os.Exit(1)
-		}
-		defer database.Close()
+		dbPath := config.DatabasePath()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := database.Backup(ctx, *backupOut); err != nil {
+		if err := db.BackupExisting(ctx, dbPath, *backupOut); err != nil {
 			fmt.Fprintf(os.Stderr, "backup failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -171,6 +158,10 @@ func main() {
 	}
 
 	authMgr := auth.NewManager(cfg.UploadToken, cfg.AdminPassword, cfg.SessionSecret, cfg.IsHTTPS())
+	if err := authMgr.LoadRevocations(rootCtx, database); err != nil {
+		logger.Error("cannot load session revocations")
+		os.Exit(1)
+	}
 	authMgr.SetMaxConcurrentHashes(cfg.MaxConcurrentHashes)
 	if cfg.AdminPasswordHash != "" {
 		authMgr.Configure(cfg.UploadToken, cfg.AdminPassword, cfg.AdminPasswordHash, cfg.SessionSecret, cfg.IsHTTPS())
@@ -223,11 +214,11 @@ func main() {
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       30 * time.Minute,
-		WriteTimeout:      30 * time.Minute,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    16384,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// Streaming writes and large request bodies set rolling deadlines in middleware.
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 16384,
 	}
 
 	errCh := make(chan error, 1)
@@ -287,10 +278,14 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 		if len(fallback) < 32 {
 			fallback = cfg.SessionSecret
 		}
-		if loadedSec, secErr := auth.LoadOrCreateSessionSecretFile(cfg.SessionSecretFile, fallback); secErr == nil && len(loadedSec) >= 32 {
-			cfg.SessionSecret = loadedSec
-			if legacyDBSecret != nil {
-				_ = database.DeleteSetting(ctx, "session_secret")
+		loadedSec, secErr := auth.LoadOrCreateSessionSecretFile(cfg.SessionSecretFile, fallback)
+		if secErr != nil {
+			return fmt.Errorf("session key: %w", secErr)
+		}
+		cfg.SessionSecret = loadedSec
+		if legacyDBSecret != nil {
+			if err := database.DeleteSetting(ctx, "session_secret"); err != nil {
+				return err
 			}
 		}
 	}
@@ -397,6 +392,11 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	setIfUnset("S3_PROVIDER", "s3_provider_preset", &cfg.S3ProviderPreset)
 	setIfUnset("S3_ENDPOINT", "s3_endpoint", &cfg.S3Endpoint)
 	setIfUnset("S3_REGION", "s3_region", &cfg.S3Region)
+	if settings["s3_credentials_file"] != "" && (os.Getenv("S3_ACCESS_KEY_ID") == "" || os.Getenv("S3_SECRET_ACCESS_KEY") == "") {
+		if err := database.LoadCredentials(settings); err != nil {
+			return err
+		}
+	}
 	setIfUnset("S3_ACCESS_KEY_ID", "s3_access_key_id", &cfg.S3AccessKeyID)
 	setIfUnset("S3_SECRET_ACCESS_KEY", "s3_secret_access_key", &cfg.S3SecretAccessKey)
 	setIfUnset("S3_SESSION_TOKEN", "s3_session_token", &cfg.S3SessionToken)

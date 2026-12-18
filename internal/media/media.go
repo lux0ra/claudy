@@ -128,7 +128,11 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 			return
 		}
 		defer obj.Body.Close()
-		src = obj.Body.(*os.File)
+		var ok bool
+		src, ok = obj.Body.(*os.File)
+		if !ok || src == nil {
+			return
+		}
 	} else if job.StorageType == storage.TypeOCI {
 		obj := p.getObject()
 		if obj == nil || job.Kind != "image" {
@@ -190,7 +194,12 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 		}
 		size = info.Size()
 	}
-	_ = p.db.UpdateFileMediaInfo(jobCtx, job.FileID, w, h, duration, name, size)
+	if e := p.db.UpdateFileMediaInfo(jobCtx, job.FileID, w, h, duration, name, size); e != nil {
+		if e == db.ErrNotFound && name != "" {
+			p.local.DeleteThumb(name)
+		}
+		return
+	}
 	if p.onUpdate != nil {
 		p.onUpdate(job.FileID)
 	}
@@ -445,6 +454,15 @@ func resizeAreaFast(src image.Image, maxW int) image.Image {
 }
 
 // Pass an already confined descriptor, keeping the input seekable for MP4.
+// Only accept supported containers on the inherited descriptor. Disable
+// network and playlist protocols, and keep application credentials out of env.
+func mediaCommand(ctx context.Context, tool string, args ...string) *exec.Cmd {
+	opts := []string{"-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,webm,avi", "-max_alloc", "67108864"}
+	cmd := exec.CommandContext(ctx, tool, append(opts, args...)...)
+	cmd.Env = []string{"LANG=C"}
+	return cmd
+}
+
 func generateVideoThumb(ctx context.Context, src, out *os.File) error {
 	vctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -459,7 +477,7 @@ func generateVideoThumb(ctx context.Context, src, out *os.File) error {
 		if _, err = src.Seek(0, 0); err != nil {
 			return err
 		}
-		cmd := exec.CommandContext(vctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1", "-ss", seek, "-t", "5", "-i", "/dev/fd/3", "-an", "-sn", "-dn", "-vframes", "1", "-max_muxing_queue_size", "256", "-vf", "scale='min(480,iw)':-2", "-q:v", "5", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1")
+		cmd := mediaCommand(vctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1", "-ss", seek, "-t", "5", "-i", "/dev/fd/3", "-an", "-sn", "-dn", "-vframes", "1", "-max_muxing_queue_size", "256", "-vf", "scale='min(480,iw)':-2", "-q:v", "5", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1")
 		cmd.ExtraFiles = []*os.File{src}
 		cmd.Stdout = out
 		err = cmd.Run()
@@ -473,7 +491,7 @@ func probeDurationMs(ctx context.Context, src *os.File, hasFFprobe bool) int64 {
 	if !hasFFprobe {
 		return 0
 	}
-	cmd := exec.CommandContext(ctx, "ffprobe",
+	cmd := mediaCommand(ctx, "ffprobe",
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",

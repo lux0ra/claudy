@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"macshot-go/internal/db"
+	"macshot-go/internal/netpolicy"
 )
 
 const maxDeltaEntries = 10_000
@@ -294,18 +295,12 @@ func (t *Tracker) EvaluateAlert(localUsedBytes int64) *Alert {
 
 func isBlockedWebhookIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return !ip.IsValid() ||
-		ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified()
+	return netpolicy.Blocked(ip) || ip.IsLoopback() || ip.IsPrivate()
 }
 
 func validateWebhookURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Host == "" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())

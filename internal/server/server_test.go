@@ -808,3 +808,111 @@ func TestRejectedStorageChangeIsAtomic(t *testing.T) {
 		t.Fatal("partial settings persisted")
 	}
 }
+
+func TestLogoutReplayAndEverywhere(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	a, csrfA := loginAdmin(t, env)
+	b, csrfB := loginAdmin(t, env)
+	c, _ := loginAdmin(t, env)
+	request := func(cookies []*http.Cookie, method, path, token string, want int) {
+		t.Helper()
+		r, _ := http.NewRequest(method, env.ts.URL+path, nil)
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set(auth.CSRFHeaderName, token)
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s got %d want %d", path, res.StatusCode, want)
+		}
+	}
+	request(a, "POST", "/api/auth/logout?everywhere=1", "wrong", 403)
+	request(a, "POST", "/api/auth/logout", csrfA, 200)
+	request(a, "GET", "/api/admin/files", "", 401)
+	request(b, "GET", "/api/admin/files", "", 200)
+	restart := func(cookies []*http.Cookie) bool {
+		m := auth.NewManager("", "", env.cfg.SessionSecret, false)
+		if e := m.LoadRevocations(t.Context(), env.db); e != nil {
+			t.Fatal(e)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		return m.IsAdminRequest(r)
+	}
+	if restart(a) || !restart(b) {
+		t.Fatal("logout did not survive restart")
+	}
+	request(b, "POST", "/api/auth/logout?everywhere=1", csrfB, 200)
+	request(c, "GET", "/api/admin/files", "", 401)
+	if restart(c) {
+		t.Fatal("global logout lost")
+	}
+	fresh, _ := loginAdmin(t, env)
+	if !restart(fresh) {
+		t.Fatal("fresh session rejected")
+	}
+}
+
+func TestWebPolicyAndUploadAdmission(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	res, e := http.Get(env.ts.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	res.Body.Close()
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "script-src 'self';") || res.Header.Get("Strict-Transport-Security") == "" {
+		t.Fatal("missing SPA security policy")
+	}
+	init := func(body string, want int) {
+		t.Helper()
+		r, _ := http.NewRequest("POST", env.ts.URL+"/api/uploads", strings.NewReader(body))
+		r.Header.Set("X-Upload-Token", env.cfg.UploadToken)
+		res, e := http.DefaultClient.Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatal(res.StatusCode, want)
+		}
+	}
+	init(`{"filename":"large.png","size":10485761}`, 413)
+	for range 8 {
+		init(`{"filename":"tiny.txt","size":1}`, 201)
+	}
+	init(`{"filename":"tiny.txt","size":1}`, 429)
+	if n, _, e := env.db.Reserved(t.Context()); e != nil || n != 8 {
+		t.Fatalf("reservation %d %v", n, e)
+	}
+}
+
+func TestLargeLocalRangeAcrossDeadlineSegments(t *testing.T) {
+	env := newTestEnv(t, 2, 100<<20)
+	data := bytes.Repeat([]byte("abcd1234"), 400000)
+	res := multipartUpload(t, env.ts.URL+"/api/upload", env.cfg.UploadToken, "clip.bin", data)
+	var out struct {
+		ID, Ext  string
+		Filename string
+	}
+	if e := json.NewDecoder(res.Body).Decode(&out); e != nil {
+		t.Fatal(e)
+	}
+	res.Body.Close()
+	r, _ := http.NewRequest("GET", env.ts.URL+"/"+out.Filename, nil)
+	r.Header.Set("Range", "bytes=13-3000000")
+	res, e := http.DefaultClient.Do(r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer res.Body.Close()
+	got, e := io.ReadAll(res.Body)
+	if e != nil || res.StatusCode != 206 || !bytes.Equal(got, data[13:3000001]) {
+		t.Fatal("range mismatch", res.StatusCode, len(got), e)
+	}
+}

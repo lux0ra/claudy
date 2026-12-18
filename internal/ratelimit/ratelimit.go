@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const maxBuckets = 50_000
+
 type bucket struct {
 	tokens   float64
 	lastSeen time.Time
@@ -38,27 +40,22 @@ func New(perMinute int, burst int) *Limiter {
 }
 
 func (l *Limiter) Allow(key string) bool {
-	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
-	// Periodically evict stale entries to keep RAM minimal.
-	if now.Sub(l.lastGC) > 5*time.Minute || len(l.buckets) > 50_000 {
+	now := time.Now()
+	if now.Sub(l.lastGC) >= time.Minute {
 		for k, b := range l.buckets {
-			if now.Sub(b.lastSeen) > 10*time.Minute || len(l.buckets) > 50_000 {
+			if b.tokens+now.Sub(b.lastSeen).Seconds()*l.rate >= l.burst {
 				delete(l.buckets, k)
-				if len(l.buckets) <= 25_000 {
-					if now.Sub(l.lastGC) <= 5*time.Minute {
-						break
-					}
-				}
 			}
 		}
 		l.lastGC = now
 	}
-
 	b, ok := l.buckets[key]
 	if !ok {
+		if len(l.buckets) >= maxBuckets {
+			return false
+		}
 		l.buckets[key] = &bucket{
 			tokens:   l.burst - 1,
 			lastSeen: now,

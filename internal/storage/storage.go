@@ -407,6 +407,8 @@ func FormatFromHint(declaredMIME, filename string) (DetectedFormat, bool) {
 		return DetectedFormat{MIME: "video/mp4", Ext: "mp4", Kind: "video", Bucket: "videos", IsVideo: true}, true
 	case "mov":
 		return DetectedFormat{MIME: "video/quicktime", Ext: "mov", Kind: "video", Bucket: "videos", IsVideo: true}, true
+	case "mkv":
+		return DetectedFormat{MIME: "video/x-matroska", Ext: "mkv", Kind: "video", Bucket: "videos", IsVideo: true}, true
 	case "webm":
 		return DetectedFormat{MIME: "video/webm", Ext: "webm", Kind: "video", Bucket: "videos", IsVideo: true}, true
 	default:

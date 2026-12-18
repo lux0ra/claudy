@@ -32,3 +32,11 @@ func TestFlushFailurePreservesCounters(t *testing.T) {
 		t.Fatalf("incorrect counters %v %v", rows, e)
 	}
 }
+
+func TestWebhookSpecialAddresses(t *testing.T) {
+	for _, addr := range []string{"http://100.100.100.200", "https://[::ffff:127.0.0.1]", "http://168.63.129.16", "https://user:pass@example.org", "http://[64:ff9b::a9fe:a9fe]"} {
+		if validateWebhookURL(addr) {
+			t.Error("allowed special address", addr)
+		}
+	}
+}

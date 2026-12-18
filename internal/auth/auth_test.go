@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,16 +90,16 @@ func TestArgon2idRejectsMalformedAndExcessiveParams(t *testing.T) {
 	badHashes := []string{
 		"",
 		"not-a-hash",
-		"$argon2i$v=19$m=65536,t=3,p=1$" + saltB64 + "$" + hashB64,        // wrong variant
-		"$argon2id$v=18$m=65536,t=3,p=1$" + saltB64 + "$" + hashB64,       // wrong version
-		"$argon2id$v=19$m=1048576,t=3,p=1$" + saltB64 + "$" + hashB64,     // 1 GiB memory DoS attempt
-		"$argon2id$v=19$m=1024,t=3,p=1$" + saltB64 + "$" + hashB64,        // below min memory
-		"$argon2id$v=19$m=65536,t=100,p=1$" + saltB64 + "$" + hashB64,     // excessive iterations
-		"$argon2id$v=19$m=65536,t=3,p=16$" + saltB64 + "$" + hashB64,      // excessive threads
-		"$argon2id$v=19$m=65536,t=3,p=0$" + saltB64 + "$" + hashB64,       // zero threads
-		"$argon2id$v=19$m=65536,t=3,p=1$short$" + hashB64,                 // short salt
-		"$argon2id$v=19$m=65536,t=3,p=1$" + saltB64 + "$short",            // short hash
-		"$argon2id$v=19$m=65536,t=3,p=1$!!!invalid!!!$" + hashB64,         // bad base64
+		"$argon2i$v=19$m=65536,t=3,p=1$" + saltB64 + "$" + hashB64,    // wrong variant
+		"$argon2id$v=18$m=65536,t=3,p=1$" + saltB64 + "$" + hashB64,   // wrong version
+		"$argon2id$v=19$m=1048576,t=3,p=1$" + saltB64 + "$" + hashB64, // 1 GiB memory DoS attempt
+		"$argon2id$v=19$m=1024,t=3,p=1$" + saltB64 + "$" + hashB64,    // below min memory
+		"$argon2id$v=19$m=65536,t=100,p=1$" + saltB64 + "$" + hashB64, // excessive iterations
+		"$argon2id$v=19$m=65536,t=3,p=16$" + saltB64 + "$" + hashB64,  // excessive threads
+		"$argon2id$v=19$m=65536,t=3,p=0$" + saltB64 + "$" + hashB64,   // zero threads
+		"$argon2id$v=19$m=65536,t=3,p=1$short$" + hashB64,             // short salt
+		"$argon2id$v=19$m=65536,t=3,p=1$" + saltB64 + "$short",        // short hash
+		"$argon2id$v=19$m=65536,t=3,p=1$!!!invalid!!!$" + hashB64,     // bad base64
 		"scrypt$invalidhex$invalidhex",
 	}
 
@@ -279,5 +281,18 @@ func BenchmarkArgon2idVerify(b *testing.B) {
 		if !VerifyPassword(h, pw) {
 			b.Fatal("verify failed")
 		}
+	}
+}
+
+func TestDamagedSessionKeyPreserved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.key")
+	if e := os.WriteFile(path, []byte("invalid"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := LoadOrCreateSessionSecretFile(path, nil); e == nil {
+		t.Fatal("invalid key accepted")
+	}
+	if raw, e := os.ReadFile(path); e != nil || string(raw) != "invalid" {
+		t.Fatal("key was replaced")
 	}
 }

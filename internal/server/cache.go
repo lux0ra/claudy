@@ -80,6 +80,8 @@ type gzipResponseWriter struct {
 	compressing bool
 }
 
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
 func (g *gzipResponseWriter) WriteHeader(code int) {
 	if g.wroteHeader {
 		return

@@ -79,6 +79,18 @@ RestartSec=5
 TimeoutStopSec=25
 NoNewPrivileges=true
 PrivateTmp=true
+UMask=0077
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
 LimitNOFILE=65536
 
 [Install]

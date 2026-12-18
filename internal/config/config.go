@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,6 +103,16 @@ type Config struct {
 // Load reads configuration from environment variables.
 // If required credentials are absent, Claudy enters SetupMode (protected by a one-time SetupToken)
 // unless setup was already completed and persisted in SQLite.
+func DatabasePath() string {
+	if path := strings.TrimSpace(os.Getenv("DB_PATH")); path != "" {
+		return path
+	}
+	if _, err := os.Stat("./data/luxora.db"); err == nil {
+		return "./data/luxora.db"
+	}
+	return "./data/claudy.db"
+}
+
 func Load() (Config, error) {
 	cfg := Config{
 		ListenAddr:             envStr("LISTEN_ADDR", "127.0.0.1:8081"),
@@ -111,7 +122,7 @@ func Load() (Config, error) {
 		AdminPasswordHash:      strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
 		SessionSecretFile:      strings.TrimSpace(os.Getenv("SESSION_SECRET_FILE")),
 		SetupToken:             strings.TrimSpace(os.Getenv("SETUP_TOKEN")),
-		DBPath:                 envStr("DB_PATH", "./data/claudy.db"),
+		DBPath:                 DatabasePath(),
 		LocalStorageDir:        envStr("LOCAL_STORAGE_DIR", "./data/files"),
 		BackupDir:              envStr("BACKUP_DIR", "./data/backups"),
 		LocalStorageLimitBytes: 30 << 30, // 30 GiB
@@ -160,13 +171,6 @@ func Load() (Config, error) {
 		TrustProxyHeaders:      envBool("TRUST_PROXY_HEADERS", true),
 		LogFormat:              strings.ToLower(envStr("LOG_FORMAT", "json")),
 		SourceURL:              strings.TrimSpace(os.Getenv("SOURCE_URL")),
-	}
-
-	// Preserve existing ./data/luxora.db path automatically if DB_PATH is unset and luxora.db exists
-	if os.Getenv("DB_PATH") == "" {
-		if _, err := os.Stat("./data/luxora.db"); err == nil {
-			cfg.DBPath = "./data/luxora.db"
-		}
 	}
 
 	if cfg.OCIFilesBucket == "" {
@@ -266,14 +270,23 @@ func Load() (Config, error) {
 	if abs, err := filepath.Abs(cfg.LocalStorageDir); err == nil {
 		cfg.LocalStorageDir = abs
 	}
-	if abs, err := filepath.Abs(cfg.DBPath); err == nil {
+	if abs, err := filepath.Abs(cfg.DBPath); err == nil && !strings.HasPrefix(cfg.DBPath, "file:") && cfg.DBPath != ":memory:" {
 		cfg.DBPath = abs
 	}
 	if abs, err := filepath.Abs(cfg.BackupDir); err == nil {
 		cfg.BackupDir = abs
 	}
 	if cfg.SessionSecretFile == "" {
-		cfg.SessionSecretFile = filepath.Join(filepath.Dir(cfg.DBPath), "session.key")
+		path := cfg.DBPath
+		if strings.HasPrefix(path, "file:") {
+			raw, _, _ := strings.Cut(strings.TrimPrefix(path, "file:"), "?")
+			decoded, err := url.PathUnescape(raw)
+			if err != nil {
+				return cfg, err
+			}
+			path = decoded
+		}
+		cfg.SessionSecretFile = filepath.Join(filepath.Dir(path), "session.key")
 	}
 	if abs, err := filepath.Abs(cfg.SessionSecretFile); err == nil {
 		cfg.SessionSecretFile = abs

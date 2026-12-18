@@ -184,7 +184,7 @@ Visit [Claudy Admin](/) or check external docs on [GitHub](https://github.com).
       filename: 'K8xT2mQp4nWs.png',
       ext: 'png',
       kind: 'image',
-      original_name: 'macshot-claudy-dashboard.png',
+      original_name: 'claudy-dashboard.png',
       mime_type: 'image/png',
       size: 1_482_910,
       uploaded_at: daysAgo(0.1),

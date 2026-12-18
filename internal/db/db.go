@@ -19,6 +19,7 @@ import (
 var ErrNotFound = errors.New("record not found")
 
 type FileRecord struct {
+	PendingRow   int64      `json:"-"`
 	ID           string     `json:"id"`
 	Bucket       string     `json:"bucket"`
 	Filename     string     `json:"filename"`
@@ -162,7 +163,45 @@ type DB struct {
 	cachedUsageValid bool
 }
 
+func databaseURI(path string) (string, error) {
+	uri := path
+	if path == ":memory:" {
+		uri = "file::memory:"
+	} else if !strings.HasPrefix(path, "file:") {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		uri = (&url.URL{Scheme: "file", Path: abs}).String()
+	}
+	separator := "?"
+	if strings.Contains(uri, "?") {
+		separator = "&"
+	}
+
+	return uri + separator, nil
+}
+
+// BackupExisting reads the source as-is. The previous binary must be able to
+// use the rollback copy even when the new server migrates settings on startup.
+func BackupExisting(ctx context.Context, path, dest string) error {
+	uri, err := databaseURI(path)
+	if err != nil {
+		return err
+	}
+	source, err := sql.Open("sqlite", uri+"mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	return (&DB{sql: source}).Backup(ctx, dest)
+}
+
 func Open(path string) (*DB, error) {
+	uri, err := databaseURI(path)
+	if err != nil {
+		return nil, err
+	}
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, fmt.Errorf("create db dir: %w", err)
@@ -170,7 +209,7 @@ func Open(path string) (*DB, error) {
 	}
 	// A committed move may immediately delete its source on another device.
 	// Persist the WAL before acknowledging that ownership transfer.
-	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=wal_autocheckpoint(1000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)", path)
+	writeDSN := uri + "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=secure_delete(ON)&_pragma=foreign_keys(ON)&_pragma=wal_autocheckpoint(1000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)"
 	sqldb, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -188,8 +227,8 @@ func Open(path string) (*DB, error) {
 	}
 
 	readSQL := sqldb
-	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") {
-		readDSN := fmt.Sprintf("file:%s?_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)", path)
+	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") && !strings.Contains(uri, "mode=memory") {
+		readDSN := uri + "_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=mmap_size(0)"
 		rdb, err := sql.Open("sqlite", readDSN)
 		if err != nil {
 			_ = sqldb.Close()
@@ -207,9 +246,27 @@ func Open(path string) (*DB, error) {
 	}
 
 	d := &DB{sql: sqldb, readSQL: readSQL, path: path}
+	if strings.HasPrefix(path, "file:") {
+		var physical string
+		if e := sqldb.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&physical); e != nil {
+			d.Close()
+			return nil, e
+		}
+		if physical != "" {
+			d.path = physical
+			if e := os.Chmod(physical, 0600); e != nil {
+				d.Close()
+				return nil, e
+			}
+		}
+	}
 	if err := d.migrate(); err != nil {
 		_ = d.Close()
 		return nil, fmt.Errorf("migrate sqlite: %w", err)
+	}
+	if err := d.migrateSecrets(); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("migrate S3 credentials: %w", err)
 	}
 	if err := d.ensurePerfIndexes(); err != nil {
 		_ = d.Close()
@@ -665,9 +722,16 @@ func (d *DB) UpdateFileMetadata(ctx context.Context, id string, originalName *st
 }
 
 func (d *DB) UpdateFileMediaInfo(ctx context.Context, id string, width, height int, durationMs int64, thumbPath string, thumbSize int64) error {
-	_, err := d.sql.ExecContext(ctx, `
+	result, err := d.sql.ExecContext(ctx, `
 UPDATE files SET width = ?, height = ?, duration_ms = ?, thumb_path = ?, thumb_size = ? WHERE id = ?`,
 		width, height, durationMs, thumbPath, thumbSize, id)
+	if err == nil {
+		if n, e := result.RowsAffected(); e != nil {
+			return e
+		} else if n == 0 {
+			return ErrNotFound
+		}
+	}
 	if err == nil {
 		d.bumpUsage()
 	}
@@ -868,7 +932,11 @@ func (d *DB) VerifyDelete(ctx context.Context, f FileRecord, actual string) erro
 }
 
 func (d *DB) PendingDeletes(ctx context.Context) ([]FileRecord, error) {
-	rows, e := d.readSQL.QueryContext(ctx, "SELECT storage_type,bucket,filename,destination FROM pending_deletes WHERE destination!=''")
+	return d.PendingAfter(ctx, 0)
+}
+
+func (d *DB) PendingAfter(ctx context.Context, after int64) ([]FileRecord, error) {
+	rows, e := d.readSQL.QueryContext(ctx, "SELECT rowid,storage_type,bucket,filename,destination FROM pending_deletes WHERE destination!='' AND rowid>? ORDER BY rowid", after)
 	if e != nil {
 		return nil, e
 	}
@@ -877,7 +945,7 @@ func (d *DB) PendingDeletes(ctx context.Context) ([]FileRecord, error) {
 	for rows.Next() {
 		var f FileRecord
 		var saved string
-		if e := rows.Scan(&f.StorageType, &f.Bucket, &f.Filename, &saved); e != nil {
+		if e := rows.Scan(&f.PendingRow, &f.StorageType, &f.Bucket, &f.Filename, &saved); e != nil {
 			return nil, e
 		}
 		// Suspended jobs must not fill the whole retry batch.
@@ -1067,6 +1135,9 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 }
 
 func (d *DB) ListExpired(ctx context.Context, now time.Time, limit int) ([]FileRecord, error) {
+	return d.ExpiredAfter(ctx, now, limit, "", "")
+}
+func (d *DB) ExpiredAfter(ctx context.Context, now time.Time, limit int, expiry, id string) ([]FileRecord, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -1074,8 +1145,8 @@ func (d *DB) ListExpired(ctx context.Context, now time.Time, limit int) ([]FileR
 SELECT `+fileCols+`
 FROM files
 WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?
-ORDER BY expires_at ASC
-LIMIT ?`, now.UTC().Format(time.RFC3339), limit)
+AND (expires_at,id)>(?,?) ORDER BY expires_at,id
+LIMIT ?`, now.UTC().Format(time.RFC3339), expiry, id, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1243,6 +1314,13 @@ func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 
 // --- Upload Sessions (Resumable Uploads) ---
 
+// Called under the same reservation mutex as session creation.
+func (d *DB) UploadCapacity(ctx context.Context, owner string) (bool, error) {
+	var total, owned int
+	err := d.readSQL.QueryRowContext(ctx, "SELECT COUNT(*),COUNT(*) FILTER (WHERE owner_hash=?) FROM upload_sessions", owner).Scan(&total, &owned)
+	return total < 64 && owned < 8, err
+}
+
 func (d *DB) CreateUploadSession(ctx context.Context, s UploadSession) error {
 	_, err := d.sql.ExecContext(ctx, `
 INSERT INTO upload_sessions (id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, temp_path, owner_hash, created_at, expires_at)
@@ -1302,7 +1380,7 @@ func (d *DB) DeleteUploadSession(ctx context.Context, id string) error {
 func (d *DB) ListExpiredUploadSessions(ctx context.Context, now time.Time) ([]UploadSession, error) {
 	rows, err := d.readSQL.QueryContext(ctx, `
 SELECT id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, temp_path, owner_hash, created_at, expires_at
-FROM upload_sessions WHERE expires_at <= ?`, now.UTC().Format(time.RFC3339))
+FROM upload_sessions WHERE expires_at <= ? ORDER BY expires_at LIMIT 100`, now.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
@@ -1596,7 +1674,28 @@ func (d *DB) GetSetting(ctx context.Context, key string) (string, bool, error) {
 	return val, true, nil
 }
 
-func (d *DB) SaveSettings(ctx context.Context, values map[string]string, token *APIToken) error {
+func (d *DB) SaveSettings(ctx context.Context, values map[string]string, token *APIToken) (saveErr error) {
+	if _, ok := values["s3_access_key_id"]; ok {
+		var err error
+		var filename string
+		values, filename, err = d.externalize(values)
+		if err != nil {
+			return err
+		}
+		if filename != "" {
+			// On a failed transaction, remove only a file known to be unreferenced.
+			// A commit error may be ambiguous, so keep it if verification fails.
+			defer func() {
+				if saveErr == nil {
+					return
+				}
+				current, _, e := d.GetSetting(context.Background(), "s3_credentials_file")
+				if e == nil && current != filepath.Base(filename) {
+					_ = os.Remove(filename)
+				}
+			}()
+		}
+	}
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1607,7 +1706,17 @@ func (d *DB) SaveSettings(ctx context.Context, values map[string]string, token *
 			return err
 		}
 	}
+	if _, ok := values["s3_credentials_file"]; ok {
+		for _, key := range credentialKeys {
+			if _, err = tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", key); err != nil {
+				return err
+			}
+		}
+	}
 	for k, v := range values {
+		if isCredential(k) {
+			return errors.New("S3 credentials require a complete bundle")
+		}
 		if err := setSetting(ctx, tx, k, v); err != nil {
 			return err
 		}
@@ -1616,6 +1725,9 @@ func (d *DB) SaveSettings(ctx context.Context, values map[string]string, token *
 }
 
 func (d *DB) SetSetting(ctx context.Context, key, value string) error {
+	if isCredential(key) {
+		return errors.New("use SaveSettings for S3 credentials")
+	}
 	return setSetting(ctx, d.sql, key, value)
 }
 

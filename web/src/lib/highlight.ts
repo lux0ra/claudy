@@ -27,14 +27,14 @@ export function highlightCode(code: string, language: string): string {
 
   // Single-pass tokenizer for comments, strings, numbers, and keywords (strictly on already-escaped text)
   const tokenRe =
-    /(\/\/[^\n]*|#[^\n]*|--[^\n]*|\/\*[\s\S]*?\*\/|&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|'(?:\\.|[^'\\])*?'|`(?:\\.|[^`\\])*?`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+    /(\/\/[^\n]*|#[^\n]*|--[^\n]*|\/\*[\s\S]*?\*\/|&quot;(?:\\(?:&quot;|[^&])|[^&\\]|&(?!quot;))*?&quot;|'(?:\\.|[^'\\])*?'|`(?:\\.|[^`\\])*?`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
   return escaped.replace(tokenRe, (tok) => {
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('--') || tok.startsWith('/*')) {
-      return `<span class="text-muted-foreground italic">${tok}</span>`;
+      return tok.split('\n').map(line => `<span class="text-muted-foreground italic">${line}</span>`).join('\n');
     }
     if (tok.startsWith('&quot;') || tok.startsWith("'") || tok.startsWith('`')) {
-      return `<span class="text-emerald-600 dark:text-emerald-400">${tok}</span>`;
+      return tok.split('\n').map(line => `<span class="text-emerald-600 dark:text-emerald-400">${line}</span>`).join('\n');
     }
     if (/^\d/.test(tok)) {
       return `<span class="text-amber-600 dark:text-amber-400">${tok}</span>`;

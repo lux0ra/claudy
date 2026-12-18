@@ -4,8 +4,11 @@
 !.env.example
 *.key
 *.pem
+.claudy-s3-*.json
 
 # Compiled binaries
+/claudy
+/claudy-linux-*
 macshot-api
 macshot-api.new
 macshot-api.prev

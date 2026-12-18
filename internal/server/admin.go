@@ -190,9 +190,17 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
-	if s.auth.IsAdminRequest(r) && !s.auth.ValidateCSRF(r) {
+	all := r.URL.Query().Get("everywhere") == "1"
+	active := s.auth.IsAdminRequest(r)
+	if (active || all) && !s.auth.ValidateCSRF(r) {
 		jsonError(w, http.StatusForbidden, "Invalid or missing CSRF token")
 		return
+	}
+	if active {
+		if err := s.auth.Revoke(r, all, s.db.SetSetting); err != nil {
+			jsonError(w, 500, "Failed to revoke session")
+			return
+		}
 	}
 	s.auth.ClearSession(w)
 	jsonReply(w, http.StatusOK, map[string]any{"authenticated": false})

@@ -15,6 +15,7 @@ import (
 )
 
 type Cleaner struct {
+	retryAfter    int64
 	Invalidate    func(string)
 	db            *db.DB
 	local         *storage.LocalStorage
@@ -100,65 +101,87 @@ func (c *Cleaner) cleanExpiredSessions(ctx context.Context) {
 
 func (c *Cleaner) cleanExpired(ctx context.Context) {
 	// Per-file expires_at cleanup always runs, even when global RETENTION_DAYS is 0.
-	pending, e := c.db.PendingDeletes(ctx)
+	retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	pending, e := c.db.PendingAfter(retryCtx, c.retryAfter)
+	if e == nil && len(pending) == 0 && c.retryAfter != 0 {
+		c.retryAfter = 0
+		pending, e = c.db.PendingDeletes(retryCtx)
+	}
 	if e != nil {
 		c.logger.Warn("pending deletes unavailable", "error", e)
 	}
 	for _, f := range pending {
-		if ctx.Err() != nil {
-			return
+		if retryCtx.Err() != nil {
+			break
 		}
+		c.retryAfter = f.PendingRow
 		done := c.db.BeginObject()
-		if err := DeletePhysical(ctx, c.db, c.local, c.getObject(), f); err != nil {
+		if err := DeletePhysical(retryCtx, c.db, c.local, c.getObject(), f); err != nil {
 			c.logger.Warn("delete retry failed", "error", err)
 		}
 		done()
 	}
-	expired, err := c.db.ListExpired(ctx, time.Now().UTC(), 100)
-	if err != nil {
-		c.logger.Warn("list expired files failed", "error", err)
-		return
-	}
-	if len(expired) == 0 {
-		return
-	}
-
-	deleted := 0
-	for _, rec := range expired {
-		if ctx.Err() != nil {
+	// A fixed cutoff and cursor keep a failed row from stalling a sweep.
+	cutoff := time.Now().UTC()
+	ctx, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	var expiry, id string
+	for batch := 0; batch < 10 && ctx.Err() == nil; batch++ {
+		expired, err := c.db.ExpiredAfter(ctx, cutoff, 100, expiry, id)
+		if err != nil {
+			c.logger.Warn("list expired files failed", "error", err)
 			return
 		}
-		if rec.Pinned {
-			continue
+		if len(expired) == 0 {
+			return
 		}
-		// Atomically remove DB record + release blob ref inside one SQLite tx.
-		done := c.db.BeginObject()
-		unlock := c.db.LockRecord(rec)
-		rec, unused, err := c.db.RemoveRecord(ctx, rec.ID, true)
-		if err != nil {
-			unlock()
-			done()
-			if errors.Is(err, db.ErrNotFound) {
+
+		last := expired[len(expired)-1]
+		if last.ExpiresAt == nil {
+			return
+		}
+		expiry, id = last.ExpiresAt.UTC().Format(time.RFC3339), last.ID
+		deleted := 0
+		for _, rec := range expired {
+			if ctx.Err() != nil {
+				return
+			}
+			if rec.Pinned {
 				continue
 			}
-			c.logger.Warn("failed deleting expired db record", "id", rec.ID, "error", err)
-			continue
-		}
-		if c.Invalidate != nil {
-			c.Invalidate(rec.ID)
-		}
-		c.local.DeleteThumb(rec.ThumbPath)
-		if unused {
-			if err := DeletePhysical(ctx, c.db, c.local, c.getObject(), rec); err != nil {
-				c.logger.Warn("expired object pending deletion", "error", err)
+			// Atomically remove DB record + release blob ref inside one SQLite tx.
+			done := c.db.BeginObject()
+			unlock := c.db.LockRecord(rec)
+			rec, unused, err := c.db.RemoveRecord(ctx, rec.ID, true)
+			if err != nil {
+				unlock()
+				done()
+				if errors.Is(err, db.ErrNotFound) {
+					continue
+				}
+				c.logger.Warn("failed deleting expired db record", "id", rec.ID, "error", err)
+				continue
 			}
+			if c.Invalidate != nil {
+				c.Invalidate(rec.ID)
+			}
+			c.local.DeleteThumb(rec.ThumbPath)
+			if unused {
+				if err := DeletePhysical(ctx, c.db, c.local, c.getObject(), rec); err != nil {
+					c.logger.Warn("expired object pending deletion", "error", err)
+				}
+			}
+			unlock()
+			done()
+			deleted++
 		}
-		unlock()
-		done()
-		deleted++
-	}
-	if deleted > 0 {
-		c.logger.Info("expired files cleaned", "count", deleted)
+		if deleted > 0 {
+			c.logger.Info("expired files cleaned", "count", deleted)
+		}
+		if len(expired) < 100 {
+			return
+		}
 	}
 }
 

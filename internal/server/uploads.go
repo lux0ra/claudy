@@ -59,7 +59,8 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if req.Size <= 0 || req.Size > s.configSnapshot().MaxUploadBytes() {
+	hint, _ := storage.FormatFromHint("", req.Filename)
+	if req.Size <= 0 || req.Size > s.typeLimit(hint) {
 		jsonError(w, http.StatusRequestEntityTooLarge, "Invalid or oversized file")
 		return
 	}
@@ -67,6 +68,13 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 	// Check local SSD space including active resumable upload temp bytes
 	s.spaceMu.Lock()
 	defer s.spaceMu.Unlock()
+	if ok, err := s.db.UploadCapacity(r.Context(), owner); err != nil {
+		jsonError(w, 500, "Failed checking upload capacity")
+		return
+	} else if !ok {
+		jsonError(w, 429, "Too many open uploads")
+		return
+	}
 	if err := s.checkReservation(r.Context(), req.Size); err != nil {
 		jsonError(w, http.StatusInsufficientStorage, "Insufficient storage space")
 		return
@@ -303,6 +311,10 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		jsonError(w, 410, "Upload session expired")
 		return
 	}
+	if sess.TotalSize <= 0 || sess.TotalSize > s.configSnapshot().MaxUploadBytes() {
+		jsonError(w, 413, "Upload exceeds size limit")
+		return
+	}
 	if sess.UploadedBytes != sess.TotalSize {
 		jsonError(w, http.StatusConflict, "Upload incomplete")
 		return
@@ -319,14 +331,23 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Sniff first 512 bytes and compute SHA-256 in a single streaming pass
-	headBuf := make([]byte, 512)
-	hn, _ := io.ReadFull(f, headBuf)
-	headBuf = headBuf[:hn]
-	_, _ = f.Seek(0, io.SeekStart)
-
+	headBuf := make([]byte, min(sess.TotalSize, 512))
+	if _, err := io.ReadFull(f, headBuf); err != nil {
+		f.Close()
+		jsonError(w, http.StatusBadRequest, "Uploaded file integrity check failed")
+		return
+	}
+	detected := storage.DetectAnyFormat(headBuf, sess.OriginalName)
+	if sess.TotalSize > s.typeLimit(detected) {
+		f.Close()
+		jsonError(w, 413, "File exceeds type limit")
+		return
+	}
 	hasher := sha256.New()
+	hasher.Write(headBuf)
 	bufPtr := storage.BufferPool.Get().(*[]byte)
-	actualSize, hashErr := io.CopyBuffer(hasher, f, *bufPtr)
+	remaining, hashErr := io.CopyBuffer(hasher, io.LimitReader(f, sess.TotalSize-int64(len(headBuf))+1), *bufPtr)
+	actualSize := int64(len(headBuf)) + remaining
 	storage.BufferPool.Put(bufPtr)
 	_ = f.Close()
 	if hashErr != nil || actualSize != sess.TotalSize {
@@ -335,11 +356,6 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 
-	detected := storage.DetectAnyFormat(headBuf, sess.OriginalName)
-	if actualSize > s.typeLimit(detected) {
-		jsonError(w, 413, "File exceeds type limit")
-		return
-	}
 	useLocal := s.resolveUseLocal(detected, sess.StorageTarget)
 
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{

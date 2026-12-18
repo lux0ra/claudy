@@ -2,6 +2,14 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.2.1-hotfix.1] — 2026-12-18
+
+- Moved S3 credentials to a mode-0600 file beside SQLite, with migration, WAL cleanup and documented backup and restore.
+- Added persistent session revocation on logout and an option to sign out all admin sessions.
+- Tightened outbound address and OCI credential path checks, systemd and FFmpeg isolation, and API error handling. Added CSP and HSTS.
+- Bounded resumable sessions, enforced content-based size limits at completion, batched expired-file cleanup and protected streaming transfers from idle connections.
+- Corrected SQLite paths, rate-limiter capacity handling, multiline highlighting and deployment rollback after a restart failure.
+
 ## [2.2.1] — 2026-12-17
 
 - Fixed revocation of the initial upload token and applied environment password rotation before accepting requests. A changed stored credential invalidates previous sessions. API tokens require exact scopes and a valid expiration when set.

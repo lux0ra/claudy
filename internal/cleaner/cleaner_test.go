@@ -3,6 +3,7 @@ package cleaner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -105,4 +106,34 @@ func TestR3ChangedDestination(t *testing.T) {
 
 func (b *failingBackend) Destination(bucket string) string {
 	return "mock/" + b.location + "/" + bucket
+}
+
+func TestSweepMultiplePagesWithSameExpiry(t *testing.T) {
+	dir := t.TempDir()
+	d, e := db.Open(filepath.Join(dir, "db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	l, e := storage.NewLocalStorage(filepath.Join(dir, "store"), 0, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	past := time.Now().UTC().Add(-time.Hour)
+	c := New(d, l, nil, 0, time.Hour, slog.Default())
+	for i := 0; i < 215; i++ {
+		id := fmt.Sprintf("%012d", i)
+		f := db.FileRecord{ID: id, Filename: id + ".txt", Bucket: "files", StorageType: "local", StoragePath: "files/" + id + ".txt", ExpiresAt: &past, UploadedAt: past, Pinned: i == 0}
+		if e = d.InsertFile(t.Context(), f); e != nil {
+			t.Fatal(e)
+		}
+	}
+	c.cleanExpired(t.Context())
+	if n, e := d.CountByStorageType(t.Context(), "local"); e != nil || n != 1 {
+		t.Fatal(n, e)
+	}
+	if _, e = d.GetByID(t.Context(), "000000000000"); e != nil {
+		t.Fatal("pinned record removed")
+	}
 }
