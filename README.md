@@ -29,9 +29,18 @@
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
 </p>
 
-| `~20 MiB` single binary | No Docker required | No external database |
-| :---: | :---: | :---: |
-| Go backend + embedded Svelte 5 UI | Native systemd binary on Linux | Embedded SQLite WAL |
+<table align="center">
+  <tr>
+    <th align="center"><code>~20 MiB</code> single binary</th>
+    <th align="center">No Docker required</th>
+    <th align="center">No external database</th>
+  </tr>
+  <tr>
+    <td align="center">Go backend + embedded Svelte 5 UI</td>
+    <td align="center">Native systemd binary on Linux</td>
+    <td align="center">Embedded SQLite WAL</td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="docs/assets/admin.png" alt="Claudy Admin Dashboard" width="100%" />

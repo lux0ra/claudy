@@ -29,9 +29,18 @@
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
 </p>
 
-| `~20 МиБ` один бинарник | Без Docker | Без внешней БД |
-| :---: | :---: | :---: |
-| Go-бэкенд + встроенный Svelte 5 UI | Нативный systemd-сервис на Linux | Встроенная SQLite WAL |
+<table align="center">
+  <tr>
+    <th align="center"><code>~20 МиБ</code> один бинарник</th>
+    <th align="center">Без Docker</th>
+    <th align="center">Без внешней БД</th>
+  </tr>
+  <tr>
+    <td align="center">Go-бэкенд + встроенный Svelte 5 UI</td>
+    <td align="center">Нативный systemd-сервис на Linux</td>
+    <td align="center">Встроенная SQLite WAL</td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="docs/assets/admin.png" alt="Админ-панель Claudy" width="100%" />
