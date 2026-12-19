@@ -62,7 +62,8 @@ curl -X POST https://files.example.com/api/upload \
 Все изменяющие запросы требуют `HttpOnly` cookie сессии (`claudy_session`) и привязанный к сессии заголовок `X-CSRF-Token`.
 
 - **Авторизация**: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
-- **Файлы**: `GET /api/admin/files`, `PATCH /api/admin/files/{id}`, `DELETE /api/admin/files/{id}`, `POST /api/admin/files/{id}/move`, `POST /api/admin/files/bulk`, `POST /api/admin/files/zip`
+- **Файлы**: `GET /api/admin/files`, `PATCH /api/admin/files/{id}` (включая `visibility`), `DELETE /api/admin/files/{id}`, `POST /api/admin/files/{id}/move`, `POST /api/admin/files/bulk`, `POST /api/admin/files/zip`
+- **Ссылки доступа (Shares)**: `GET/POST /api/admin/shares`, `PATCH/DELETE /api/admin/shares/{id}`, публичные `GET /api/shares/{key}`, `POST /api/shares/{key}/unlock`, `GET /api/shares/{key}/download`
 - **Заметки**: `POST /api/admin/notes` (`title`, `content`, `language`, `retention_days`, `pinned`)
 - **Мониторинг**: `GET /api/admin/stats`, `GET /api/admin/analytics?range=24h|7d|30d`
 - **Хранилище**: `GET /api/admin/storage`, `PATCH /api/admin/storage`, `POST /api/admin/storage/oci/discover`, `POST /api/admin/storage/oci/test`, `POST /api/admin/storage/s3/discover`, `POST /api/admin/storage/s3/test`

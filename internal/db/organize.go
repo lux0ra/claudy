@@ -99,14 +99,15 @@ func (d *DB) GetFolder(ctx context.Context, id string) (FolderRecord, error) {
 	var created, updated string
 	var del, purge sql.NullString
 	err := d.readSQL.QueryRowContext(ctx, `
-SELECT id, name, parent_id, created_at, updated_at, deleted_at, trash_purge_at
-FROM folders WHERE id = ?`, id).Scan(&f.ID, &f.Name, &f.ParentID, &created, &updated, &del, &purge)
+SELECT id, name, parent_id, created_at, updated_at, deleted_at, trash_purge_at, visibility, owner_id
+FROM folders WHERE id = ?`, id).Scan(&f.ID, &f.Name, &f.ParentID, &created, &updated, &del, &purge, &f.Visibility, &f.OwnerID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return FolderRecord{}, ErrFolderNotFound
 		}
 		return FolderRecord{}, err
 	}
+	f.Visibility = NormalizeVisibility(f.Visibility)
 	f.CreatedAt, _ = parseRFC3339Fast(created)
 	f.UpdatedAt, _ = parseRFC3339Fast(updated)
 	if del.Valid && del.String != "" {
@@ -153,7 +154,8 @@ func (d *DB) ListFolders(ctx context.Context, parentID string, trashed bool, all
 	q := fmt.Sprintf(`
 SELECT f.id, f.name, f.parent_id, f.created_at, f.updated_at, f.deleted_at, f.trash_purge_at,
        (SELECT COUNT(1) FROM files fl WHERE fl.folder_id = f.id AND fl.%s),
-       (SELECT COUNT(1) FROM folders sf WHERE sf.parent_id = f.id AND sf.%s)
+       (SELECT COUNT(1) FROM folders sf WHERE sf.parent_id = f.id AND sf.%s),
+       f.visibility, f.owner_id
 FROM folders f
 WHERE %s
 ORDER BY LOWER(f.name) ASC`, delCond, delCond, strings.Join(where, " AND "))
@@ -169,9 +171,10 @@ ORDER BY LOWER(f.name) ASC`, delCond, delCond, strings.Join(where, " AND "))
 		var f FolderRecord
 		var created, updated string
 		var del, purge sql.NullString
-		if err := rows.Scan(&f.ID, &f.Name, &f.ParentID, &created, &updated, &del, &purge, &f.FileCount, &f.SubfolderCount); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.ParentID, &created, &updated, &del, &purge, &f.FileCount, &f.SubfolderCount, &f.Visibility, &f.OwnerID); err != nil {
 			return nil, err
 		}
+		f.Visibility = NormalizeVisibility(f.Visibility)
 		f.CreatedAt, _ = parseRFC3339Fast(created)
 		f.UpdatedAt, _ = parseRFC3339Fast(updated)
 		if del.Valid && del.String != "" {

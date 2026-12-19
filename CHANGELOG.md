@@ -2,6 +2,18 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.5.0] — 2026-12-19
+
+### Added
+- **Sharing & Privacy (SQLite migration v7)**:
+  - Public and private visibility for files and folders with automatic privacy inheritance across nested folders (existing files and folders default to `public` for full backwards compatibility; `owner_id` columns prepared for future v2.6.0 multi-user support).
+  - Share links (`/s/{token}` and custom short URLs `/{slug}`) for both files and folders with conflict detection and reserved-route protection.
+  - Password-protected share links hashed with Argon2id (`32 MiB`, `t=3`, `p=1`) under the existing concurrency semaphore and IP rate limiter, with signed `HttpOnly` unlock cookies invalidated immediately on password change or link revocation.
+  - Expiring share links, configurable download limits, and atomic one-time download links (`HEAD`, metadata/text preview, and crafted `Range` requests cannot accidentally consume or bypass quotas).
+  - Public folder share viewer with scoped breadcrumbs, subfolder browsing, and strict subtree isolation.
+  - Compact **Share** modal (mobile bottom-sheet + desktop dialog) to toggle Public/Private access, create/edit/copy/revoke share links, and view download/view statistics.
+- **Security**: Centralized access checks across all public, viewer, raw, thumbnail, text, and legacy (`/screenshots/*`, `/videos/*`, `/raw/*`) routes including deduplicated blobs; private and shared responses set `Cache-Control: private, no-store` and immediately invalidate `metaCache`.
+
 ## [2.4.0] — 2026-12-19
 
 ### Changed

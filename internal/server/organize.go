@@ -64,8 +64,9 @@ func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Name     *string `json:"name"`
-		ParentID *string `json:"parent_id"`
+		Name       *string `json:"name"`
+		ParentID   *string `json:"parent_id"`
+		Visibility *string `json:"visibility"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
@@ -99,8 +100,23 @@ func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request)
 			}
 			return
 		}
+		s.metaCache.Clear()
 	}
-	if body.Name == nil && body.ParentID == nil {
+	if body.Visibility != nil {
+		folder, err = s.db.SetFolderVisibility(r.Context(), id, *body.Visibility)
+		if err != nil {
+			if errors.Is(err, db.ErrInvalidVisibility) {
+				jsonError(w, http.StatusBadRequest, err.Error())
+			} else if errors.Is(err, db.ErrFolderNotFound) {
+				jsonError(w, http.StatusNotFound, "Folder not found")
+			} else {
+				jsonError(w, http.StatusInternalServerError, "Failed to update folder visibility")
+			}
+			return
+		}
+		s.metaCache.Clear()
+	}
+	if body.Name == nil && body.ParentID == nil && body.Visibility == nil {
 		folder, err = s.db.GetActiveFolder(r.Context(), id)
 		if err != nil {
 			jsonError(w, http.StatusNotFound, "Folder not found")

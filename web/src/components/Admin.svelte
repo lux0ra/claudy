@@ -26,6 +26,7 @@
     HardDrive,
     LayoutGrid,
     List,
+    Lock,
     LogOut,
     MemoryStick,
     MoreHorizontal,
@@ -37,6 +38,7 @@
     RotateCcw,
     Search,
     Settings as SettingsIcon,
+    Share2,
     SlidersHorizontal,
     Star,
     StickyNote,
@@ -145,6 +147,47 @@
   let newTagColor = $state('');
   let emptyTrashOpen = $state(false);
   let deletePermanent = $state(false);
+  let ShareModalComp = $state<Component<{
+    targetType: 'file' | 'folder';
+    targetId: string;
+    targetName: string;
+    visibility?: 'public' | 'private';
+    effectivePrivate?: boolean;
+    directUrl?: string;
+    onVisibilityChanged: (next: 'public' | 'private') => void;
+    onClose: () => void;
+    onToast: (msg: string, kind?: 'ok' | 'err') => void;
+  }> | null>(null);
+  let shareTarget = $state<{
+    type: 'file' | 'folder';
+    id: string;
+    name: string;
+    visibility: 'public' | 'private';
+    effectivePrivate: boolean;
+    directUrl?: string;
+  } | null>(null);
+
+  async function openShareModal(target: {
+    type: 'file' | 'folder';
+    id: string;
+    name: string;
+    visibility?: 'public' | 'private';
+    effectivePrivate?: boolean;
+    directUrl?: string;
+  }) {
+    shareTarget = {
+      type: target.type,
+      id: target.id,
+      name: target.name,
+      visibility: target.visibility === 'private' ? 'private' : 'public',
+      effectivePrivate: !!target.effectivePrivate || target.visibility === 'private',
+      directUrl: target.directUrl,
+    };
+    if (!ShareModalComp) {
+      const mod = await import('./ShareModal.svelte');
+      ShareModalComp = mod.default;
+    }
+  }
 
   // Pre-upload options & queue
   let uploadStorage = $state<'' | 'local' | 'oci'>('');
@@ -874,8 +917,8 @@
   }
 
   async function runBulk(
-    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention',
-    opts?: { retentionDays?: number; folderId?: string; tagId?: string }
+    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention' | 'set_visibility',
+    opts?: { retentionDays?: number; folderId?: string; tagId?: string; visibility?: 'public' | 'private' }
   ) {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
@@ -1515,7 +1558,12 @@
                 <div class="flex items-center gap-2.5 min-w-0">
                   <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
                   <div class="min-w-0">
-                    <div class="truncate font-medium text-foreground">{folder.name}</div>
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="truncate font-medium text-foreground">{folder.name}</span>
+                      {#if folder.visibility === 'private'}
+                        <Lock class="h-3 w-3 shrink-0 text-muted-foreground" />
+                      {/if}
+                    </div>
                     <div class="font-mono text-[10px] text-muted-foreground">
                       {folder.file_count} files{folder.subfolder_count > 0 ? ` · ${folder.subfolder_count} folders` : ''}
                     </div>
@@ -1530,6 +1578,9 @@
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else}
+                    <button type="button" onclick={() => openShareModal({ type: 'folder', id: folder.id, name: folder.name, visibility: folder.visibility })} title="Share & access" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                      <Share2 class="h-3.5 w-3.5" />
+                    </button>
                     <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Pencil class="h-3.5 w-3.5" />
                     </button>
@@ -1629,6 +1680,12 @@
                       </button>
                       <button type="button" onclick={() => { runBulk('unpin'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
                         <PinOff class="h-3.5 w-3.5 text-muted-foreground" /> Unpin selected
+                      </button>
+                      <button type="button" onclick={() => { runBulk('set_visibility', { visibility: 'private' }); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <Lock class="h-3.5 w-3.5 text-muted-foreground" /> Make private
+                      </button>
+                      <button type="button" onclick={() => { runBulk('set_visibility', { visibility: 'public' }); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> Make public
                       </button>
                       {#if tags.length > 0}
                         <select
@@ -1995,6 +2052,11 @@
                   </button>
 
                   <div class="absolute top-2 right-2 flex items-center gap-1">
+                    {#if f.effective_private || f.visibility === 'private'}
+                      <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title="Private">
+                        <Lock class="h-3 w-3" />
+                      </span>
+                    {/if}
                     {#if f.pinned}
                       <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title="Pinned">
                         <Pin class="h-3 w-3" />
@@ -2133,6 +2195,7 @@
                         </div>
                         <div class="min-w-0">
                           <div class="flex items-center gap-1.5">
+                            {#if f.effective_private || f.visibility === 'private'}<Lock class="h-3 w-3 text-muted-foreground shrink-0" />{/if}
                             {#if f.pinned}<Pin class="h-3 w-3 text-muted-foreground shrink-0" />{/if}
                             <span class="truncate max-w-[140px] sm:max-w-xs font-medium text-foreground">{f.original_name}</span>
                           </div>
@@ -2263,6 +2326,9 @@
           </button>
         </div>
 
+        <button type="button" onclick={() => { openShareModal({ type: 'file', id: mf.id, name: mf.original_name, visibility: mf.visibility, effectivePrivate: mf.effective_private, directUrl: mf.url }); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Share2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Share &amp; access
+        </button>
         <button type="button" onclick={() => { copy(mf.url, 'Direct link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
           <Copy class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy direct link
         </button>
@@ -2299,6 +2365,24 @@
       </div>
     </div>
   {/if}
+{/if}
+
+<!-- Share & Privacy Modal (lazy-loaded) -->
+{#if shareTarget && ShareModalComp}
+  <ShareModalComp
+    targetType={shareTarget.type}
+    targetId={shareTarget.id}
+    targetName={shareTarget.name}
+    visibility={shareTarget.visibility}
+    effectivePrivate={shareTarget.effectivePrivate}
+    directUrl={shareTarget.directUrl}
+    onVisibilityChanged={(next) => {
+      if (shareTarget) shareTarget = { ...shareTarget, visibility: next };
+      loadAll();
+    }}
+    onClose={() => (shareTarget = null)}
+    onToast={showToast}
+  />
 {/if}
 
 <!-- New Note / Markdown Editor Modal -->

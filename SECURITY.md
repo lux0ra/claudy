@@ -8,6 +8,7 @@
 - **Safe File Delivery**: Active formats (`.html`, `.htm`, `.svg`, `.js`, `.xml`) are served with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
 - **Markdown XSS Defense**: Raw HTML inside Markdown is stripped, generated HTML is sanitized with `DOMPurify`, dangerous URL schemes (`javascript:`, `data:`, `vbscript:`, `//`) are blocked, Mermaid uses `securityLevel: 'strict'` + `htmlLabels: false`, and KaTeX uses `trust: false`.
 - **API Tokens & Secrets**: Scoped upload tokens are stored as SHA-256 hashes and shown once at creation. Secrets are never logged or returned via API.
+- **Private Files & Share Links**: Private files and folders (with recursive parent-folder inheritance) return `404` on all direct, viewer, thumbnail, text, and legacy routes to unauthenticated callers and always use `Cache-Control: private, no-store`. Share link passwords use Argon2id under the same concurrency and rate limits, download limits are enforced atomically in SQLite, share routes send `Referrer-Policy: no-referrer`, and application request logs redact `/s/*` and `/api/shares/*` tokens. If you enable reverse-proxy access logs (e.g. Caddy `log`), redact or exclude `/s/*` and `/api/shares/*` paths. Note that switching a previously public file to private or revoking a share link immediately blocks all new origin requests, but cannot remotely recall copies already downloaded or held in downstream browser/CDN caches until their prior TTL expires.
 
 ## Reporting a Vulnerability
 

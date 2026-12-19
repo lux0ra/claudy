@@ -174,6 +174,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/files/{id}/thumb", s.handleFileThumb)
 	mux.HandleFunc("GET /api/files/{id}/text", s.handleFileText)
 
+	// Public Share Links (/api/shares/*)
+	mux.HandleFunc("GET /api/shares/{key}", s.handlePublicShareMeta)
+	mux.HandleFunc("POST /api/shares/{key}/unlock", s.requireSameOrigin(s.handlePublicShareUnlock))
+	mux.HandleFunc("GET /api/shares/{key}/download", s.handlePublicShareDownload)
+	mux.HandleFunc("HEAD /api/shares/{key}/download", s.handlePublicShareDownload)
+	mux.HandleFunc("GET /api/shares/{key}/files/{fileID}", s.handlePublicShareDownload)
+	mux.HandleFunc("HEAD /api/shares/{key}/files/{fileID}", s.handlePublicShareDownload)
+	mux.HandleFunc("GET /api/shares/{key}/thumb", s.handlePublicShareThumb)
+	mux.HandleFunc("GET /api/shares/{key}/thumb/{fileID}", s.handlePublicShareThumb)
+	mux.HandleFunc("GET /api/shares/{key}/text", s.handlePublicShareText)
+	mux.HandleFunc("GET /api/shares/{key}/text/{fileID}", s.handlePublicShareText)
+
 	// Auth API (/api/auth/*)
 	mux.HandleFunc("POST /api/auth/login", s.handleAdminLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.requireSameOrigin(s.handleAdminLogout))
@@ -196,6 +208,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/tags", s.requireAdminCSRF(s.handleAdminCreateTag))
 	mux.HandleFunc("PATCH /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminUpdateTag))
 	mux.HandleFunc("DELETE /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminDeleteTag))
+	mux.HandleFunc("GET /api/admin/shares", s.requireAdmin(s.handleAdminListShares))
+	mux.HandleFunc("POST /api/admin/shares", s.requireAdminCSRF(s.handleAdminCreateShare))
+	mux.HandleFunc("PATCH /api/admin/shares/{id}", s.requireAdminCSRF(s.handleAdminUpdateShare))
+	mux.HandleFunc("DELETE /api/admin/shares/{id}", s.requireAdminCSRF(s.handleAdminDeleteShare))
 	mux.HandleFunc("GET /api/admin/trash/settings", s.requireAdmin(s.handleAdminGetTrashSettings))
 	mux.HandleFunc("PATCH /api/admin/trash/settings", s.requireAdminCSRF(s.handleAdminUpdateTrashSettings))
 	mux.HandleFunc("POST /api/admin/trash/empty", s.requireAdminCSRF(s.handleAdminEmptyTrash))
@@ -365,7 +381,7 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			}
 			s.logger.Info("http_request",
 				"method", r.Method,
-				"path", p,
+				"path", redactLogPath(p),
 				"status", rw.status,
 				"bytes", rw.bytes,
 				"duration_ms", time.Since(start).Milliseconds(),
@@ -373,6 +389,20 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			)
 		}
 	})
+}
+
+func redactLogPath(p string) string {
+	if strings.HasPrefix(p, "/s/") {
+		return "/s/[redacted]"
+	}
+	if strings.HasPrefix(p, "/api/shares/") {
+		rest := strings.TrimPrefix(p, "/api/shares/")
+		if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+			return "/api/shares/[redacted]" + rest[idx:]
+		}
+		return "/api/shares/[redacted]"
+	}
+	return p
 }
 
 type statusRecorder struct {
@@ -1081,7 +1111,16 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Single path segment: either /{id} (viewer) or /{id}.{ext} (direct file)
+	// Share link route: /s/{tokenOrSlug}
+	if strings.HasPrefix(clean, "s/") {
+		key := strings.TrimPrefix(clean, "s/")
+		if key != "" && !strings.Contains(key, "/") {
+			s.handleSharePage(w, r, key)
+			return
+		}
+	}
+
+	// Single path segment: /{id} (viewer), /{id}.{ext} (direct file), or /{slug} (custom share short URL)
 	if !strings.Contains(clean, "/") {
 		if dot := strings.LastIndexByte(clean, '.'); dot > 0 {
 			idPart := clean[:dot]
@@ -1090,9 +1129,17 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 				s.serveByShortID(w, r, idPart)
 				return
 			}
-		} else if storage.IsValidAnyID(clean) {
-			s.handleViewerPage(w, r, clean)
-			return
+		} else {
+			if storage.IsValidAnyID(clean) {
+				if _, err := s.lookupFileByID(r.Context(), clean); err == nil {
+					s.handleViewerPage(w, r, clean)
+					return
+				}
+			}
+			if _, err := s.db.GetShareLinkByKey(r.Context(), clean); err == nil {
+				s.handleSharePage(w, r, clean)
+				return
+			}
 		}
 	}
 
@@ -1131,6 +1178,11 @@ func (s *Server) serveByShortID(w http.ResponseWriter, r *http.Request, id strin
 		http.NotFound(w, r)
 		return
 	}
+	allowed, isPrivate, err := s.canAccessFileDirect(r.Context(), r, rec)
+	if err != nil || !allowed {
+		http.NotFound(w, r)
+		return
+	}
 
 	forceAttachment := r.URL.Query().Get("download") == "1" || storage.IsDangerousInline(rec.MIMEType, rec.Ext)
 	mimeToServe := rec.MIMEType
@@ -1142,11 +1194,11 @@ func (s *Server) serveByShortID(w http.ResponseWriter, r *http.Request, id strin
 	}
 
 	if rec.StorageType == storage.TypeLocal {
-		s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment)
+		s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment, isPrivate)
 		return
 	}
 	if rec.StorageType == storage.TypeOCI && s.getObject() != nil {
-		s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment)
+		s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, mimeToServe, rec.OriginalName, forceAttachment, isPrivate)
 		return
 	}
 	http.NotFound(w, r)
@@ -1175,21 +1227,41 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 		return
 	}
 
-	rec, dbErr := s.db.GetByBucketAndName(r.Context(), bucket, name)
-	if dbErr == nil {
-		if rec.DeletedAt != nil {
-			http.NotFound(w, r)
-			return
+	// Prevent privacy/deduplication bypass on legacy routes: check ALL file rows referencing this blob.
+	hasAny, hasPublic, pubRec, err := s.db.HasPublicFileForBlob(r.Context(), bucket, name)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	if hasAny {
+		var rec db.FileRecord
+		isPrivate := false
+		if hasPublic {
+			rec = pubRec
+		} else {
+			if !s.isAdminRequest(r) {
+				http.NotFound(w, r)
+				return
+			}
+			r2, dbErr := s.db.GetByBucketAndName(r.Context(), bucket, name)
+			if dbErr != nil || r2.DeletedAt != nil {
+				http.NotFound(w, r)
+				return
+			}
+			rec = r2
+			isPrivate = true
 		}
 		forceAttachment := r.URL.Query().Get("download") == "1" || storage.IsDangerousInline(rec.MIMEType, rec.Ext)
 		if rec.StorageType == storage.TypeLocal {
-			s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment)
+			s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment, isPrivate)
 			return
 		}
 		if rec.StorageType == storage.TypeOCI && s.getObject() != nil {
-			s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment)
+			s.serveFromOCI(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment, isPrivate)
 			return
 		}
+		http.NotFound(w, r)
+		return
 	}
 
 	if s.db.Pending(r.Context(), bucket, name) {
@@ -1198,18 +1270,18 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 	}
 	if _, err := s.local.Head(r.Context(), bucket, name); err == nil {
 		fmtInfo, _ := storage.FormatFromHint("", name)
-		s.serveFromLocal(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext))
+		s.serveFromLocal(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext), false)
 		return
 	}
 	if s.getObject() != nil {
 		fmtInfo, _ := storage.FormatFromHint("", name)
-		s.serveFromOCI(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext))
+		s.serveFromOCI(w, r, "", bucket, name, fmtInfo.MIME, name, storage.IsDangerousInline(fmtInfo.MIME, fmtInfo.Ext), false)
 		return
 	}
 	http.NotFound(w, r)
 }
 
-func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, bucket, name, mimeType, origName string, forceDownload bool) {
+func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, bucket, name, mimeType, origName string, forceDownload, isPrivate bool) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
@@ -1224,8 +1296,8 @@ func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, 
 			jsonError(w, http.StatusInternalServerError, "Storage read failed")
 			return
 		}
-		setObjectHeaders(w, mimeType, meta.ETag, origName, forceDownload)
-		if r.Header.Get("If-None-Match") != "" && etagHeaderMatches(r.Header.Get("If-None-Match"), meta.ETag) {
+		setObjectHeaders(w, mimeType, meta.ETag, origName, forceDownload, isPrivate)
+		if !isPrivate && r.Header.Get("If-None-Match") != "" && etagHeaderMatches(r.Header.Get("If-None-Match"), meta.ETag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -1237,9 +1309,13 @@ func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, 
 		return
 	}
 
+	ifNoneMatch := r.Header.Get("If-None-Match")
+	if isPrivate {
+		ifNoneMatch = ""
+	}
 	res, err := s.local.Get(r.Context(), bucket, name, storage.GetOptions{
 		Range:       r.Header.Get("Range"),
-		IfNoneMatch: r.Header.Get("If-None-Match"),
+		IfNoneMatch: ifNoneMatch,
 	})
 	if err != nil {
 		switch {
@@ -1255,7 +1331,7 @@ func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, 
 	}
 	defer res.Body.Close()
 
-	setObjectHeaders(w, mimeType, res.Meta.ETag, origName, forceDownload)
+	setObjectHeaders(w, mimeType, res.Meta.ETag, origName, forceDownload, isPrivate)
 	cw := &countingWriter{ResponseWriter: w}
 	http.ServeContent(cw, r, name, res.Meta.LastModified, res.ReadSeeker)
 
@@ -1267,7 +1343,7 @@ func (s *Server) serveFromLocal(w http.ResponseWriter, r *http.Request, fileID, 
 	}
 }
 
-func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bucket, name, mimeType, origName string, forceDownload bool) {
+func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bucket, name, mimeType, origName string, forceDownload, isPrivate bool) {
 	obj := s.getObject()
 	if obj == nil {
 		http.NotFound(w, r)
@@ -1287,8 +1363,8 @@ func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bu
 		if mimeType == "" && meta.ContentType != "" {
 			mimeType = meta.ContentType
 		}
-		setObjectHeaders(w, mimeType, meta.ETag, origName, forceDownload)
-		if r.Header.Get("If-None-Match") != "" && etagHeaderMatches(r.Header.Get("If-None-Match"), meta.ETag) {
+		setObjectHeaders(w, mimeType, meta.ETag, origName, forceDownload, isPrivate)
+		if !isPrivate && r.Header.Get("If-None-Match") != "" && etagHeaderMatches(r.Header.Get("If-None-Match"), meta.ETag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -1300,9 +1376,13 @@ func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bu
 		return
 	}
 
+	ifNoneMatch := r.Header.Get("If-None-Match")
+	if isPrivate {
+		ifNoneMatch = ""
+	}
 	res, err := obj.Get(r.Context(), bucket, name, storage.GetOptions{
 		Range:       r.Header.Get("Range"),
-		IfNoneMatch: r.Header.Get("If-None-Match"),
+		IfNoneMatch: ifNoneMatch,
 	})
 	if err != nil {
 		switch {
@@ -1323,7 +1403,7 @@ func (s *Server) serveFromOCI(w http.ResponseWriter, r *http.Request, fileID, bu
 	if mimeType == "" && res.Meta.ContentType != "" {
 		mimeType = res.Meta.ContentType
 	}
-	setObjectHeaders(w, mimeType, res.Meta.ETag, origName, forceDownload)
+	setObjectHeaders(w, mimeType, res.Meta.ETag, origName, forceDownload, isPrivate)
 	if res.Meta.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(res.Meta.Size, 10))
 	}
@@ -1383,8 +1463,17 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 		http.NotFound(w, r)
 		return
 	}
+	allowed, isPrivate, err := s.canAccessFileDirect(r.Context(), r, rec)
+	if err != nil || !allowed {
+		http.NotFound(w, r)
+		return
+	}
+	if isPrivate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	}
 	var ogTags strings.Builder
-	{
+	if !isPrivate {
 		if s.analytics != nil && r.Method == http.MethodGet {
 			s.analytics.RecordView(rec.ID)
 		}
@@ -1417,10 +1506,16 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) serveIndexHTML(w http.ResponseWriter, og string) {
+	s.serveIndexHTMLWithStatus(w, og, http.StatusOK)
+}
+
+func (s *Server) serveIndexHTMLWithStatus(w http.ResponseWriter, og string, status int) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.WriteHeader(status)
 	if og == "" || !s.indexHasMarker {
 		_, _ = w.Write(s.indexPlainBytes)
 		return
@@ -1437,13 +1532,23 @@ func (s *Server) handleFileThumb(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	allowed, isPrivate, err := s.canAccessFileDirect(r.Context(), r, rec)
+	if err != nil || !allowed {
+		http.NotFound(w, r)
+		return
+	}
 	f, err := s.local.OpenThumb(rec.ThumbPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+	if isPrivate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+	}
 	defer f.Close()
 	http.ServeContent(w, r, rec.ThumbPath, time.Time{}, f)
 }
@@ -1455,6 +1560,15 @@ func (s *Server) handleFileText(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusNotFound, "File not found")
 		return
 	}
+	allowed, isPrivate, err := s.canAccessFileDirect(r.Context(), r, rec)
+	if err != nil || !allowed {
+		jsonError(w, http.StatusNotFound, "File not found")
+		return
+	}
+	s.serveFileTextContent(w, r, rec, isPrivate)
+}
+
+func (s *Server) serveFileTextContent(w http.ResponseWriter, r *http.Request, rec db.FileRecord, isPrivate bool) {
 	if rec.Kind != "text" && rec.Kind != "code" && !rec.IsNote {
 		jsonError(w, http.StatusBadRequest, "Not a text or code file")
 		return
@@ -1491,19 +1605,31 @@ func (s *Server) handleFileText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	if isPrivate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
 
-func setObjectHeaders(w http.ResponseWriter, mimeType, etag, origName string, forceDownload bool) {
+func setObjectHeaders(w http.ResponseWriter, mimeType, etag, origName string, forceDownload, isPrivate bool) {
 	if mimeType != "" {
 		w.Header().Set("Content-Type", mimeType)
 	}
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400")
-	if etag != "" {
-		w.Header().Set("ETag", etag)
+	if w.Header().Get("Accept-Ranges") == "" {
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	if isPrivate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400")
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
 	}
 	if forceDownload {
 		safe := sanitizeFilename(origName)

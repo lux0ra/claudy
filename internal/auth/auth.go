@@ -355,6 +355,16 @@ func (m *Manager) HashPassword(ctx context.Context, password string) (string, er
 	return HashPassword(password)
 }
 
+// VerifyPasswordHash verifies a password against a stored hash while respecting the concurrency limiter.
+func (m *Manager) VerifyPasswordHash(ctx context.Context, storedHash, password string) (bool, error) {
+	release, err := m.acquireHashSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return VerifyPassword(storedHash, password), nil
+}
+
 // GenerateSessionSecret generates a cryptographically random 32-byte secret for HMAC-SHA256 session signing.
 func GenerateSessionSecret() ([]byte, error) {
 	b := make([]byte, 32)
@@ -634,4 +644,49 @@ func (m *Manager) signParts(a, b, c, d string) string {
 	}
 	var sum [sha256.Size]byte
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
+}
+
+const shareUnlockTTL = 24 * time.Hour
+
+// SetShareUnlockCookie issues an HttpOnly HMAC-signed unlock cookie scoped to a specific share link and version stamp.
+func (m *Manager) SetShareUnlockCookie(w http.ResponseWriter, shareID, versionStamp string) {
+	exp := time.Now().Add(shareUnlockTTL).Unix()
+	payload := shareID + "." + strconv.FormatInt(exp, 10)
+	sig := m.sign("share:" + payload + ":" + versionStamp)
+
+	m.mu.RLock()
+	secure := m.secureCookie
+	m.mu.RUnlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "claudy_share_" + shareID,
+		Value:    payload + "." + sig,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(shareUnlockTTL.Seconds()),
+	})
+}
+
+// ValidateShareUnlockCookie checks whether the request carries a valid unlock cookie for the share link.
+func (m *Manager) ValidateShareUnlockCookie(r *http.Request, shareID, versionStamp string) bool {
+	c, err := r.Cookie("claudy_share_" + shareID)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	sid, rest, ok := strings.Cut(c.Value, ".")
+	if !ok || sid != shareID {
+		return false
+	}
+	expStr, sig, ok := strings.Cut(rest, ".")
+	if !ok || expStr == "" || sig == "" || strings.IndexByte(sig, '.') >= 0 {
+		return false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return false
+	}
+	expected := m.sign("share:" + sid + "." + expStr + ":" + versionStamp)
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) == 1
 }

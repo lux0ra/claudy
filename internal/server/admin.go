@@ -25,20 +25,22 @@ import (
 
 type fileDTO struct {
 	db.FileRecord
-	Tags     []db.TagRecord `json:"tags,omitempty"`
-	URL      string         `json:"url"`
-	RawURL   string         `json:"raw_url"`
-	ViewURL  string         `json:"view_url"`
-	ThumbURL string         `json:"thumb_url,omitempty"`
+	Tags             []db.TagRecord `json:"tags,omitempty"`
+	EffectivePrivate bool           `json:"effective_private,omitempty"`
+	URL              string         `json:"url"`
+	RawURL           string         `json:"raw_url"`
+	ViewURL          string         `json:"view_url"`
+	ThumbURL         string         `json:"thumb_url,omitempty"`
 }
 
 func (s *Server) toDTO(rec db.FileRecord) fileDTO {
 	direct := s.shortDirectURL(rec)
 	dto := fileDTO{
-		FileRecord: rec,
-		URL:        direct,
-		RawURL:     direct,
-		ViewURL:    s.configSnapshot().BaseURL + "/" + rec.ID,
+		FileRecord:       rec,
+		EffectivePrivate: rec.Visibility == db.VisibilityPrivate,
+		URL:              direct,
+		RawURL:           direct,
+		ViewURL:          s.configSnapshot().BaseURL + "/" + rec.ID,
 	}
 	if rec.ThumbPath != "" {
 		dto.ThumbURL = "/api/files/" + rec.ID + "/thumb"
@@ -126,7 +128,22 @@ func (s *Server) handlePublicFileMeta(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Database error")
 		return
 	}
-	jsonReply(w, http.StatusOK, s.toDTO(rec))
+	allowed, isPrivate, err := s.canAccessFileDirect(r.Context(), r, rec)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	if !allowed {
+		jsonError(w, http.StatusNotFound, "File not found")
+		return
+	}
+	if isPrivate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	}
+	dto := s.toDTO(rec)
+	dto.EffectivePrivate = isPrivate
+	jsonReply(w, http.StatusOK, dto)
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
@@ -328,10 +345,19 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	tagsByFile, _ := s.db.GetTagsForFiles(r.Context(), fileIDs)
 
+	folderPrivCache := make(map[string]bool)
 	dtos := make([]fileDTO, 0, len(files))
 	for _, f := range files {
 		dto := s.toDTO(f)
 		dto.Tags = tagsByFile[f.ID]
+		if !dto.EffectivePrivate && f.FolderID != "" {
+			priv, seen := folderPrivCache[f.FolderID]
+			if !seen {
+				priv, _ = s.db.IsFolderEffectivelyPrivate(r.Context(), f.FolderID)
+				folderPrivCache[f.FolderID] = priv
+			}
+			dto.EffectivePrivate = priv
+		}
 		dtos = append(dtos, dto)
 	}
 	if limit <= 0 || limit > 200 {
@@ -362,6 +388,7 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 		Pinned        *bool    `json:"pinned"`
 		Favorite      *bool    `json:"favorite"`
 		FolderID      *string  `json:"folder_id"`
+		Visibility    *string  `json:"visibility"`
 		TagIDs        []string `json:"tag_ids"`
 		RetentionDays *int     `json:"retention_days"` // 0 = never expire, >0 = days from now
 		ExpiresAt     *string  `json:"expires_at"`     // optional RFC3339 custom timestamp
@@ -420,6 +447,18 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			jsonError(w, http.StatusInternalServerError, "Failed to update favorite")
+			return
+		}
+	}
+	if body.Visibility != nil {
+		if _, err := s.db.SetFileVisibility(r.Context(), id, *body.Visibility); err != nil {
+			if errors.Is(err, db.ErrInvalidVisibility) {
+				jsonError(w, http.StatusBadRequest, err.Error())
+			} else if errors.Is(err, db.ErrNotFound) {
+				jsonError(w, http.StatusNotFound, "File not found")
+			} else {
+				jsonError(w, http.StatusInternalServerError, "Failed to update visibility")
+			}
 			return
 		}
 	}
@@ -728,6 +767,7 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		RetentionDays *int     `json:"retention_days"`
 		FolderID      string   `json:"folder_id"`
 		TagID         string   `json:"tag_id"`
+		Visibility    string   `json:"visibility"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.IDs) == 0 {
 		jsonError(w, http.StatusBadRequest, "Invalid bulk request")
@@ -739,6 +779,21 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch body.Action {
+	case "set_visibility":
+		n, err := s.db.BulkSetFileVisibility(r.Context(), body.IDs, body.Visibility)
+		if err != nil {
+			if errors.Is(err, db.ErrInvalidVisibility) {
+				jsonError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to update visibility")
+			return
+		}
+		for _, id := range body.IDs {
+			s.metaCache.Invalidate(id)
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
 	case "move_folder":
 		n, err := s.db.MoveFilesToFolder(r.Context(), body.IDs, body.FolderID)
 		if err != nil {

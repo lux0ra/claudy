@@ -62,7 +62,8 @@ Response:
 Mutating admin endpoints require both the `HttpOnly` session cookie (`claudy_session`) and the session-bound `X-CSRF-Token` header.
 
 - **Auth**: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
-- **Files**: `GET /api/admin/files`, `PATCH /api/admin/files/{id}`, `DELETE /api/admin/files/{id}`, `POST /api/admin/files/{id}/move`, `POST /api/admin/files/bulk`, `POST /api/admin/files/zip`
+- **Files**: `GET /api/admin/files`, `PATCH /api/admin/files/{id}` (including `visibility`), `DELETE /api/admin/files/{id}`, `POST /api/admin/files/{id}/move`, `POST /api/admin/files/bulk`, `POST /api/admin/files/zip`
+- **Share Links**: `GET/POST /api/admin/shares`, `PATCH/DELETE /api/admin/shares/{id}`, public `GET /api/shares/{key}`, `POST /api/shares/{key}/unlock`, `GET /api/shares/{key}/download`
 - **Notes**: `POST /api/admin/notes` (`title`, `content`, `language`, `retention_days`, `pinned`)
 - **Monitoring**: `GET /api/admin/stats`, `GET /api/admin/analytics?range=24h|7d|30d`
 - **Storage**: `GET /api/admin/storage`, `PATCH /api/admin/storage`, `POST /api/admin/storage/oci/discover`, `POST /api/admin/storage/oci/test`, `POST /api/admin/storage/s3/discover`, `POST /api/admin/storage/s3/test`

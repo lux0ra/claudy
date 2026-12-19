@@ -49,6 +49,8 @@ type FileRecord struct {
 	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
 	TrashPurgeAt     *time.Time `json:"trash_purge_at,omitempty"`
 	PreTrashFolderID string     `json:"-"`
+	Visibility       string     `json:"visibility"`
+	OwnerID          string     `json:"owner_id,omitempty"`
 }
 
 type FolderRecord struct {
@@ -61,6 +63,8 @@ type FolderRecord struct {
 	TrashPurgeAt   *time.Time `json:"trash_purge_at,omitempty"`
 	FileCount      int64      `json:"file_count"`
 	SubfolderCount int64      `json:"subfolder_count"`
+	Visibility     string     `json:"visibility"`
+	OwnerID        string     `json:"owner_id,omitempty"`
 }
 
 type TagRecord struct {
@@ -516,6 +520,35 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_files_trash_purge ON files(deleted_at, trash_purge_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id, file_id)`,
 	}},
+	{version: 7, stmts: []string{
+		`ALTER TABLE files ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'`,
+		`ALTER TABLE files ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE folders ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'`,
+		`ALTER TABLE folders ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS share_links (
+			id TEXT PRIMARY KEY,
+			token TEXT NOT NULL UNIQUE,
+			slug TEXT UNIQUE COLLATE NOCASE,
+			target_type TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			owner_id TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			password_hash TEXT NOT NULL DEFAULT '',
+			expires_at TEXT,
+			max_downloads INTEGER NOT NULL DEFAULT 0,
+			download_count INTEGER NOT NULL DEFAULT 0,
+			view_count INTEGER NOT NULL DEFAULT 0,
+			revoked_at TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			last_accessed_at TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_links_target ON share_links(target_type, target_id, revoked_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(token)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_links_slug ON share_links(slug)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_visibility ON files(visibility, deleted_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_folders_visibility ON folders(visibility, deleted_at)`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -680,7 +713,7 @@ func VerifyBackupFile(ctx context.Context, path string) error {
 	return verifyDB.Close()
 }
 
-const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads, folder_id, favorite, deleted_at, trash_purge_at, pre_trash_folder_id`
+const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads, folder_id, favorite, deleted_at, trash_purge_at, pre_trash_folder_id, visibility, owner_id`
 
 func (d *DB) InsertFile(ctx context.Context, f FileRecord) error { return d.CommitFile(ctx, f, "") }
 
@@ -713,15 +746,17 @@ func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error
 	if f.TrashPurgeAt != nil {
 		purge = sql.NullString{String: f.TrashPurgeAt.UTC().Format(time.RFC3339), Valid: true}
 	}
+	vis := NormalizeVisibility(f.Visibility)
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `,
 		f.ID, f.Bucket, f.Filename, f.Ext, f.Kind, f.OriginalName, f.MIMEType, f.Size,
 		f.UploadedAt.UTC().Format(time.RFC3339), exp, f.StorageType, f.StoragePath, f.ETag,
 		boolToInt(f.Pinned), f.SHA256, f.Width, f.Height, f.DurationMs, f.ThumbPath, f.ThumbSize,
 		f.Language, boolToInt(f.IsNote), f.Views, f.Downloads,
 		f.FolderID, boolToInt(f.Favorite), del, purge, f.PreTrashFolderID,
+		vis, f.OwnerID,
 	)
 	if err == nil {
 		err = tx.Commit()
@@ -1803,6 +1838,7 @@ func scanFile(s scanner) (FileRecord, error) {
 		&rec.Width, &rec.Height, &rec.DurationMs, &rec.ThumbPath, &rec.ThumbSize,
 		&rec.Language, &isNote, &rec.Views, &rec.Downloads,
 		&rec.FolderID, &favorite, &deletedStr, &purgeStr, &rec.PreTrashFolderID,
+		&rec.Visibility, &rec.OwnerID,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1810,6 +1846,7 @@ func scanFile(s scanner) (FileRecord, error) {
 		}
 		return FileRecord{}, err
 	}
+	rec.Visibility = NormalizeVisibility(rec.Visibility)
 	rec.Pinned = pinned != 0
 	rec.IsNote = isNote != 0
 	rec.Favorite = favorite != 0

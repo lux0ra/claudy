@@ -16,6 +16,47 @@ export interface FolderItem {
   trash_purge_at?: string;
   file_count: number;
   subfolder_count: number;
+  visibility?: 'public' | 'private';
+}
+
+export interface ShareLinkItem {
+  id: string;
+  token: string;
+  slug?: string;
+  target_type: 'file' | 'folder';
+  target_id: string;
+  label?: string;
+  has_password: boolean;
+  expires_at?: string;
+  max_downloads: number;
+  download_count: number;
+  view_count: number;
+  revoked_at?: string;
+  created_at: string;
+  updated_at: string;
+  last_accessed_at?: string;
+  url: string;
+  short_url?: string;
+  target_name?: string;
+  status: 'active' | 'expired' | 'exhausted' | 'revoked';
+}
+
+export interface PublicShareResponse {
+  locked: boolean;
+  target_type: 'file' | 'folder';
+  label?: string;
+  expires_at?: string;
+  max_downloads?: number;
+  download_count?: number;
+  file?: FileItem;
+  download_url?: string;
+  text_url?: string;
+  root_folder?: FolderItem;
+  folder?: FolderItem;
+  breadcrumbs?: FolderItem[];
+  folders?: FolderItem[];
+  files?: FileItem[];
+  total?: number;
 }
 
 export interface TrashSettings {
@@ -41,6 +82,8 @@ export interface FileItem {
   pinned: boolean;
   favorite?: boolean;
   folder_id?: string;
+  visibility?: 'public' | 'private';
+  effective_private?: boolean;
   deleted_at?: string;
   trash_purge_at?: string;
   tags?: TagItem[];
@@ -349,6 +392,7 @@ export const api = {
       pinned?: boolean;
       favorite?: boolean;
       folder_id?: string;
+      visibility?: 'public' | 'private';
       tag_ids?: string[];
       retention_days?: number;
       expires_at?: string;
@@ -379,9 +423,9 @@ export const api = {
     });
   },
   bulkFiles(
-    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention',
+    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention' | 'set_visibility',
     ids: string[],
-    opts?: { retentionDays?: number; folderId?: string; tagId?: string }
+    opts?: { retentionDays?: number; folderId?: string; tagId?: string; visibility?: 'public' | 'private' }
   ) {
     return request<{ affected: number }>('/api/admin/files/bulk', {
       method: 'POST',
@@ -392,6 +436,7 @@ export const api = {
         retention_days: opts?.retentionDays,
         folder_id: opts?.folderId,
         tag_id: opts?.tagId,
+        visibility: opts?.visibility,
       }),
     });
   },
@@ -410,11 +455,70 @@ export const api = {
       body: JSON.stringify({ name, parent_id }),
     });
   },
-  updateFolder(id: string, payload: { name?: string; parent_id?: string }) {
+  updateFolder(id: string, payload: { name?: string; parent_id?: string; visibility?: 'public' | 'private' }) {
     return request<FolderItem>(`/api/admin/folders/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+  },
+  listShares(params?: { target_type?: 'file' | 'folder'; target_id?: string }) {
+    const sp = new URLSearchParams();
+    if (params?.target_type) sp.set('target_type', params.target_type);
+    if (params?.target_id) sp.set('target_id', params.target_id);
+    const qs = sp.toString();
+    return request<{ shares: ShareLinkItem[] }>(`/api/admin/shares${qs ? '?' + qs : ''}`);
+  },
+  createShare(payload: {
+    target_type: 'file' | 'folder';
+    target_id: string;
+    slug?: string;
+    label?: string;
+    password?: string;
+    expires_in_hours?: number;
+    expires_at?: string;
+    max_downloads?: number;
+  }) {
+    return request<ShareLinkItem>('/api/admin/shares', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateShare(
+    id: string,
+    payload: {
+      slug?: string;
+      label?: string;
+      password?: string;
+      clear_password?: boolean;
+      expires_in_hours?: number;
+      expires_at?: string;
+      clear_expiry?: boolean;
+      max_downloads?: number;
+      revoke?: boolean;
+    }
+  ) {
+    return request<ShareLinkItem>(`/api/admin/shares/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteShare(id: string) {
+    return request<{ deleted: boolean }>(`/api/admin/shares/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  getPublicShare(key: string, folderId = '') {
+    const qs = folderId ? `?folder_id=${encodeURIComponent(folderId)}` : '';
+    return request<PublicShareResponse>(`/api/shares/${encodeURIComponent(key)}${qs}`);
+  },
+  unlockPublicShare(key: string, password: string) {
+    return request<{ unlocked: boolean }>(`/api/shares/${encodeURIComponent(key)}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
     });
   },
   deleteFolder(id: string, permanent = false) {

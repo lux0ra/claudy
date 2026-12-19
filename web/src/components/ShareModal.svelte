@@ -1,0 +1,562 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    Ban,
+    Check,
+    ChevronDown,
+    Clock,
+    Copy,
+    Download,
+    Eye,
+    Globe,
+    KeyRound,
+    Link2,
+    Lock,
+    Pencil,
+    Plus,
+    Trash2,
+    X,
+  } from 'lucide-svelte';
+  import { api, type ShareLinkItem } from '../lib/api';
+  import { copyToClipboard, formatDate } from '../lib/utils';
+
+  let {
+    targetType,
+    targetId,
+    targetName,
+    visibility = 'public',
+    effectivePrivate = false,
+    directUrl = '',
+    onVisibilityChanged,
+    onClose,
+    onToast,
+  }: {
+    targetType: 'file' | 'folder';
+    targetId: string;
+    targetName: string;
+    visibility?: 'public' | 'private';
+    effectivePrivate?: boolean;
+    directUrl?: string;
+    onVisibilityChanged: (next: 'public' | 'private') => void;
+    onClose: () => void;
+    onToast: (msg: string, kind?: 'ok' | 'err') => void;
+  } = $props();
+
+  let currentVis = $state<'public' | 'private'>('public');
+  let savingVis = $state(false);
+  let shares = $state<ShareLinkItem[]>([]);
+  let loading = $state(true);
+
+  // Create form (simple by default, advanced collapsible)
+  let showAdvanced = $state(false);
+  let creating = $state(false);
+  let slug = $state('');
+  let label = $state('');
+  let password = $state('');
+  let expiresPreset = $state('0'); // hours: 0, 1, 24, 168, 720
+  let maxDownloadsPreset = $state('0'); // 0, 1, 5, 10, custom
+  let customMaxDownloads = $state('');
+
+  // Inline edit state for an existing link
+  let editingId = $state<string | null>(null);
+  let editSlug = $state('');
+  let editLabel = $state('');
+  let editPassword = $state('');
+  let editClearPassword = $state(false);
+  let editExpiresPreset = $state('keep');
+  let editMaxDownloads = $state('0');
+  let savingEdit = $state(false);
+
+  let copiedId = $state<string | null>(null);
+
+  $effect(() => {
+    currentVis = visibility;
+  });
+
+  async function loadShares() {
+    loading = true;
+    try {
+      const res = await api.listShares({ target_type: targetType, target_id: targetId });
+      shares = res.shares;
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : 'Failed to load share links', 'err');
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(loadShares);
+
+  async function setVisibility(next: 'public' | 'private') {
+    if (next === currentVis || savingVis) return;
+    savingVis = true;
+    try {
+      if (targetType === 'file') {
+        await api.updateFile(targetId, { visibility: next });
+      } else {
+        await api.updateFolder(targetId, { visibility: next });
+      }
+      currentVis = next;
+      onVisibilityChanged(next);
+      onToast(next === 'private' ? 'Access set to Private' : 'Access set to Public');
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : 'Failed to update access', 'err');
+    } finally {
+      savingVis = false;
+    }
+  }
+
+  async function createLink(e: SubmitEvent) {
+    e.preventDefault();
+    creating = true;
+    try {
+      const maxDl =
+        maxDownloadsPreset === 'custom'
+          ? Math.max(0, Number(customMaxDownloads) || 0)
+          : Number(maxDownloadsPreset) || 0;
+      const expHours = Number(expiresPreset) || 0;
+      const created = await api.createShare({
+        target_type: targetType,
+        target_id: targetId,
+        slug: slug.trim() || undefined,
+        label: label.trim() || undefined,
+        password: password || undefined,
+        expires_in_hours: expHours > 0 ? expHours : undefined,
+        max_downloads: maxDl,
+      });
+      shares = [created, ...shares];
+      slug = '';
+      label = '';
+      password = '';
+      expiresPreset = '0';
+      maxDownloadsPreset = '0';
+      customMaxDownloads = '';
+      showAdvanced = false;
+      const linkUrl = created.short_url || created.url;
+      await copyToClipboard(linkUrl);
+      onToast('Share link created & copied');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to create share link', 'err');
+    } finally {
+      creating = false;
+    }
+  }
+
+  function startEdit(s: ShareLinkItem) {
+    editingId = s.id;
+    editSlug = s.slug || '';
+    editLabel = s.label || '';
+    editPassword = '';
+    editClearPassword = false;
+    editExpiresPreset = 'keep';
+    editMaxDownloads = String(s.max_downloads || 0);
+  }
+
+  async function saveEdit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!editingId) return;
+    savingEdit = true;
+    try {
+      const payload: Parameters<typeof api.updateShare>[1] = {
+        slug: editSlug.trim(),
+        label: editLabel.trim(),
+        max_downloads: Math.max(0, Number(editMaxDownloads) || 0),
+      };
+      if (editClearPassword) payload.clear_password = true;
+      else if (editPassword) payload.password = editPassword;
+      if (editExpiresPreset === 'clear') payload.clear_expiry = true;
+      else if (editExpiresPreset !== 'keep') payload.expires_in_hours = Number(editExpiresPreset);
+
+      const updated = await api.updateShare(editingId, payload);
+      shares = shares.map((x) => (x.id === updated.id ? updated : x));
+      editingId = null;
+      onToast('Share link updated');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Update failed', 'err');
+    } finally {
+      savingEdit = false;
+    }
+  }
+
+  async function toggleRevoke(s: ShareLinkItem) {
+    try {
+      const updated = await api.updateShare(s.id, { revoke: !s.revoked_at });
+      shares = shares.map((x) => (x.id === updated.id ? updated : x));
+      onToast(updated.revoked_at ? 'Share link revoked' : 'Share link restored');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to update link', 'err');
+    }
+  }
+
+  async function removeLink(s: ShareLinkItem) {
+    try {
+      await api.deleteShare(s.id);
+      shares = shares.filter((x) => x.id !== s.id);
+      if (editingId === s.id) editingId = null;
+      onToast('Share link deleted');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to delete link', 'err');
+    }
+  }
+
+  async function copyLink(id: string, url: string) {
+    if (await copyToClipboard(url)) {
+      copiedId = id;
+      setTimeout(() => {
+        if (copiedId === id) copiedId = null;
+      }, 1600);
+      onToast('Link copied');
+    }
+  }
+</script>
+
+<div
+  role="presentation"
+  onclick={onClose}
+  onkeydown={(e) => e.key === 'Escape' && onClose()}
+  class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4 backdrop-blur-md"
+>
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Share settings"
+    tabindex="-1"
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => e.key === 'Escape' && onClose()}
+    class="flex w-full sm:max-w-lg max-h-[90dvh] flex-col rounded-t-xl sm:rounded-xl border-t sm:border border-border bg-card shadow-xl overflow-hidden safe-bottom"
+  >
+    <!-- Header -->
+    <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+      <div class="min-w-0">
+        <h2 class="text-sm font-semibold truncate">Share &middot; {targetName}</h2>
+        <p class="text-[11px] text-muted-foreground">
+          {targetType === 'folder' ? 'Folder access & share links' : 'File access & share links'}
+        </p>
+      </div>
+      <button
+        type="button"
+        onclick={onClose}
+        aria-label="Close"
+        class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+      >
+        <X class="h-4 w-4" />
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+      <!-- Access Level Toggle -->
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-3">
+        <div class="space-y-0.5 min-w-0">
+          <div class="flex items-center gap-1.5 font-medium text-foreground">
+            {#if currentVis === 'private' || effectivePrivate}
+              <Lock class="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Private</span>
+            {:else}
+              <Globe class="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Public</span>
+            {/if}
+          </div>
+          <p class="text-[11px] text-muted-foreground">
+            {#if currentVis === 'public' && effectivePrivate}
+              Inherited private from a parent folder. Only share links grant access.
+            {:else if currentVis === 'private'}
+              Direct links return 404. Accessible only to you or via share links below.
+            {:else}
+              Accessible via direct short URL.
+            {/if}
+          </p>
+        </div>
+
+        <div class="inline-flex rounded-md border border-border bg-card p-0.5 shrink-0">
+          <button
+            type="button"
+            disabled={savingVis}
+            onclick={() => setVisibility('public')}
+            class={`rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer disabled:opacity-50 ${
+              currentVis === 'public' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Public
+          </button>
+          <button
+            type="button"
+            disabled={savingVis}
+            onclick={() => setVisibility('private')}
+            class={`rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer disabled:opacity-50 ${
+              currentVis === 'private' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Private
+          </button>
+        </div>
+      </div>
+
+      {#if targetType === 'file' && directUrl && currentVis === 'public' && !effectivePrivate}
+        <div class="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2">
+          <code class="flex-1 truncate font-mono text-[11px] text-muted-foreground">{directUrl}</code>
+          <button
+            type="button"
+            onclick={() => copyLink('direct', directUrl)}
+            class="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent cursor-pointer"
+          >
+            {#if copiedId === 'direct'}
+              <Check class="h-3 w-3 text-emerald-500" /> Copied
+            {:else}
+              <Copy class="h-3 w-3 text-muted-foreground" /> Copy direct
+            {/if}
+          </button>
+        </div>
+      {/if}
+
+      <!-- Create Share Link -->
+      <form onsubmit={createLink} class="rounded-lg border border-border bg-background p-3 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onclick={() => (showAdvanced = !showAdvanced)}
+            class="inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover:opacity-80 cursor-pointer"
+          >
+            <Link2 class="h-3.5 w-3.5 text-muted-foreground" />
+            <span>New share link</span>
+            <ChevronDown class={`h-3.5 w-3.5 text-muted-foreground transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
+          </button>
+          <button
+            type="submit"
+            disabled={creating}
+            class="inline-flex h-8 sm:h-7 items-center gap-1 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>{creating ? 'Creating...' : 'Create link'}</span>
+          </button>
+        </div>
+
+        {#if showAdvanced}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-border">
+            <div>
+              <label class="block text-[11px] text-muted-foreground mb-1" for="sh-pass">Password (optional)</label>
+              <input
+                id="sh-pass"
+                type="password"
+                bind:value={password}
+                placeholder="Leave blank for none"
+                class="h-8 w-full rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+              />
+            </div>
+
+            <div>
+              <label class="block text-[11px] text-muted-foreground mb-1" for="sh-exp">Expires</label>
+              <select
+                id="sh-exp"
+                bind:value={expiresPreset}
+                class="h-8 w-full rounded-md border border-border bg-card px-2 text-xs"
+              >
+                <option value="0">Never</option>
+                <option value="1">1 hour</option>
+                <option value="24">24 hours</option>
+                <option value="168">7 days</option>
+                <option value="720">30 days</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-[11px] text-muted-foreground mb-1" for="sh-dl">Download limit</label>
+              <div class="flex gap-1.5">
+                <select
+                  id="sh-dl"
+                  bind:value={maxDownloadsPreset}
+                  class="h-8 flex-1 rounded-md border border-border bg-card px-2 text-xs"
+                >
+                  <option value="0">Unlimited</option>
+                  <option value="1">One-time (1 download)</option>
+                  <option value="5">5 downloads</option>
+                  <option value="10">10 downloads</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                {#if maxDownloadsPreset === 'custom'}
+                  <input
+                    type="number"
+                    min="1"
+                    bind:value={customMaxDownloads}
+                    placeholder="N"
+                    class="h-8 w-16 rounded-md border border-border bg-card px-2 text-xs"
+                  />
+                {/if}
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[11px] text-muted-foreground mb-1" for="sh-slug">Custom short URL</label>
+              <input
+                id="sh-slug"
+                type="text"
+                bind:value={slug}
+                placeholder="e.g. q4-report"
+                class="h-8 w-full rounded-md border border-border bg-card px-2.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+              />
+            </div>
+
+            <div class="sm:col-span-2">
+              <label class="block text-[11px] text-muted-foreground mb-1" for="sh-label">Note / label (optional)</label>
+              <input
+                id="sh-label"
+                type="text"
+                bind:value={label}
+                placeholder="e.g. Sent to client"
+                class="h-8 w-full rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+              />
+            </div>
+          </div>
+        {/if}
+      </form>
+
+      <!-- Existing Share Links -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between text-[11px] text-muted-foreground px-0.5">
+          <span class="font-medium uppercase tracking-wider">Active &amp; Past Links ({shares.length})</span>
+        </div>
+
+        {#if loading}
+          <div class="flex justify-center py-6">
+            <div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
+          </div>
+        {:else if shares.length === 0}
+          <p class="rounded-lg border border-border bg-background p-3 text-center text-muted-foreground">
+            No share links created yet.
+          </p>
+        {:else}
+          <div class="divide-y divide-border rounded-lg border border-border bg-background">
+            {#each shares as s (s.id)}
+              {@const primaryUrl = s.short_url || s.url}
+              <div class="p-3 space-y-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 space-y-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <code class="truncate max-w-[210px] sm:max-w-[260px] font-mono text-[11px] text-foreground">
+                        {s.slug ? `/${s.slug}` : `/s/${s.token.slice(0, 10)}…`}
+                      </code>
+                      <span
+                        class={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          s.status === 'active'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-destructive/15 text-destructive'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
+                      {#if s.has_password}
+                        <span class="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          <KeyRound class="h-2.5 w-2.5" /> PW
+                        </span>
+                      {/if}
+                    </div>
+                    {#if s.label}
+                      <p class="text-[11px] text-foreground">{s.label}</p>
+                    {/if}
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-mono text-muted-foreground">
+                      <span class="inline-flex items-center gap-1"><Eye class="h-3 w-3" /> {s.view_count}</span>
+                      <span class="inline-flex items-center gap-1">
+                        <Download class="h-3 w-3" />
+                        {s.max_downloads > 0 ? `${s.download_count}/${s.max_downloads}` : s.download_count}
+                      </span>
+                      {#if s.expires_at}
+                        <span class="inline-flex items-center gap-1"><Clock class="h-3 w-3" /> {formatDate(s.expires_at)}</span>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <div class="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onclick={() => copyLink(s.id, primaryUrl)}
+                      title="Copy link"
+                      class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                    >
+                      {#if copiedId === s.id}<Check class="h-3.5 w-3.5 text-emerald-500" />{:else}<Copy class="h-3.5 w-3.5" />{/if}
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (editingId === s.id ? (editingId = null) : startEdit(s))}
+                      title="Edit link"
+                      class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                    >
+                      <Pencil class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => toggleRevoke(s)}
+                      title={s.revoked_at ? 'Restore link' : 'Revoke link'}
+                      class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                    >
+                      <Ban class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => removeLink(s)}
+                      title="Delete link"
+                      class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                    >
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {#if editingId === s.id}
+                  <form onsubmit={saveEdit} class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-md border border-border bg-card p-2.5">
+                    <input
+                      type="text"
+                      bind:value={editSlug}
+                      placeholder="Custom short URL"
+                      class="h-8 rounded border border-border bg-background px-2 font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      bind:value={editLabel}
+                      placeholder="Label"
+                      class="h-8 rounded border border-border bg-background px-2 text-xs"
+                    />
+                    <input
+                      type="password"
+                      bind:value={editPassword}
+                      disabled={editClearPassword}
+                      placeholder={s.has_password ? 'New password (leave blank to keep)' : 'Set password'}
+                      class="h-8 rounded border border-border bg-background px-2 text-xs disabled:opacity-40"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      bind:value={editMaxDownloads}
+                      placeholder="Max downloads (0 = ∞)"
+                      class="h-8 rounded border border-border bg-background px-2 text-xs"
+                    />
+                    <select bind:value={editExpiresPreset} class="h-8 rounded border border-border bg-background px-2 text-xs">
+                      <option value="keep">Keep expiry</option>
+                      <option value="clear">Remove expiry</option>
+                      <option value="1">1 hour from now</option>
+                      <option value="24">24 hours from now</option>
+                      <option value="168">7 days from now</option>
+                      <option value="720">30 days from now</option>
+                    </select>
+                    <div class="flex items-center justify-between gap-2">
+                      {#if s.has_password}
+                        <label class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+                          <input type="checkbox" bind:checked={editClearPassword} class="accent-foreground" />
+                          <span>Remove PW</span>
+                        </label>
+                      {:else}
+                        <span></span>
+                      {/if}
+                      <div class="flex gap-1.5">
+                        <button type="button" onclick={() => (editingId = null)} class="h-7 rounded border border-border px-2 text-[11px] hover:bg-accent cursor-pointer">Cancel</button>
+                        <button type="submit" disabled={savingEdit} class="h-7 rounded bg-foreground px-2.5 text-[11px] font-medium text-background cursor-pointer">Save</button>
+                      </div>
+                    </div>
+                  </form>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+  </div>
+</div>

@@ -66,6 +66,12 @@ func (c *metaCache) Invalidate(id string) {
 	c.mu.Unlock()
 }
 
+func (c *metaCache) Clear() {
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
 var gzipPool = sync.Pool{
 	New: func() any {
 		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
