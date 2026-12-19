@@ -52,7 +52,12 @@
           }
           versionBeforeUpdate = '';
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
+          stopUpdatePoll();
+          window.location.reload();
+          return;
+        }
         reconnecting = true;
       }
     }, 1200);

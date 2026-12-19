@@ -308,7 +308,12 @@ WHERE id = ?`, nextRole, nextQuota, boolToInt(nextDisabled), nextEpoch, now.Form
 func (d *DB) UpdateUserPassword(ctx context.Context, id, newHash string) (string, error) {
 	newEpoch := randomHex16()
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := d.sql.ExecContext(ctx, `
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 UPDATE users SET password_hash = ?, session_epoch = ?, updated_at = ? WHERE id = ?`,
 		newHash, newEpoch, now, id)
 	if err != nil {
@@ -316,6 +321,14 @@ UPDATE users SET password_hash = ?, session_epoch = ?, updated_at = ? WHERE id =
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return "", ErrNotFound
+	}
+	if id == DefaultAdminID {
+		if err := setSetting(ctx, tx, "admin_password_hash", newHash); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
 	}
 	return newEpoch, nil
 }

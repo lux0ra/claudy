@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.6] — 2026-12-20
+
+### Fixed
+- Restarts and updates preserve the default administrator password set in Account and existing sessions. Environment credentials initialize the default administrator only when no password is stored.
+- Administrator password changes now update the user and legacy password records in one SQLite transaction.
+- Update progress stops polling and reloads the session when access expires during a restart.
+
+**Rollback:** v2.6.0 and v2.6.5 can overwrite the stored administrator password with the environment credential on startup. See the [rollback instructions](docs/UPGRADE.md).
+
 ## [2.6.5] — 2026-12-19
 
 ### Added

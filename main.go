@@ -386,34 +386,27 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 		}
 	}
 
-	// Reconcile the authoritative environment credential before accepting requests.
-	previous := settings["admin_password_hash"]
-	desired := cfg.AdminPasswordHash
-	if desired == "" && cfg.AdminPassword != "" {
-		if previous != "" && auth.VerifyPassword(previous, cfg.AdminPassword) {
-			desired = previous
-		} else {
-			desired, err = auth.HashPassword(cfg.AdminPassword)
-			if err != nil {
-				return err
-			}
-		}
-		cfg.AdminPassword = ""
+	// Environment credentials bootstrap an empty account. A restart must never undo a password change.
+	admin, err := database.GetUserByID(ctx, db.DefaultAdminID)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return fmt.Errorf("load default admin: %w", err)
 	}
-	if desired != "" && desired != previous {
-		updates := map[string]string{"admin_password_hash": desired}
-		if previous != "" {
-			epoch, e := auth.GenerateSessionSecret()
-			if e != nil {
-				return e
-			}
-			settings["session_epoch"] = hex.EncodeToString(epoch)
-			updates["session_epoch"] = settings["session_epoch"]
-		}
-		if err := database.SaveSettings(ctx, updates, nil); err != nil {
+	switch {
+	case admin.PasswordHash != "":
+		cfg.AdminPasswordHash = admin.PasswordHash
+	case settings["admin_password_hash"] != "":
+		cfg.AdminPasswordHash = settings["admin_password_hash"]
+	case cfg.AdminPasswordHash == "" && cfg.AdminPassword != "":
+		cfg.AdminPasswordHash, err = auth.HashPassword(cfg.AdminPassword)
+		if err != nil {
 			return err
 		}
-		settings["admin_password_hash"] = desired
+	}
+	cfg.AdminPassword = ""
+	if cfg.AdminPasswordHash != "" && cfg.AdminPasswordHash != settings["admin_password_hash"] {
+		if err := database.SetSetting(ctx, "admin_password_hash", cfg.AdminPasswordHash); err != nil {
+			return err
+		}
 	}
 	if epoch := settings["session_epoch"]; epoch != "" {
 		mac := hmac.New(sha256.New, cfg.SessionSecret)
@@ -426,17 +419,9 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 		if v := settings["base_url"]; v != "" {
 			cfg.BaseURL = strings.TrimRight(v, "/")
 		}
-		if v := settings["admin_password_hash"]; v != "" {
-			cfg.AdminPasswordHash = v
-		}
-	} else if cfg.AdminPasswordHash == "" && settings["admin_password_hash"] != "" {
-		cfg.AdminPasswordHash = settings["admin_password_hash"]
 	}
 	if err := database.EnsureDefaultAdmin(ctx, cfg.AdminPasswordHash); err != nil {
 		return fmt.Errorf("ensure default admin: %w", err)
-	}
-	if desired != "" && desired != previous {
-		_ = database.SyncDefaultAdminPasswordHash(ctx, desired)
 	}
 	// Persisted UI settings take precedence over template defaults in .env (unless OCI_DISABLED explicitly locks local mode).
 	if os.Getenv("OCI_DISABLED") == "" && settings["storage_mode"] != "" {

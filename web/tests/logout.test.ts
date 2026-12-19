@@ -19,3 +19,10 @@ test('logout everywhere uses the same CSRF-protected session endpoint', async ()
   await api.logout(true);
   assert.deepEqual(paths, ['/api/auth/logout', '/api/auth/logout?everywhere=1']);
 });
+
+test('update polling can distinguish an expired session from a restarting server', async () => {
+  for (const status of [401, 403, 503]) {
+    globalThis.fetch = async () => Response.json({}, { status });
+    await assert.rejects(api.getUpdateStatus(), { status });
+  }
+});

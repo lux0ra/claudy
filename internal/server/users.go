@@ -422,7 +422,6 @@ func (s *Server) handleAccountChangePassword(w http.ResponseWriter, r *http.Requ
 	// Keep legacy default admin auth manager in sync when admin changes password.
 	if u.ID == db.DefaultAdminID {
 		s.auth.UpdatePasswordHash(newHash)
-		_ = s.db.SetSetting(r.Context(), "admin_password_hash", newHash)
 	}
 
 	csrf, err := s.auth.IssueUserSession(w, u.ID, newEpoch)
@@ -611,7 +610,6 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if targetID == db.DefaultAdminID {
 			s.auth.UpdatePasswordHash(hash)
-			_ = s.db.SetSetting(r.Context(), "admin_password_hash", hash)
 		}
 	}
 	jsonReply(w, http.StatusOK, u)

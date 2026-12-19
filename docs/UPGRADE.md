@@ -4,6 +4,10 @@
 
 ## In-App Software Updates (v2.2.2+)
 
+From v2.6.6, `ADMIN_PASSWORD` and `ADMIN_PASSWORD_HASH` initialize the default administrator only when no password is stored. Use **Settings → Account** to change the password.
+
+> **Rollback to v2.6.0 or v2.6.5:** These versions give the environment credential priority at startup. A stale `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH` can overwrite the password stored in SQLite and invalidate existing sessions. Before starting the older binary, make sure the effective credential in the service environment matches the password in the database snapshot being restored.
+
 Claudy can check for and apply signed releases from `github.com/lux0ra/claudy` in the **Software Update** section under **Settings → Updates**:
 
 - **Modes**: `Manual`, `Notify` (default — checks every 24 hours), `Auto Patch` (stable patches/hotfixes), and `Auto All` (all stable releases).
