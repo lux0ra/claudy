@@ -23,7 +23,6 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.3.0-18181b?style=flat-square" alt="Version 2.3.0" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -112,33 +111,23 @@ Claudy starts in `local` mode by default and does not initialize any cloud SDK u
 
 ## Performance & Footprint
 
-In the Linux ARM64 test, Claudy used about **8–9 MiB of cgroup memory** at idle before the first login. Argon2id temporarily raises memory use during login.
+On a Linux ARM64 systemd deployment, Claudy uses ~**8–9 MiB of cgroup memory** at idle before the first admin login (measured via systemd cgroup memory, distinct from Go heap allocation and process RSS). Admin login temporarily increases memory usage because Argon2id is configured with a `32 MiB` memory parameter.
 
 ## How Claudy Compares
 
-Feature and deployment comparison based on official documentation:
+Key architectural differences compared with other self-hosted file hosts ([Zipline](https://github.com/diced/zipline), [Chibisafe](https://github.com/chibisafe/chibisafe), [Gokapi](https://github.com/Forceu/Gokapi), [PicoShare](https://github.com/mtlynch/picoshare)):
 
 | Criterion | **Claudy** | Zipline | Chibisafe | Gokapi | PicoShare |
 |---|---|---|---|---|---|
-| **Standalone binary** | **✅** | ❌ (Node.js) | ❌ (Node.js) | ✅ | ✅ |
-| **No Docker required** | **✅** | ⚠️ Docker primary | ⚠️ Docker primary | ✅ | ✅ |
-| **No external DB required** | **✅ (SQLite WAL)** | ⚠️ Optional (PGlite) | ✅ (SQLite) | ✅ (SQLite) | ✅ (SQLite) |
-| **Built-in web dashboard** | **✅** | ✅ | ✅ | ✅ | ✅ |
-| **Resumable / chunked uploads** | **✅** | ✅ (chunked) | ✅ (chunked) | ✅ (chunked) | ❌ |
+| **Deployment** | **Single Go binary** | Node.js / Docker | Node.js / Docker | Single Go binary | Single Go binary |
+| **Database** | **Embedded SQLite WAL** | PostgreSQL / PGlite | SQLite | SQLite | SQLite |
+| **Hybrid local + cloud storage** | **✅ (Local + OCI / S3)** | ❌ | ❌ | ❌ | ❌ |
 | **File deduplication** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
-| **Markdown + Mermaid & KaTeX** | **✅** | ⚠️ Basic pastes | ⚠️ Snippets | ❌ | ❌ |
-| **Traffic & storage analytics** | **✅** | ✅ | ⚠️ Basic stats | ⚠️ Logs | ⚠️ Download count |
-| **Built-in automated backups** | **✅ (`VACUUM INTO`)** | ❌ (external) | ❌ (external) | ❌ (external) | ⚠️ Litestream |
-| **Per-file retention / expiry** | **✅ (+ pinning)** | ✅ | ✅ | ✅ (+ max downloads) | ✅ |
-| **Hybrid local + cloud storage** | **✅ (Local + OCI / S3)** | ❌ (single backend) | ❌ (single backend) | ❌ (single backend) | ❌ (SQLite only) |
-| **Web Setup Wizard** | **✅** | ❌ | ❌ | ✅ | ❌ |
-| **Multi-user accounts** | **❌** | ✅ | ✅ | ✅ | ❌ (guest links) |
-| **OAuth / OIDC & 2FA** | **❌** | ✅ | ⚠️ Partial | ✅ | ❌ |
-| **S3-compatible storage** | **✅ (OCI + S3/R2/B2/MinIO)** | ✅ | ✅ | ✅ | ❌ (Litestream S3) |
+| **Markdown + Mermaid & KaTeX** | **✅** | ❌ | ❌ | ❌ | ❌ |
+| **Built-in SQLite backups** | **✅ (`VACUUM INTO`)** | ❌ | ❌ | ❌ | ❌ |
+| **Multi-user / OAuth / OIDC** | **❌ (single admin)** | ✅ | ✅ | ✅ | ❌ |
 
-**Where Claudy fits best**: Claudy focuses on rich personal self-hosting — combining media hosting, resumable uploads, deduplication, Markdown/Mermaid/KaTeX pastes, analytics, hybrid local + OCI/S3 storage, and automated backups in a single binary with minimal resource usage and simple maintenance. If you need multi-tenant user accounts or OAuth2/OIDC, Zipline, Chibisafe, or Gokapi may be a better fit.
-
-*Official documentation & public idle RAM sources: [Zipline](https://zipline.diced.sh) (idle RAM: selfhosting.sh) · [Chibisafe](https://chibisafe.app) (no verified idle benchmark) · [Gokapi](https://github.com/Forceu/Gokapi) (idle RAM: SelfHost Atlas) · [PicoShare](https://github.com/mtlynch/picoshare) (idle RAM: JustSelfHost). Idle RAM figures come from different environments and should be treated as approximate.*
+Claudy targets single-admin personal hosting in one static binary with minimal maintenance. If you need multi-user accounts or OAuth2/OIDC, Zipline, Chibisafe, or Gokapi are better suited.
 
 ## Architecture
 

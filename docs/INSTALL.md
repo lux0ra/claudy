@@ -12,13 +12,21 @@ Run on your Linux server:
 # Set amd64 or arm64 for your server architecture
 ARCH=amd64
 
-curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
-curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
-curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
+# Pin the release tag once so all artifacts come from the exact same release
+TAG=$(curl -fsSL https://api.github.com/repos/lux0ra/claudy/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+BASE="https://github.com/lux0ra/claudy/releases/download/${TAG}"
 
-# Verify SHA-256 checksum
+curl -fLO "${BASE}/claudy-linux-${ARCH}"
+curl -fLO "${BASE}/checksums.txt"
+curl -fLO "${BASE}/checksums.txt.sig"
+curl -fLO "${BASE}/install.sh"
+
+# Verify SHA-256 checksums for both binary and install.sh
 sha256sum -c checksums.txt --ignore-missing
 ```
+
+> [!TIP]
+> `checksums.txt.sig` is a raw Ed25519 signature over `checksums.txt`. The built-in updater verifies it automatically on every subsequent update without requiring Go on the server. If you want to verify `checksums.txt.sig` manually before the first install, run `go run ./cmd/claudy-sign verify checksums.txt checksums.txt.sig <public-key-base64>` from a workstation with Go and the repository cloned.
 
 ## 2. Install as a systemd Service
 
@@ -47,7 +55,8 @@ Copy `Caddyfile.example` to `/etc/caddy/Caddyfile`, replace `files.example.com` 
 ```caddyfile
 files.example.com {
     request_body {
-        max_size 2100MB
+        # Matches backend 2 GiB max upload + multipart overhead
+        max_size 2060MiB
     }
 
     reverse_proxy 127.0.0.1:8081 {

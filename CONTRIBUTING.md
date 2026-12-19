@@ -1,6 +1,6 @@
 # Contributing to Claudy
 
-Thank you for contributing to Claudy. The project prioritizes simplicity, security, and low resource usage (~9 MiB RAM idle on a 1 GB VPS).
+Thank you for contributing to Claudy. The project prioritizes simplicity, security, and low resource usage.
 
 ## Architecture Principles
 

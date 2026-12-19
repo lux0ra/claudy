@@ -28,32 +28,12 @@ Add `UPDATE_SERVICE_NAME=macshot-go` and `UPDATE_TRIGGER_FILE=/home/ubuntu/macsh
 
 Generate an Ed25519 keypair once (`go run ./cmd/claudy-sign keygen`) and store only the private key in GitHub Actions Secret `CLAUDY_RELEASE_SIGNING_KEY`. Tagged builds derive and embed the public key automatically and attach `checksums.txt.sig`.
 
-## S3 keys and session recovery
-
-Before first start, save a consistent pre-upgrade snapshot with `--backup`, the binary, configuration and media. Allow disk space for a SQLite rebuild and WAL. The first start moves stored S3 credentials to a private `.claudy-s3-*.json` file beside the database, rebuilds SQLite and truncates its WAL. Restart after resolving disk or reader conflicts. Older backups and WAL copies may contain plaintext keys. Keep them encrypted and rotate the keys when the rollback window closes.
-
-Back up the matching key file separately for each snapshot. Its name is returned by `SELECT value FROM app_settings WHERE key='s3_credentials_file'`. Retain previous files while referenced. Stop the service and set aside the old database together with its WAL and SHM before restoring. Restore the matching key file beside the database with service ownership and mode 0600. Environment credentials remain supported. For an older binary use the pre-upgrade snapshot. Rotate the session signing secret after restoring an older snapshot or binary to prevent revoked sessions becoming valid again.
-
-Logout revokes the current cookie. **Logout everywhere** revokes all admin sessions and leaves API tokens intact. Resumable uploads allow 8 open sessions per owner and 64 in total.
-
-Existing systemd installations need a unit update to pick up the installer hardening. Keep the existing service user, paths and environment file. On installations under `/home/ubuntu/macshot-go`, the service must retain access to that directory. Verify the unit, reload systemd and test both local storage and OCI after restart.
-
-## Upgrading to 2.2.1
-
-Back up SQLite, configuration and media before upgrading. Schema v5 preserves v4 removal requests without a known destination. They remain hidden from import and are never automatically executed. A suspended cloud entry blocks switching destinations. Review the rows below against the original storage configuration and backups. Never infer ownership from a matching filename alone.
-
-Local storage and backups require a filesystem supporting hard links. S3 writes use conditional creation. A storage configuration change can return HTTP 409 while transfers are active. Retry after they finish.
-
-```sql
-SELECT storage_type, bucket, filename FROM pending_deletes WHERE destination = '';
-```
-
 ## Automated SQLite Backups
 
-Claudy creates daily consistent SQLite snapshots using `VACUUM INTO` followed by `PRAGMA integrity_check` in `BACKUP_DIR` (default `./data/backups`, keeping the last 7 copies).
+Claudy creates daily consistent SQLite snapshots using `VACUUM INTO` followed by `PRAGMA integrity_check` in `BACKUP_DIR` (default `/var/lib/claudy/backups` on `install.sh` setups, keeping the last 7 copies named `claudy-YYYYMMDD-HHMMSS.db`).
 
 > [!WARNING]
-> SQLite backups protect file metadata, short links, notes metadata, API tokens, and analytics. They do **not** back up media files stored on local disk or Oracle Object Storage.
+> SQLite backups protect file metadata, short links, notes metadata, API tokens, and analytics. They do **not** back up media files stored on local disk or object storage.
 
 Create a manual backup at any time via CLI:
 
@@ -63,28 +43,67 @@ DB_PATH=/var/lib/claudy/claudy.db /opt/claudy/claudy --backup /var/lib/claudy/ba
 
 ## Safe Upgrade via `deploy.sh`
 
-`deploy.sh` builds the frontend locally, runs frontend + Go race tests, cross-compiles the static binary, creates pre-upgrade backups of `.env`, the previous binary (`claudy.prev`), and SQLite (`--backup`), restarts systemd, and verifies `/api/health`:
+`deploy.sh` builds the frontend locally, runs frontend + Go race tests, cross-compiles the static binary, creates pre-upgrade backups of `.env`, the previous binary (`claudy.prev`), and SQLite (`--backup`), restarts systemd, and verifies the running service:
 
 ```bash
 DEPLOY_USER=ubuntu \
-DEPLOY_DIR=/var/lib/claudy \
+DEPLOY_DIR=/opt/claudy \
 DEPLOY_SERVICE=claudy \
 DEPLOY_BIN=claudy \
-DEPLOY_DB=./claudy.db \
+DEPLOY_DB=/var/lib/claudy/claudy.db \
 bash deploy.sh /path/to/ssh.key your.server.ip amd64
 ```
 
-If `/api/health` fails after restart, `deploy.sh` automatically stops the service, restores both the pre-upgrade SQLite backup and the previous binary, and starts the service again.
+Verify the actual running version after any upgrade (do not rely on HTTP `200` from `/api/health` alone):
 
-## Manual Rollback / Database Restore
+```bash
+/opt/claudy/claudy --version
+curl -fsS http://127.0.0.1:8081/api/ready
+curl -fsS http://127.0.0.1:8081/api/info
+```
 
-> [!NOTE]
-> Starting with **v2.1.1**, admin password hashes transparently upgrade to **Argon2id** (`$argon2id$...`) on login, and the session signing secret is stored separately in `SESSION_SECRET_FILE` (`./data/session.key`, `0600`) outside SQLite backups. If you roll back a Setup-Wizard installation to **v2.1.0** after logging in on v2.1.1, always restore the pre-upgrade SQLite backup together with `claudy.prev` so v2.1.0 receives its original `scrypt` hash. Installations using `.env` `ADMIN_PASSWORD` remain compatible automatically.
+## Rollback & Database Restore
+
+### Option A: Built-In Updater Rollback
+
+If an in-app update fails health, readiness, or version verification, the systemd helper automatically restores both the previous binary and SQLite snapshot. To roll back manually after a completed in-app update, restore from `/var/lib/claudy/backups/update-YYYYMMDD_HHMMSS/`:
+
+```bash
+BACKUP_DIR=/var/lib/claudy/backups/update-<TIMESTAMP>
+sudo systemctl stop claudy
+sudo cp "$BACKUP_DIR/db.sqlite" /var/lib/claudy/claudy.db
+sudo rm -f /var/lib/claudy/claudy.db-wal /var/lib/claudy/claudy.db-shm
+sudo chown claudy:claudy /var/lib/claudy/claudy.db
+sudo install -m 755 -o root -g root "$BACKUP_DIR/binary.prev" /opt/claudy/claudy
+sudo systemctl start claudy
+```
+
+### Option B: Manual / `deploy.sh` Rollback
+
+Restore a scheduled snapshot (`claudy-YYYYMMDD-HHMMSS.db`) or manual `--backup` file together with `/opt/claudy/claudy.prev`:
 
 ```bash
 sudo systemctl stop claudy
-cp /var/lib/claudy/backups/db.<TIMESTAMP>.db /var/lib/claudy/claudy.db
-rm -f /var/lib/claudy/claudy.db-wal /var/lib/claudy/claudy.db-shm
-mv -f /opt/claudy/claudy.prev /opt/claudy/claudy
+sudo cp /var/lib/claudy/backups/claudy-<TIMESTAMP>.db /var/lib/claudy/claudy.db
+sudo rm -f /var/lib/claudy/claudy.db-wal /var/lib/claudy/claudy.db-shm
+sudo chown claudy:claudy /var/lib/claudy/claudy.db
+sudo mv -f /opt/claudy/claudy.prev /opt/claudy/claudy
 sudo systemctl start claudy
 ```
+
+<details>
+<summary>Legacy Migration Notes (v2.1.x – v2.2.1)</summary>
+
+### S3 keys and session recovery
+
+Before upgrading older installs with S3 credentials stored in SQLite, save a consistent pre-upgrade snapshot with `--backup`, the binary, configuration, and media. On first start, stored S3 credentials move to a private `.claudy-s3-*.json` file (`0600`) beside the database (`SELECT value FROM app_settings WHERE key='s3_credentials_file'`). Back up that key file alongside each snapshot and restore it with service ownership and mode `0600`. Rotate `session.key` after restoring an older snapshot so revoked sessions cannot become valid again.
+
+### Upgrading to v2.2.1 (Schema v5)
+
+Schema v5 preserves v4 `pending_deletes` rows without a known destination (`SELECT storage_type, bucket, filename FROM pending_deletes WHERE destination = '';`). They remain hidden from import and are never automatically deleted. Local storage and backups require a filesystem supporting hard links.
+
+### Rolling back to v2.1.0
+
+Starting with **v2.1.1**, Setup-Wizard admin password hashes transparently upgrade to **Argon2id** (`$argon2id$...`) on login, and the session signing secret is stored in `SESSION_SECRET_FILE` (`/var/lib/claudy/session.key`, `0600`) outside SQLite backups. When rolling back a Setup-Wizard installation to v2.1.0, always restore the pre-upgrade SQLite backup together with `claudy.prev`.
+
+</details>

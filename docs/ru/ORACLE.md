@@ -21,7 +21,7 @@
 
 Подходит для любого Linux-сервера вне Oracle Cloud:
 
-1. Создайте API-ключ в профиле пользователя OCI и сохраните приватный ключ (`chmod 600`) и файл `~/.oci/config` на сервере.
+1. Создайте API-ключ в профиле пользователя OCI и сохраните приватный ключ и конфиг в домашнем каталоге пользователя systemd-сервиса `claudy` (`/var/lib/claudy/.oci/config` и `/var/lib/claudy/.oci/oci_api_key.pem`, владелец `claudy:claudy`, права `chmod 600`).
 2. Укажите параметры в `.env` или Setup Wizard:
    ```env
    STORAGE_MODE=hybrid

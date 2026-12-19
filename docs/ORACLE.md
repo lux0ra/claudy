@@ -21,7 +21,7 @@ Recommended when Claudy runs on an Oracle Cloud Compute instance (such as Always
 
 Recommended when Claudy runs on any non-Oracle Linux VPS:
 
-1. Generate an API Key in your OCI user profile and save the private key (`chmod 600`) and `~/.oci/config` on the server.
+1. Generate an API Key in your OCI user profile and save the private key and config under the `claudy` service user's home directory (`/var/lib/claudy/.oci/config` and `/var/lib/claudy/.oci/oci_api_key.pem`, owned by `claudy:claudy`, `chmod 600`).
 2. Configure `.env` (or the Setup Wizard):
    ```env
    STORAGE_MODE=hybrid

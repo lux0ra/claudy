@@ -23,7 +23,6 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.3.0-18181b?style=flat-square" alt="Версия 2.3.0" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="Лицензия: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -112,33 +111,23 @@ sudo journalctl -u claudy -n 20 --no-pager
 
 ## Производительность и потребление ресурсов
 
-На стенде Linux ARM64 Claudy потреблял около **8–9 МиБ памяти cgroup** в простое до первого входа. При входе Argon2id временно увеличивает потребление памяти.
+На Linux ARM64 под systemd Claudy потребляет около **8–9 МиБ памяти cgroup** в простое до первого входа администратора (метрика cgroup memory, отдельно от Go heap и RSS процесса). Во время входа потребление памяти временно возрастает, так как для Argon2id настроен параметр памяти `32 MiB`.
 
 ## Сравнение с аналогами
 
-Сравнение возможностей и развёртывания по официальной документации:
+Ключевые архитектурные отличия от других self-hosted файловых хостингов ([Zipline](https://github.com/diced/zipline), [Chibisafe](https://github.com/chibisafe/chibisafe), [Gokapi](https://github.com/Forceu/Gokapi), [PicoShare](https://github.com/mtlynch/picoshare)):
 
 | Критерий | **Claudy** | Zipline | Chibisafe | Gokapi | PicoShare |
 |---|---|---|---|---|---|
-| **Автономный бинарник** | **✅** | ❌ (Node.js) | ❌ (Node.js) | ✅ | ✅ |
-| **Без Docker** | **✅** | ⚠️ Основной — Docker | ⚠️ Основной — Docker | ✅ | ✅ |
-| **Без внешней БД** | **✅ (SQLite WAL)** | ⚠️ Опционально (PGlite) | ✅ (SQLite) | ✅ (SQLite) | ✅ (SQLite) |
-| **Встроенная веб-панель** | **✅** | ✅ | ✅ | ✅ | ✅ |
-| **Возобновляемые / чанковые загрузки** | **✅** | ✅ (чанки) | ✅ (чанки) | ✅ (чанки) | ❌ |
+| **Развёртывание** | **Один Go-бинарник** | Node.js / Docker | Node.js / Docker | Один Go-бинарник | Один Go-бинарник |
+| **База данных** | **Встроенная SQLite WAL** | PostgreSQL / PGlite | SQLite | SQLite | SQLite |
+| **Гибридное хранилище** | **✅ (Local + OCI / S3)** | ❌ | ❌ | ❌ | ❌ |
 | **Дедупликация файлов** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
-| **Markdown с Mermaid и KaTeX** | **✅** | ⚠️ Базовые заметки | ⚠️ Сниппеты | ❌ | ❌ |
-| **Аналитика трафика и хранилища** | **✅** | ✅ | ⚠️ Базовая | ⚠️ Логи | ⚠️ Счётчик скачиваний |
-| **Встроенные авто-бэкапы** | **✅ (`VACUUM INTO`)** | ❌ (внешние) | ❌ (внешние) | ❌ (внешние) | ⚠️ Litestream |
-| **Индивидуальные сроки хранения** | **✅ (+ закрепление)** | ✅ | ✅ | ✅ (+ лимит скачиваний) | ✅ |
-| **Гибридное хранилище** | **✅ (Local + OCI / S3)** | ❌ (одно хранилище) | ❌ (одно хранилище) | ❌ (одно хранилище) | ❌ (только SQLite) |
-| **Мастер первоначальной настройки** | **✅** | ❌ | ❌ | ✅ | ❌ |
-| **Многопользовательский режим** | **❌** | ✅ | ✅ | ✅ | ❌ (гостевые ссылки) |
-| **OAuth / OIDC и 2FA** | **❌** | ✅ | ⚠️ Частично | ✅ | ❌ |
-| **S3-совместимые хранилища** | **✅ (OCI + S3/R2/B2/MinIO)** | ✅ | ✅ | ✅ | ❌ (Litestream S3) |
+| **Markdown + Mermaid и KaTeX** | **✅** | ❌ | ❌ | ❌ | ❌ |
+| **Встроенные бэкапы SQLite** | **✅ (`VACUUM INTO`)** | ❌ | ❌ | ❌ | ❌ |
+| **Мультипользователь / OAuth / OIDC** | **❌ (один админ)** | ✅ | ✅ | ✅ | ❌ |
 
-**Для чего лучше всего подходит Claudy**: богатый функционал для персонального self-hosting — хостинг медиа, возобновляемые загрузки, дедупликация, Markdown-заметки с Mermaid и KaTeX, аналитика, гибридное локальное + OCI/S3-хранилище и автоматические бэкапы в одном бинарнике при минимальном потреблении ресурсов и простой архитектуре. Если вам нужны многопользовательские аккаунты или OAuth2/OIDC, лучше подойдут Zipline, Chibisafe или Gokapi.
-
-*Источники документации и замеров RAM в простое: [Zipline](https://zipline.diced.sh) (selfhosting.sh) · [Chibisafe](https://chibisafe.app) (нет достоверного замера) · [Gokapi](https://github.com/Forceu/Gokapi) (SelfHost Atlas) · [PicoShare](https://github.com/mtlynch/picoshare) (JustSelfHost). Замеры RAM получены в разных окружениях и носят ориентировочный характер.*
+Claudy ориентирован на персональный self-hosting в одном статическом бинарнике с минимальным обслуживанием. Если нужны многопользовательские аккаунты или OAuth2/OIDC, лучше подойдут Zipline, Chibisafe или Gokapi.
 
 ## Архитектура
 

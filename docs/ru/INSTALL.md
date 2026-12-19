@@ -12,13 +12,21 @@ Claudy работает на любом Linux VPS (Ubuntu, Debian, Rocky, Alma, 
 # Укажите amd64 или arm64 в зависимости от архитектуры сервера
 ARCH=amd64
 
-curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
-curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
-curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
+# Зафиксируйте тег релиза один раз, чтобы все артефакты скачивались из одной версии
+TAG=$(curl -fsSL https://api.github.com/repos/lux0ra/claudy/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+BASE="https://github.com/lux0ra/claudy/releases/download/${TAG}"
 
-# Проверьте SHA-256 контрольную сумму
+curl -fLO "${BASE}/claudy-linux-${ARCH}"
+curl -fLO "${BASE}/checksums.txt"
+curl -fLO "${BASE}/checksums.txt.sig"
+curl -fLO "${BASE}/install.sh"
+
+# Проверьте SHA-256 контрольные суммы бинарника и install.sh
 sha256sum -c checksums.txt --ignore-missing
 ```
+
+> [!TIP]
+> `checksums.txt.sig` — это подпись Ed25519 для `checksums.txt`. Встроенный updater проверяет её автоматически при каждом последующем обновлении без Go на сервере. Если нужна ручная проверка подписи до первой установки, выполните `go run ./cmd/claudy-sign verify checksums.txt checksums.txt.sig <public-key-base64>` на рабочей машине с установленным Go и клонированным репозиторием.
 
 ## 2. Установите как systemd-сервис
 
@@ -47,7 +55,8 @@ sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 ```caddyfile
 files.example.com {
     request_body {
-        max_size 2100MB
+        # Соответствует лимиту 2 GiB на бэкенде + запас на multipart
+        max_size 2060MiB
     }
 
     reverse_proxy 127.0.0.1:8081 {

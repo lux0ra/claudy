@@ -1,14 +1,15 @@
-# API Reference
+# API Quick Reference
 
 **English** · [Русский](ru/API.md)
 
-All backend API routes live under `/api/`. Unknown `/api/*` paths always return `404` JSON (`{"error":"API endpoint not found"}`).
+This is a concise reference of the primary Claudy HTTP endpoints. All backend API routes live under `/api/`; unknown `/api/*` paths always return `404` JSON (`{"error":"API endpoint not found"}`).
 
 ## Public Endpoints
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` / `HEAD` | `/api/health` | Liveness check (`{"status":"ok","app":"claudy"}`) |
+| `GET` | `/api/ready` | Readiness check (`{"status":"ready","version":"...","commit":"..."}`; `503` if DB is unavailable) |
 | `GET` | `/api/info` | Public capabilities (`version`, `api_version`, `license`, `source_url`, size limits, `features`) |
 | `GET` | `/api/files/{id}` | Public metadata for a shared file or note |
 | `GET` | `/api/files/{id}/thumb` | JPEG thumbnail (immutable cache) |

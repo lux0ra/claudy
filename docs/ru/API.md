@@ -1,14 +1,15 @@
-# Справочник API
+# Краткий справочник API
 
 [English](../API.md) · **Русский**
 
-Весь backend API находится под префиксом `/api/`. Неизвестные маршруты `/api/*` всегда возвращают JSON `404` (`{"error":"API endpoint not found"}`).
+Это краткий справочник основных HTTP-маршрутов Claudy. Весь backend API находится под префиксом `/api/`; неизвестные маршруты `/api/*` всегда возвращают JSON `404` (`{"error":"API endpoint not found"}`).
 
 ## Публичные маршруты
 
 | Метод | Путь | Описание |
 |---|---|---|
 | `GET` / `HEAD` | `/api/health` | Проверка работоспособности (`{"status":"ok","app":"claudy"}`) |
+| `GET` | `/api/ready` | Проверка готовности (`{"status":"ready","version":"...","commit":"..."}`; `503`, если БД недоступна) |
 | `GET` | `/api/info` | Возможности сервера (`version`, `api_version`, `license`, `source_url`, лимиты, `features`) |
 | `GET` | `/api/files/{id}` | Публичные метаданные файла или заметки |
 | `GET` | `/api/files/{id}/thumb` | JPEG-миниатюра (кешируется как `immutable`) |
