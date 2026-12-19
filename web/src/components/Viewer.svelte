@@ -35,7 +35,7 @@
   let highlightedLines = $state<string[]>([]);
   let mdRendered = $state<RenderedMarkdown | null>(null);
   let mdMode = $state<'preview' | 'source'>('preview');
-  let showToc = $state(true);
+  let showToc = $state(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
 
   let loading = $state(true);
   let error = $state('');
@@ -105,7 +105,17 @@
       mediaEl.requestFullscreen?.().catch(() => {});
     }
   }
+  function handleViewerKeydown(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'f' && (file?.kind === 'image' || file?.kind === 'video')) {
+      e.preventDefault();
+      enterFullscreen();
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleViewerKeydown} />
 
 <div class="min-h-screen flex flex-col bg-background text-foreground">
   <header class="sticky top-0 z-20 border-b border-border bg-background">
@@ -399,14 +409,27 @@
                 {formatBytes(file.size)} &middot; {file.mime_type}
               </p>
             </div>
-            <a
-              href={`${file.raw_url}?download=1`}
-              download={file.original_name}
-              class="inline-flex h-9 items-center gap-2 rounded-md bg-foreground px-4 text-xs font-medium text-background hover:opacity-90"
-            >
-              <Download class="h-3.5 w-3.5" />
-              <span>Download original file</span>
-            </a>
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              {#if file.kind === 'pdf'}
+                <a
+                  href={file.raw_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-background px-4 text-xs font-medium text-foreground hover:bg-accent"
+                >
+                  <ExternalLink class="h-3.5 w-3.5" />
+                  <span>Open PDF</span>
+                </a>
+              {/if}
+              <a
+                href={`${file.raw_url}?download=1`}
+                download={file.original_name}
+                class="inline-flex h-9 items-center gap-2 rounded-md bg-foreground px-4 text-xs font-medium text-background hover:opacity-90"
+              >
+                <Download class="h-3.5 w-3.5" />
+                <span>Download original file</span>
+              </a>
+            </div>
           </div>
         {/if}
 

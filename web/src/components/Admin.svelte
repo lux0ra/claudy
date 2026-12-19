@@ -5,6 +5,8 @@
     ArrowLeftRight,
     BarChart3,
     Check,
+    CheckSquare,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Clock,
@@ -70,7 +72,7 @@
 
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let AnalyticsComp = $state<Component | null>(null);
-  let SettingsComp = $state<Component<{ onToast: (msg: string, kind?: 'ok' | 'err') => void }> | null>(null);
+  let SettingsComp = $state<Component<{ onToast: (msg: string, kind?: 'ok' | 'err') => void; onLogoutAll?: () => void }> | null>(null);
 
   let files = $state<FileItem[]>([]);
   let total = $state(0);
@@ -133,6 +135,7 @@
   let renameFolderTarget = $state<FolderItem | null>(null);
   let renameFolderValue = $state('');
   let moveModalFiles = $state<string[] | null>(null);
+  let moveFolderTarget = $state<FolderItem | null>(null);
   let moveTargetFolderId = $state('');
   let tagEditorFile = $state<FileItem | null>(null);
   let tagEditorSelected = $state<Set<string>>(new Set());
@@ -148,6 +151,11 @@
   let uploadRetention = $state<number>(30);
   let uploadPinned = $state(false);
   let dragActive = $state(false);
+  let showUploadOptions = $state(false);
+  let showMobileStats = $state(false);
+  let selectionMode = $state(false);
+  let showBulkMore = $state(false);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
 
   interface QueueItem {
     uid: string;
@@ -697,12 +705,56 @@
       await api.bulkFiles('move_folder', moveModalFiles, { folderId: moveTargetFolderId });
       moveModalFiles = null;
       selectedIds = new Set();
+      selectionMode = false;
       showToast('Moved to folder');
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Move failed', 'err');
     }
   }
+
+  async function confirmMoveFolder(e: SubmitEvent) {
+    e.preventDefault();
+    if (!moveFolderTarget) return;
+    try {
+      await api.updateFolder(moveFolderTarget.id, { parent_id: moveTargetFolderId });
+      moveFolderTarget = null;
+      showToast('Folder moved');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Move folder failed', 'err');
+    }
+  }
+
+  function resetAllFilters() {
+    kindFilter = 'all';
+    storageFilter = 'all';
+    selectedTagId = '';
+    pinnedOnly = false;
+    dateFrom = '';
+    dateTo = '';
+    minSizeMB = '';
+    maxSizeMB = '';
+    pageOffset = 0;
+    loadFiles();
+  }
+
+  const activeFilterCount = $derived(
+    (kindFilter !== 'all' ? 1 : 0) +
+      (storageFilter !== 'all' ? 1 : 0) +
+      (selectedTagId ? 1 : 0) +
+      (pinnedOnly ? 1 : 0) +
+      (dateFrom ? 1 : 0) +
+      (dateTo ? 1 : 0) +
+      (minSizeMB ? 1 : 0) +
+      (maxSizeMB ? 1 : 0)
+  );
+
+  const uploadOptionsSummary = $derived.by(() => {
+    const target = uploadStorage === 'local' ? 'SSD' : uploadStorage === 'oci' ? 'OCI' : 'Auto';
+    const exp = uploadRetention === 0 ? 'Never' : uploadRetention === 1 ? '24h' : `${uploadRetention}d`;
+    return uploadPinned ? `${target} · ${exp} · Pinned` : `${target} · ${exp}`;
+  });
 
   // Tag actions
   function openTagEditor(f: FileItem) {
@@ -938,21 +990,21 @@
     </div>
   </div>
 {:else}
-  <div class="min-h-screen bg-background text-foreground">
+  <div class="min-h-screen flex flex-col bg-background text-foreground mobile-main-pad">
     <!-- Top Header -->
-    <header class="sticky top-0 z-20 border-b border-border bg-background">
-      <div class="mx-auto flex h-13 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-        <div class="flex items-center gap-4">
+    <header class="sticky top-0 z-20 border-b border-border bg-background/80 backdrop-blur-md">
+      <div class="mx-auto flex h-13 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
+        <div class="flex min-w-0 items-center gap-3 sm:gap-4">
           <button
             type="button"
             onclick={() => switchTab('files')}
-            class="flex items-center gap-2 text-sm font-semibold tracking-tight cursor-pointer"
+            class="flex items-center gap-2 text-sm font-semibold tracking-tight shrink-0 cursor-pointer"
           >
             <Logo size={18} />
             <span>Claudy</span>
           </button>
 
-          <nav class="flex items-center gap-1 text-xs">
+          <nav class="hidden sm:flex items-center gap-1 text-xs" aria-label="Primary navigation">
             <button
               type="button"
               onclick={() => switchTab('files')}
@@ -960,7 +1012,7 @@
                 activeTab === 'files' ? 'bg-accent text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Files <span class="ml-1 font-mono text-[11px] opacity-70">{total}</span>
+              Files <span class="ml-1 font-mono text-[11px] opacity-70">{stats?.storage.total_count ?? total}</span>
             </button>
             <button
               type="button"
@@ -970,7 +1022,7 @@
               }`}
             >
               <BarChart3 class="h-3.5 w-3.5" />
-              <span class="hidden sm:inline">Analytics</span>
+              <span>Analytics</span>
             </button>
             <button
               type="button"
@@ -980,17 +1032,29 @@
               }`}
             >
               <SettingsIcon class="h-3.5 w-3.5" />
-              <span class="hidden sm:inline">Settings</span>
+              <span>Settings</span>
             </button>
           </nav>
         </div>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5 shrink-0">
           {#if activeTab === 'files'}
+            {#if section !== 'trash'}
+              <button
+                type="button"
+                onclick={() => fileInputEl?.click()}
+                title="Upload files"
+                class="inline-flex sm:hidden h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
+              >
+                <Upload class="h-3.5 w-3.5" />
+                <span>Upload</span>
+              </button>
+            {/if}
             <button
               type="button"
               onclick={() => (noteOpen = true)}
-              class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
+              title="New Note"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card sm:border-transparent sm:bg-foreground px-2.5 text-xs font-medium text-foreground sm:text-background hover:bg-accent sm:hover:bg-foreground sm:hover:opacity-90 cursor-pointer"
             >
               <StickyNote class="h-3.5 w-3.5" />
               <span class="hidden sm:inline">New Note</span>
@@ -1000,20 +1064,18 @@
               onclick={handleSync}
               disabled={syncing}
               title="Sync existing files from storage"
-              class="inline-flex h-8 w-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-md border border-border bg-card text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+              class="hidden sm:inline-flex h-8 px-2.5 items-center justify-center gap-1.5 rounded-md border border-border bg-card text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw class={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span class="hidden sm:inline">Sync</span>
+              <span>Sync</span>
             </button>
-          {/if}
-          {#if activeTab === 'settings'}
-            <button type="button" class="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onclick={() => handleLogout(true)}>Logout everywhere</button>
           {/if}
           <ThemeToggle />
           <button
             type="button"
             onclick={() => handleLogout()}
             title="Sign out"
+            aria-label="Sign out"
             class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           >
             <LogOut class="h-3.5 w-3.5" />
@@ -1022,7 +1084,7 @@
       </div>
     </header>
 
-    <main class="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6">
+    <main class="flex-1 w-full mx-auto max-w-7xl space-y-4 sm:space-y-5 px-3 py-4 sm:px-6 sm:py-5">
       {#if activeTab === 'analytics'}
         {#if AnalyticsComp}
           <AnalyticsComp />
@@ -1031,7 +1093,7 @@
         {/if}
       {:else if activeTab === 'settings'}
         {#if SettingsComp}
-          <SettingsComp onToast={showToast} />
+          <SettingsComp onToast={showToast} onLogoutAll={() => handleLogout(true)} />
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
         {/if}
@@ -1059,59 +1121,79 @@
           </div>
         {/if}
 
-        <!-- Telemetry Strip -->
+        <!-- Telemetry Strip: compact expandable summary on mobile, 4-card strip on desktop -->
         {#if stats}
-          <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div class="rounded-lg border border-border bg-card p-3.5">
-              <div class="flex items-center justify-between text-xs text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Local SSD</span>
-                <span class="font-mono">{stats.storage.local_count}</span>
-              </div>
-              <div class="mt-1.5 flex items-baseline justify-between">
-                <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.local_physical_bytes)}</span>
-                <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.storage.local_limit_bytes)}</span>
-              </div>
-              <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                <div class="h-full bg-foreground transition-all" style={`width: ${localPct}%`}></div>
-              </div>
-            </div>
+          <section class="space-y-2">
+            <button
+              type="button"
+              onclick={() => (showMobileStats = !showMobileStats)}
+              class="flex md:hidden w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground cursor-pointer"
+            >
+              <span class="flex items-center gap-2 truncate font-mono">
+                <span class="inline-flex items-center gap-1 text-foreground">
+                  <HardDrive class="h-3 w-3 text-muted-foreground" />
+                  {formatBytes(stats.storage.local_physical_bytes)}
+                </span>
+                <span class="opacity-40">&middot;</span>
+                <span>CPU {stats.system.cpu_percent.toFixed(0)}%</span>
+                <span class="opacity-40">&middot;</span>
+                <span>RAM {stats.system.mem_percent.toFixed(0)}%</span>
+              </span>
+              <ChevronDown class={`h-3.5 w-3.5 shrink-0 transition-transform ${showMobileStats ? 'rotate-180' : ''}`} />
+            </button>
 
-            <div class="rounded-lg border border-border bg-card p-3.5">
-              <div class="flex items-center justify-between text-xs text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><Cloud class="h-3.5 w-3.5" /> Object Storage</span>
-                <span class="font-mono">{stats.storage.oci_count}</span>
+            <div class={`${showMobileStats ? 'grid' : 'hidden'} md:grid grid-cols-2 gap-2.5 lg:grid-cols-4`}>
+              <div class="rounded-lg border border-border bg-card p-3">
+                <div class="flex items-center justify-between text-xs text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Local SSD</span>
+                  <span class="font-mono">{stats.storage.local_count}</span>
+                </div>
+                <div class="mt-1 flex items-baseline justify-between gap-1">
+                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.local_physical_bytes)}</span>
+                  <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.storage.local_limit_bytes)}</span>
+                </div>
+                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div class="h-full bg-foreground transition-all" style={`width: ${localPct}%`}></div>
+                </div>
               </div>
-              <div class="mt-1.5 flex items-baseline justify-between">
-                <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.oci_physical_bytes)}</span>
-                <span class="text-[11px] text-muted-foreground">{stats.storage.oci_enabled ? 'OCI' : 'Local Only'}</span>
-              </div>
-              <div class="mt-2 text-[11px] text-muted-foreground">
-                Pinned: {stats.storage.pinned_count} &middot; Default: {stats.storage.retention_days}d
-              </div>
-            </div>
 
-            <div class="rounded-lg border border-border bg-card p-3.5">
-              <div class="flex items-center justify-between text-xs text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> CPU</span>
-                <span class="font-mono">{stats.system.cpu_cores} vCPU</span>
+              <div class="rounded-lg border border-border bg-card p-3">
+                <div class="flex items-center justify-between text-xs text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><Cloud class="h-3.5 w-3.5" /> Object Storage</span>
+                  <span class="font-mono">{stats.storage.oci_count}</span>
+                </div>
+                <div class="mt-1 flex items-baseline justify-between gap-1">
+                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.oci_physical_bytes)}</span>
+                  <span class="text-[11px] text-muted-foreground">{stats.storage.oci_enabled ? 'OCI' : 'Local Only'}</span>
+                </div>
+                <div class="mt-1.5 text-[11px] text-muted-foreground truncate">
+                  Pinned: {stats.storage.pinned_count} &middot; Default: {stats.storage.retention_days}d
+                </div>
               </div>
-              <div class="mt-1.5 text-sm font-semibold font-mono">{stats.system.cpu_percent.toFixed(1)}%</div>
-              <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.cpu_percent)}%`}></div>
-              </div>
-            </div>
 
-            <div class="rounded-lg border border-border bg-card p-3.5">
-              <div class="flex items-center justify-between text-xs text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> Memory</span>
-                <span class="font-mono">{stats.system.mem_percent.toFixed(0)}%</span>
+              <div class="rounded-lg border border-border bg-card p-3">
+                <div class="flex items-center justify-between text-xs text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> CPU</span>
+                  <span class="font-mono">{stats.system.cpu_cores} vCPU</span>
+                </div>
+                <div class="mt-1 text-sm font-semibold font-mono">{stats.system.cpu_percent.toFixed(1)}%</div>
+                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.cpu_percent)}%`}></div>
+                </div>
               </div>
-              <div class="mt-1.5 flex items-baseline justify-between">
-                <span class="text-sm font-semibold font-mono">{formatBytes(stats.system.mem_used_bytes)}</span>
-                <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.system.mem_total_bytes)}</span>
-              </div>
-              <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.mem_percent)}%`}></div>
+
+              <div class="rounded-lg border border-border bg-card p-3">
+                <div class="flex items-center justify-between text-xs text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> Memory</span>
+                  <span class="font-mono">{stats.system.mem_percent.toFixed(0)}%</span>
+                </div>
+                <div class="mt-1 flex items-baseline justify-between gap-1">
+                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.system.mem_used_bytes)}</span>
+                  <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.system.mem_total_bytes)}</span>
+                </div>
+                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.mem_percent)}%`}></div>
+                </div>
               </div>
             </div>
           </section>
@@ -1119,11 +1201,11 @@
 
         <!-- Section Switcher: All Files / Folders / Favorites / Trash -->
         <section class="flex flex-wrap items-center justify-between gap-2">
-          <div class="inline-flex flex-wrap rounded-md border border-border bg-card p-0.5 text-xs">
+          <div class="flex max-w-full overflow-x-auto no-scrollbar rounded-md border border-border bg-card p-0.5 text-xs">
             <button
               type="button"
               onclick={() => switchSection('all')}
-              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
                 section === 'all' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -1134,7 +1216,7 @@
             <button
               type="button"
               onclick={() => switchSection('folders')}
-              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
                 section === 'folders' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -1145,7 +1227,7 @@
             <button
               type="button"
               onclick={() => switchSection('favorites')}
-              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
                 section === 'favorites' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -1156,7 +1238,7 @@
             <button
               type="button"
               onclick={() => switchSection('trash')}
-              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
                 section === 'trash' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -1164,17 +1246,17 @@
               <span>Trash</span>
               {#if stats?.storage.trash_count}
                 <span class="font-mono text-[10px] opacity-75">
-                  {stats.storage.trash_count} &middot; {formatBytes(stats.storage.trash_bytes || 0)}
+                  {stats.storage.trash_count}
                 </span>
               {/if}
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <div class="flex items-center gap-1.5 text-xs">
             <button
               type="button"
               onclick={() => (tagManagerOpen = true)}
-              class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+              class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
             >
               <Tag class="h-3.5 w-3.5" />
               <span>Tags</span>
@@ -1183,7 +1265,7 @@
               <button
                 type="button"
                 onclick={() => { newFolderName = ''; newFolderOpen = true; }}
-                class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
+                class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
               >
                 <FolderPlus class="h-3.5 w-3.5" />
                 <span>New Folder</span>
@@ -1193,7 +1275,7 @@
               <button
                 type="button"
                 onclick={() => (emptyTrashOpen = true)}
-                class="inline-flex h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
               >
                 <Trash2 class="h-3.5 w-3.5" />
                 <span>Empty Trash</span>
@@ -1204,28 +1286,28 @@
 
         <!-- Breadcrumbs when browsing Folders -->
         {#if section === 'folders'}
-          <nav class="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <nav class="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap text-xs text-muted-foreground" aria-label="Folder breadcrumbs">
             <button
               type="button"
               onclick={() => openFolder('')}
               ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
               ondragleave={() => (dropTargetFolderId = null)}
               ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
-              class={`rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground cursor-pointer ${
+              class={`shrink-0 rounded px-1.5 py-1 hover:bg-accent hover:text-foreground cursor-pointer ${
                 currentFolderId === '' ? 'font-medium text-foreground' : ''
               } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground bg-accent' : ''}`}
             >
               Root
             </button>
             {#each breadcrumbs as bc (bc.id)}
-              <ChevronRight class="h-3.5 w-3.5 opacity-50" />
+              <ChevronRight class="h-3.5 w-3.5 shrink-0 opacity-50" />
               <button
                 type="button"
                 onclick={() => openFolder(bc.id)}
                 ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
                 ondragleave={() => (dropTargetFolderId = null)}
                 ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
-                class={`rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground cursor-pointer ${
+                class={`shrink-0 rounded px-1.5 py-1 hover:bg-accent hover:text-foreground cursor-pointer ${
                   currentFolderId === bc.id ? 'font-medium text-foreground' : ''
                 } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground bg-accent' : ''}`}
               >
@@ -1235,10 +1317,25 @@
           </nav>
         {/if}
 
-        <!-- Drag & Drop Upload + Pre-upload Controls (hidden in Trash) -->
+        <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash) -->
         {#if section !== 'trash'}
-        <section class="space-y-2.5">
-          <label
+        <section class="space-y-2">
+          <input
+            bind:this={fileInputEl}
+            type="file"
+            multiple
+            class="hidden"
+            onchange={(e) => {
+              const input = e.currentTarget;
+              enqueueFiles(input.files);
+              input.value = '';
+            }}
+          />
+          <div
+            role="button"
+            tabindex="0"
+            onclick={() => fileInputEl?.click()}
+            onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputEl?.click(); } }}
             ondragover={(e) => {
               e.preventDefault();
               dragActive = true;
@@ -1249,62 +1346,82 @@
               dragActive = false;
               enqueueFiles(e.dataTransfer?.files ?? null);
             }}
-            class={`flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-4 py-4 text-center transition-colors cursor-pointer ${
+            class={`flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 transition-all cursor-pointer ${
               dragActive
-                ? 'border-foreground bg-accent'
-                : 'border-border bg-card/50 hover:border-muted-foreground/50 hover:bg-card'
+                ? 'border-foreground bg-accent py-6'
+                : 'border-border bg-card/50 py-2.5 hover:border-muted-foreground/50 hover:bg-card'
             }`}
           >
-            <input
-              type="file"
-              multiple
-              class="hidden"
-              onchange={(e) => {
-                const input = e.currentTarget;
-                enqueueFiles(input.files);
-                input.value = '';
-              }}
-            />
-            <Upload class="h-4 w-4 text-muted-foreground" />
-            <p class="text-xs text-foreground font-medium">
-              Drop any files, click to upload, or press Cmd/Ctrl + V (paste text to create a note)
-            </p>
-            <p class="text-[11px] text-muted-foreground">
-              {#if section === 'folders' && breadcrumbs.length > 0}
-                Uploading directly into <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span> &middot;
-              {/if}
-              Resumable chunked uploads for large files up to 2 GB &middot; SHA-256 deduplication enabled
-            </p>
-          </label>
+            <div class="flex min-w-0 items-center gap-2.5">
+              <Upload class="h-4 w-4 shrink-0 text-muted-foreground" />
+              <div class="min-w-0">
+                <p class="truncate text-xs font-medium text-foreground">
+                  <span class="hidden sm:inline">Drop files, click to upload, or paste (⌘V)</span>
+                  <span class="sm:hidden">Tap to upload files</span>
+                </p>
+                {#if section === 'folders' && breadcrumbs.length > 0}
+                  <p class="truncate text-[11px] text-muted-foreground">
+                    Into <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span>
+                  </p>
+                {/if}
+              </div>
+            </div>
 
-          <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Target:</span>
-            <select
-              bind:value={uploadStorage}
-              class="h-7 rounded border border-border bg-card px-2 text-xs text-foreground"
-            >
-              <option value="">Auto (Images → OCI, Other → SSD)</option>
-              <option value="local">Local SSD</option>
-              <option value="oci">Oracle Object Storage</option>
-            </select>
-
-            <span class="ml-1">Expires:</span>
-            <select
-              bind:value={uploadRetention}
-              class="h-7 rounded border border-border bg-card px-2 text-xs text-foreground"
-            >
-              <option value={1}>24 hours</option>
-              <option value={7}>7 days</option>
-              <option value={30}>30 days</option>
-              <option value={90}>90 days</option>
-              <option value={0}>Never</option>
-            </select>
-
-            <label class="ml-1 inline-flex items-center gap-1.5 cursor-pointer text-foreground">
-              <input type="checkbox" bind:checked={uploadPinned} class="accent-foreground" />
-              <span>Pin</span>
-            </label>
+            <div class="flex items-center gap-1.5 shrink-0" role="presentation" onclick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onclick={() => (showUploadOptions = !showUploadOptions)}
+                class={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-mono transition-colors cursor-pointer ${
+                  showUploadOptions || uploadStorage || uploadRetention !== 30 || uploadPinned
+                    ? 'border-foreground/50 bg-accent text-foreground'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                }`}
+                title="Upload target, expiry, and pin options"
+              >
+                <span>{uploadOptionsSummary}</span>
+                <ChevronDown class={`h-3 w-3 transition-transform ${showUploadOptions ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
           </div>
+
+          {#if showUploadOptions}
+            <div class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+              <label class="inline-flex items-center gap-1.5">
+                <span>Target</span>
+                <select
+                  bind:value={uploadStorage}
+                  class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="">Auto</option>
+                  <option value="local">Local SSD</option>
+                  <option value="oci">Object Storage</option>
+                </select>
+              </label>
+
+              <label class="inline-flex items-center gap-1.5">
+                <span>Expires</span>
+                <select
+                  bind:value={uploadRetention}
+                  class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground"
+                >
+                  <option value={1}>24 hours</option>
+                  <option value={7}>7 days</option>
+                  <option value={30}>30 days</option>
+                  <option value={90}>90 days</option>
+                  <option value={0}>Never</option>
+                </select>
+              </label>
+
+              <label class="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
+                <input type="checkbox" bind:checked={uploadPinned} class="accent-foreground" />
+                <span>Pin</span>
+              </label>
+
+              <span class="hidden sm:inline ml-auto text-[11px] text-muted-foreground">
+                Up to 2 GB resumable &middot; SHA-256 deduplicated
+              </span>
+            </div>
+          {/if}
 
           <!-- Upload Queue -->
           {#if queue.length > 0}
@@ -1413,10 +1530,13 @@
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else}
-                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Pencil class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => removeFolder(folder, false)} title="Move folder to Trash" class="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                    <button type="button" onclick={() => { moveFolderTarget = folder; moveTargetFolderId = folder.parent_id || ''; }} title="Move folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                      <FolderInput class="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onclick={() => removeFolder(folder, false)} title="Move folder to Trash" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {/if}
@@ -1428,11 +1548,22 @@
 
         <!-- Bulk Action Bar -->
         {#if selectedIds.size > 0}
-          <section class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card px-3.5 py-2 text-xs">
+          <section class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
             <div class="flex items-center gap-2">
-              <span class="font-medium">{selectedIds.size} selected</span>
-              <button type="button" onclick={() => (selectedIds = new Set())} class="text-muted-foreground hover:text-foreground cursor-pointer">
-                Clear
+              <span class="font-medium font-mono">{selectedIds.size} selected</span>
+              <button
+                type="button"
+                onclick={toggleSelectAll}
+                class="text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                {selectedIds.size === files.length ? 'None' : 'All'}
+              </button>
+              <button
+                type="button"
+                onclick={() => { selectedIds = new Set(); selectionMode = false; showBulkMore = false; }}
+                class="text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                Done
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
@@ -1440,95 +1571,112 @@
                 <button
                   type="button"
                   onclick={() => runBulk('restore')}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                  class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
                   <RotateCcw class="h-3.5 w-3.5" /> Restore
                 </button>
                 <button
                   type="button"
                   onclick={() => { deletePermanent = true; bulkDeleteOpen = true; }}
-                  class="inline-flex h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                  class="inline-flex h-8 sm:h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                 >
-                  <Trash2 class="h-3.5 w-3.5" /> Delete permanently
+                  <Trash2 class="h-3.5 w-3.5" /> Delete
                 </button>
               {:else}
                 <button
                   type="button"
-                  onclick={runBulkZip}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-                >
-                  <Download class="h-3.5 w-3.5" /> ZIP
-                </button>
-                <button
-                  type="button"
                   onclick={() => { moveModalFiles = Array.from(selectedIds); moveTargetFolderId = currentFolderId; }}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                  class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
                   <FolderInput class="h-3.5 w-3.5" /> Move
                 </button>
                 <button
                   type="button"
                   onclick={() => runBulk('favorite')}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                  class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
-                  <Star class="h-3.5 w-3.5" /> Favorite
+                  <Star class="h-3.5 w-3.5" /> <span class="hidden sm:inline">Favorite</span>
                 </button>
-                {#if tags.length > 0}
-                  <select
-                    onchange={(e) => {
-                      const v = e.currentTarget.value;
-                      if (v) {
-                        const [op, tid] = v.split(':');
-                        runBulk(op === 'add' ? 'add_tag' : 'remove_tag', { tagId: tid });
-                        e.currentTarget.value = '';
-                      }
-                    }}
-                    class="h-7 rounded border border-border bg-background px-2 text-xs"
+                <button
+                  type="button"
+                  onclick={runBulkZip}
+                  class="hidden sm:inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <Download class="h-3.5 w-3.5" /> ZIP
+                </button>
+                <div class="relative">
+                  <button
+                    type="button"
+                    onclick={(e) => { e.stopPropagation(); showBulkMore = !showBulkMore; }}
+                    class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                   >
-                    <option value="">Tag...</option>
-                    {#each tags as t (t.id)}
-                      <option value={`add:${t.id}`}>+ {t.name}</option>
-                    {/each}
-                    {#each tags as t (t.id)}
-                      <option value={`rem:${t.id}`}>− {t.name}</option>
-                    {/each}
-                  </select>
-                {/if}
+                    <MoreHorizontal class="h-3.5 w-3.5" />
+                    <span class="hidden sm:inline">More</span>
+                  </button>
+                  {#if showBulkMore}
+                    <div
+                      role="menu"
+                      tabindex="-1"
+                      onclick={(e) => e.stopPropagation()}
+                      onkeydown={(e) => e.key === 'Escape' && (showBulkMore = false)}
+                      class="absolute right-0 bottom-9 sm:bottom-auto sm:top-8 z-40 w-48 rounded-lg border border-border bg-card p-1.5 shadow-lg space-y-1 text-xs"
+                    >
+                      <button type="button" onclick={() => { runBulkZip(); showBulkMore = false; }} class="flex sm:hidden w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <Download class="h-3.5 w-3.5 text-muted-foreground" /> Download ZIP
+                      </button>
+                      <button type="button" onclick={() => { runBulk('pin'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <Pin class="h-3.5 w-3.5 text-muted-foreground" /> Pin selected
+                      </button>
+                      <button type="button" onclick={() => { runBulk('unpin'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <PinOff class="h-3.5 w-3.5 text-muted-foreground" /> Unpin selected
+                      </button>
+                      {#if tags.length > 0}
+                        <select
+                          onchange={(e) => {
+                            const v = e.currentTarget.value;
+                            if (v) {
+                              const [op, tid] = v.split(':');
+                              runBulk(op === 'add' ? 'add_tag' : 'remove_tag', { tagId: tid });
+                              e.currentTarget.value = '';
+                              showBulkMore = false;
+                            }
+                          }}
+                          class="h-7 w-full rounded border border-border bg-background px-2 text-xs"
+                        >
+                          <option value="">Tag selected...</option>
+                          {#each tags as t (t.id)}
+                            <option value={`add:${t.id}`}>+ {t.name}</option>
+                          {/each}
+                          {#each tags as t (t.id)}
+                            <option value={`rem:${t.id}`}>− {t.name}</option>
+                          {/each}
+                        </select>
+                      {/if}
+                      <select
+                        onchange={(e) => {
+                          const v = e.currentTarget.value;
+                          if (v !== '') {
+                            runBulk('retention', { retentionDays: Number(v) });
+                            e.currentTarget.value = '';
+                            showBulkMore = false;
+                          }
+                        }}
+                        class="h-7 w-full rounded border border-border bg-background px-2 text-xs"
+                      >
+                        <option value="">Set expiry...</option>
+                        <option value="1">24 hours</option>
+                        <option value="7">7 days</option>
+                        <option value="30">30 days</option>
+                        <option value="90">90 days</option>
+                        <option value="0">Never</option>
+                      </select>
+                    </div>
+                  {/if}
+                </div>
                 <button
                   type="button"
-                  onclick={() => runBulk('pin')}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-                >
-                  <Pin class="h-3.5 w-3.5" /> Pin
-                </button>
-                <button
-                  type="button"
-                  onclick={() => runBulk('unpin')}
-                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-                >
-                  <PinOff class="h-3.5 w-3.5" /> Unpin
-                </button>
-                <select
-                  onchange={(e) => {
-                    const v = e.currentTarget.value;
-                    if (v !== '') {
-                      runBulk('retention', { retentionDays: Number(v) });
-                      e.currentTarget.value = '';
-                    }
-                  }}
-                  class="h-7 rounded border border-border bg-background px-2 text-xs"
-                >
-                  <option value="">Expiry...</option>
-                  <option value="1">24 hours</option>
-                  <option value="7">7 days</option>
-                  <option value="30">30 days</option>
-                  <option value="90">90 days</option>
-                  <option value="0">Never</option>
-                </select>
-                <button
-                  type="button"
-                  onclick={() => { deletePermanent = false; bulkDeleteOpen = true; }}
-                  class="inline-flex h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                  onclick={() => { deletePermanent = false; bulkDeleteOpen = true; showBulkMore = false; }}
+                  class="inline-flex h-8 sm:h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                 >
                   <Trash2 class="h-3.5 w-3.5" /> Trash
                 </button>
@@ -1539,24 +1687,95 @@
 
         <!-- Filters, Sort & View Toolbar -->
         <section class="space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="relative flex-1 min-w-[180px] max-w-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative flex-1 min-w-[160px] sm:max-w-xs">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               bind:this={searchInputEl}
               type="search"
               bind:value={searchQuery}
               oninput={onSearchInput}
-              placeholder="Search name, ID, tag... (press /)"
-              class="h-8 w-full rounded-md border border-border bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+              placeholder="Search files, ID, tags..."
+              class="h-9 sm:h-8 w-full rounded-md border border-border bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
             />
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5 text-xs sm:ml-auto">
+            <button
+              type="button"
+              onclick={() => (showAdvFilters = !showAdvFilters)}
+              class={`inline-flex h-9 sm:h-8 items-center gap-1.5 rounded-md border px-2.5 transition-colors cursor-pointer ${
+                showAdvFilters || activeFilterCount > 0
+                  ? 'border-foreground bg-accent text-foreground font-medium'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5" />
+              <span>Filters</span>
+              {#if activeFilterCount > 0}
+                <span class="rounded bg-foreground px-1 py-0.2 font-mono text-[10px] text-background">{activeFilterCount}</span>
+              {/if}
+            </button>
+
+            <select
+              bind:value={sortBy}
+              onchange={() => { pageOffset = 0; loadFiles(); }}
+              aria-label="Sort files"
+              class="h-9 sm:h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+            >
+              <option value="date">Date</option>
+              <option value="name">Name</option>
+              <option value="size">Size</option>
+              <option value="expiry">Expiry</option>
+              {#if section === 'trash'}<option value="deleted">Deleted</option>{/if}
+            </select>
+
+            <button
+              type="button"
+              onclick={() => {
+                selectionMode = !selectionMode;
+                if (!selectionMode) selectedIds = new Set();
+              }}
+              title="Toggle multi-select mode"
+              class={`inline-flex h-9 sm:h-8 items-center gap-1 rounded-md border px-2.5 transition-colors cursor-pointer ${
+                selectionMode || selectedIds.size > 0
+                  ? 'border-foreground bg-foreground text-background font-medium'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <CheckSquare class="h-3.5 w-3.5" />
+              <span class="hidden sm:inline">Select</span>
+            </button>
+
+            <div class="inline-flex h-9 sm:h-8 items-center rounded-md border border-border bg-card p-0.5">
+              <button
+                type="button"
+                onclick={() => setView('grid')}
+                title="Grid view"
+                aria-label="Grid view"
+                class={`rounded p-1.5 cursor-pointer ${viewMode === 'grid' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
+              >
+                <LayoutGrid class="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onclick={() => setView('list')}
+                title="List view"
+                aria-label="List view"
+                class={`rounded p-1.5 cursor-pointer ${viewMode === 'list' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
+              >
+                <List class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {#if showAdvFilters}
+          <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
             <select
               bind:value={kindFilter}
               onchange={() => { pageOffset = 0; loadFiles(); }}
-              class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+              class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
             >
               <option value="all">All types</option>
               <option value="image">Images</option>
@@ -1573,18 +1792,18 @@
             <select
               bind:value={storageFilter}
               onchange={() => { pageOffset = 0; loadFiles(); }}
-              class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+              class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
             >
               <option value="all">All storage</option>
               <option value="local">Local SSD</option>
-              <option value="oci">OCI</option>
+              <option value="oci">Object Storage</option>
             </select>
 
             {#if tags.length > 0}
               <select
                 bind:value={selectedTagId}
                 onchange={() => { pageOffset = 0; loadFiles(); }}
-                class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+                class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
               >
                 <option value="">All tags</option>
                 {#each tags as t (t.id)}
@@ -1595,100 +1814,67 @@
 
             <button
               type="button"
-              onclick={() => {
-                pinnedOnly = !pinnedOnly;
-                pageOffset = 0;
-                loadFiles();
-              }}
-              class={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 transition-colors cursor-pointer ${
-                pinnedOnly ? 'border-foreground bg-foreground text-background' : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              onclick={() => { pinnedOnly = !pinnedOnly; pageOffset = 0; loadFiles(); }}
+              class={`inline-flex h-8 items-center justify-center gap-1 rounded-md border px-2.5 transition-colors cursor-pointer ${
+                pinnedOnly ? 'border-foreground bg-foreground text-background' : 'border-border bg-background text-muted-foreground hover:text-foreground'
               }`}
             >
               <Pin class="h-3.5 w-3.5" />
-              <span>Pinned</span>
+              <span>Pinned only</span>
             </button>
 
-            <button
-              type="button"
-              onclick={() => (showAdvFilters = !showAdvFilters)}
-              title="Date & size filters"
-              class={`inline-flex h-8 items-center gap-1 rounded-md border px-2 transition-colors cursor-pointer ${
-                showAdvFilters || dateFrom || dateTo || minSizeMB || maxSizeMB
-                  ? 'border-foreground bg-accent text-foreground'
-                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <SlidersHorizontal class="h-3.5 w-3.5" />
-            </button>
+            <label class="inline-flex items-center gap-1.5">
+              <span class="shrink-0">From</span>
+              <input type="date" bind:value={dateFrom} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-8 w-full sm:w-auto rounded-md border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span class="shrink-0">To</span>
+              <input type="date" bind:value={dateTo} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-8 w-full sm:w-auto rounded-md border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span class="shrink-0">Min MB</span>
+              <input type="number" min="0" step="0.5" bind:value={minSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="0" class="h-8 w-full sm:w-18 rounded-md border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span class="shrink-0">Max MB</span>
+              <input type="number" min="0" step="0.5" bind:value={maxSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="∞" class="h-8 w-full sm:w-18 rounded-md border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
 
-            <select
-              bind:value={sortBy}
-              onchange={() => { pageOffset = 0; loadFiles(); }}
-              class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
-            >
-              <option value="date">Sort: Date</option>
-              <option value="name">Sort: Name</option>
-              <option value="size">Sort: Size</option>
-              <option value="expiry">Sort: Expiry</option>
-              {#if section === 'trash'}<option value="deleted">Sort: Deleted</option>{/if}
-            </select>
-
-            <button
-              type="button"
-              onclick={toggleSelectAll}
-              class="h-8 rounded-md border border-border bg-card px-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              {selectedIds.size === files.length && files.length > 0 ? 'Unselect' : 'Select all'}
-            </button>
-
-            <div class="inline-flex rounded-md border border-border bg-card p-0.5">
+            {#if activeFilterCount > 0}
               <button
                 type="button"
-                onclick={() => setView('grid')}
-                title="Grid view"
-                class={`rounded p-1.5 cursor-pointer ${viewMode === 'grid' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
-              >
-                <LayoutGrid class="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onclick={() => setView('list')}
-                title="List view"
-                class={`rounded p-1.5 cursor-pointer ${viewMode === 'list' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
-              >
-                <List class="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {#if showAdvFilters}
-          <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-            <label class="inline-flex items-center gap-1.5">
-              <span>From</span>
-              <input type="date" bind:value={dateFrom} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground" />
-            </label>
-            <label class="inline-flex items-center gap-1.5">
-              <span>To</span>
-              <input type="date" bind:value={dateTo} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground" />
-            </label>
-            <label class="inline-flex items-center gap-1.5">
-              <span>Min MB</span>
-              <input type="number" min="0" step="0.5" bind:value={minSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="0" class="h-7 w-18 rounded border border-border bg-background px-2 text-xs text-foreground" />
-            </label>
-            <label class="inline-flex items-center gap-1.5">
-              <span>Max MB</span>
-              <input type="number" min="0" step="0.5" bind:value={maxSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="∞" class="h-7 w-18 rounded border border-border bg-background px-2 text-xs text-foreground" />
-            </label>
-            {#if dateFrom || dateTo || minSizeMB || maxSizeMB || selectedTagId}
-              <button
-                type="button"
-                onclick={() => { dateFrom = ''; dateTo = ''; minSizeMB = ''; maxSizeMB = ''; selectedTagId = ''; pageOffset = 0; loadFiles(); }}
-                class="ml-auto text-xs text-foreground hover:underline cursor-pointer"
+                onclick={resetAllFilters}
+                class="col-span-2 sm:col-span-1 sm:ml-auto h-8 rounded-md border border-border px-2.5 text-xs text-foreground hover:bg-accent cursor-pointer"
               >
                 Reset filters
               </button>
             {/if}
+          </div>
+        {:else if activeFilterCount > 0}
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {#if kindFilter !== 'all'}
+              <button type="button" onclick={() => { kindFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
+                Type: {kindFilter} <X class="h-3 w-3 text-muted-foreground" />
+              </button>
+            {/if}
+            {#if storageFilter !== 'all'}
+              <button type="button" onclick={() => { storageFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
+                Storage: {storageFilter.toUpperCase()} <X class="h-3 w-3 text-muted-foreground" />
+              </button>
+            {/if}
+            {#if selectedTagId}
+              <button type="button" onclick={() => { selectedTagId = ''; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
+                #{tags.find((t) => t.id === selectedTagId)?.name || 'tag'} <X class="h-3 w-3 text-muted-foreground" />
+              </button>
+            {/if}
+            {#if pinnedOnly}
+              <button type="button" onclick={() => { pinnedOnly = false; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
+                Pinned <X class="h-3 w-3 text-muted-foreground" />
+              </button>
+            {/if}
+            <button type="button" onclick={resetAllFilters} class="text-muted-foreground hover:text-foreground px-1 cursor-pointer">
+              Clear all
+            </button>
           </div>
         {/if}
         </section>
@@ -1699,23 +1885,74 @@
             <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
           </div>
         {:else if files.length === 0}
-          <div class="rounded-lg border border-border bg-card py-14 text-center">
-            <p class="text-sm text-muted-foreground">No files found</p>
+          <div class="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-4 py-12 text-center">
+            <p class="text-sm font-medium text-foreground">
+              {#if searchQuery.trim() || activeFilterCount > 0}
+                No matching files
+              {:else if section === 'trash'}
+                Trash is empty
+              {:else if section === 'favorites'}
+                No favorites yet
+              {:else if section === 'folders'}
+                {folders.length > 0 ? 'No files directly in this folder' : 'This folder is empty'}
+              {:else}
+                No files uploaded yet
+              {/if}
+            </p>
+            <p class="max-w-xs text-xs text-muted-foreground">
+              {#if searchQuery.trim() || activeFilterCount > 0}
+                Try adjusting your search query or clearing active filters.
+              {:else if section === 'trash'}
+                Deleted files and folders stay here until purged.
+              {:else if section === 'favorites'}
+                Star any file to keep it pinned to your Favorites view.
+              {:else if section === 'folders'}
+                Upload files here or create a subfolder to organize your library.
+              {:else}
+                Drop files above, tap Upload, or create a Markdown note.
+              {/if}
+            </p>
+            {#if searchQuery.trim() || activeFilterCount > 0}
+              <button
+                type="button"
+                onclick={() => { searchQuery = ''; resetAllFilters(); }}
+                class="mt-1 inline-flex h-8 items-center rounded-md border border-border bg-background px-3 text-xs hover:bg-accent cursor-pointer"
+              >
+                Reset search &amp; filters
+              </button>
+            {/if}
           </div>
         {:else if viewMode === 'grid'}
           <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each files as f (f.id)}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
                 draggable={section !== 'trash'}
                 ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
                 ondragend={() => { dragItem = null; dropTargetFolderId = null; }}
                 oncontextmenu={(e) => { e.preventDefault(); menuFileId = f.id; }}
+                onclick={(e) => {
+                  if (selectionMode) {
+                    e.preventDefault();
+                    toggleSelect(f.id, e);
+                  }
+                }}
+                onkeydown={(e) => {
+                  if (selectionMode && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    toggleSelect(f.id);
+                  }
+                }}
                 class={`group relative rounded-lg border bg-card transition-colors ${
-                  selectedIds.has(f.id) ? 'border-foreground' : 'border-border hover:border-muted-foreground/40'
-                }`}
+                  selectedIds.has(f.id) ? 'border-foreground ring-1 ring-foreground/20' : 'border-border hover:border-muted-foreground/40'
+                } ${selectionMode ? 'cursor-pointer' : ''}`}
               >
                 <div class="relative aspect-video overflow-hidden rounded-t-lg bg-muted">
-                  <a href={`/${f.id}`} class="flex h-full w-full items-center justify-center">
+                  <a
+                    href={`/${f.id}`}
+                    onclick={(e) => { if (selectionMode) e.preventDefault(); }}
+                    class="flex h-full w-full items-center justify-center"
+                  >
                     {#if f.thumb_url}
                       <img src={f.thumb_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
                     {:else if f.kind === 'image'}
@@ -1741,15 +1978,17 @@
                     {/if}
                   </a>
 
-                  <!-- Select checkbox -->
+                  <!-- Select checkbox (always visible when selectionMode or selected) -->
                   <button
                     type="button"
-                    onclick={(e) => toggleSelect(f.id, e)}
+                    onclick={(e) => { e.stopPropagation(); toggleSelect(f.id, e); }}
                     aria-label="Select file"
-                    class={`absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded border text-[10px] transition-opacity cursor-pointer ${
+                    class={`absolute top-2 left-2 flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded border text-[10px] transition-opacity cursor-pointer ${
                       selectedIds.has(f.id)
                         ? 'border-foreground bg-foreground text-background opacity-100'
-                        : 'border-border bg-background/85 opacity-0 group-hover:opacity-100'
+                        : selectionMode
+                          ? 'border-border bg-background/90 opacity-100'
+                          : 'border-border bg-background/85 opacity-0 group-hover:opacity-100'
                     }`}
                   >
                     {#if selectedIds.has(f.id)}<Check class="h-3 w-3" />{/if}
@@ -1769,7 +2008,12 @@
 
                 <div class="p-3 space-y-2">
                   <div class="flex items-start justify-between gap-2">
-                    <a href={`/${f.id}`} class="truncate text-xs font-medium text-foreground hover:underline" title={f.original_name}>
+                    <a
+                      href={`/${f.id}`}
+                      onclick={(e) => { if (selectionMode) e.preventDefault(); }}
+                      class="truncate text-xs font-medium text-foreground hover:underline"
+                      title={f.original_name}
+                    >
                       {f.original_name}
                     </a>
                     <span class="shrink-0 text-[11px] font-mono text-muted-foreground">{formatBytes(f.size)}</span>
@@ -1780,7 +2024,7 @@
                       {#each f.tags as t (t.id)}
                         <button
                           type="button"
-                          onclick={() => { selectedTagId = selectedTagId === t.id ? '' : t.id; pageOffset = 0; loadFiles(); }}
+                          onclick={(e) => { e.stopPropagation(); selectedTagId = selectedTagId === t.id ? '' : t.id; pageOffset = 0; loadFiles(); }}
                           class="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(t.color)}`}></span>
@@ -1791,18 +2035,18 @@
                   {/if}
 
                   <div class="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span class="inline-flex items-center gap-1">
-                      <Clock class="h-3 w-3" />
+                    <span class="inline-flex items-center gap-1 truncate">
+                      <Clock class="h-3 w-3 shrink-0" />
                       {section === 'trash' && f.trash_purge_at ? `Purges ${formatDate(f.trash_purge_at)}` : formatRetention(f.expires_at, f.pinned)}
                     </span>
 
-                    <div class="relative flex items-center gap-0.5">
+                    <div class="relative flex items-center gap-0.5 shrink-0" role="presentation" onclick={(e) => e.stopPropagation()}>
                       {#if section === 'trash'}
                         <button
                           type="button"
                           onclick={() => restoreSingleFile(f)}
                           title="Restore file"
-                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                          class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <RotateCcw class="h-3.5 w-3.5" />
                         </button>
@@ -1810,7 +2054,7 @@
                           type="button"
                           onclick={() => { deleteTarget = f; deletePermanent = true; }}
                           title="Delete permanently"
-                          class="rounded p-1 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                          class="rounded p-1.5 sm:p-1 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
                         >
                           <Trash2 class="h-3.5 w-3.5" />
                         </button>
@@ -1819,7 +2063,7 @@
                           type="button"
                           onclick={() => toggleFavorite(f)}
                           title={f.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-                          class={`rounded p-1 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'hover:text-foreground'}`}
+                          class={`rounded p-1.5 sm:p-1 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'hover:text-foreground'}`}
                         >
                           <Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} />
                         </button>
@@ -1827,7 +2071,7 @@
                           type="button"
                           onclick={() => copy(f.url, 'Direct link copied')}
                           title="Copy direct URL"
-                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                          class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <Copy class="h-3.5 w-3.5" />
                         </button>
@@ -1838,50 +2082,10 @@
                             menuFileId = menuFileId === f.id ? null : f.id;
                           }}
                           title="More actions"
-                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                          class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <MoreHorizontal class="h-3.5 w-3.5" />
                         </button>
-                      {/if}
-
-                      {#if menuFileId === f.id}
-                        <div
-                          role="menu"
-                          tabindex="-1"
-                          onclick={(e) => e.stopPropagation()}
-                          onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
-                          class="absolute right-0 bottom-7 z-30 w-44 rounded-lg border border-border bg-card p-1 shadow-lg text-xs text-foreground"
-                        >
-                          <button type="button" onclick={() => { copy(f.view_url, 'Viewer link copied'); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <ExternalLink class="h-3.5 w-3.5 text-muted-foreground" /> Copy viewer link
-                          </button>
-                          <button type="button" onclick={() => { renameTarget = f; renameValue = f.original_name; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> Rename
-                          </button>
-                          <button type="button" onclick={() => { toggleFavorite(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <Star class="h-3.5 w-3.5 text-muted-foreground" /> {f.favorite ? 'Unfavorite' : 'Favorite'}
-                          </button>
-                          <button type="button" onclick={() => { openTagEditor(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <Tag class="h-3.5 w-3.5 text-muted-foreground" /> Tags
-                          </button>
-                          <button type="button" onclick={() => { moveModalFiles = [f.id]; moveTargetFolderId = f.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <FolderInput class="h-3.5 w-3.5 text-muted-foreground" /> Move to folder
-                          </button>
-                          <button type="button" onclick={() => { togglePin(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            {#if f.pinned}<PinOff class="h-3.5 w-3.5 text-muted-foreground" /> Unpin{:else}<Pin class="h-3.5 w-3.5 text-muted-foreground" /> Pin file{/if}
-                          </button>
-                          <button type="button" onclick={() => { retentionTarget = f; retentionChoice = '30'; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                            <Clock class="h-3.5 w-3.5 text-muted-foreground" /> Set expiry
-                          </button>
-                          {#if stats?.storage.oci_enabled}
-                            <button type="button" onclick={() => { moveStorage(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                              <ArrowLeftRight class="h-3.5 w-3.5 text-muted-foreground" /> Move to {f.storage_type === 'local' ? 'OCI' : 'SSD'}
-                            </button>
-                          {/if}
-                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = false; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-destructive hover:bg-destructive/10 cursor-pointer">
-                            <Trash2 class="h-3.5 w-3.5" /> Move to Trash
-                          </button>
-                        </div>
                       {/if}
                     </div>
                   </div>
@@ -1897,7 +2101,7 @@
                   <th class="w-8 px-3 py-2.5"></th>
                   <th class="px-3 py-2.5 font-medium">File</th>
                   <th class="px-3 py-2.5 font-medium">Size</th>
-                  <th class="px-3 py-2.5 font-medium">Storage</th>
+                  <th class="hidden sm:table-cell px-3 py-2.5 font-medium">Storage</th>
                   <th class="hidden md:table-cell px-3 py-2.5 font-medium">Uploaded</th>
                   <th class="hidden sm:table-cell px-3 py-2.5 font-medium">Retention</th>
                   <th class="px-3 py-2.5 text-right font-medium">Actions</th>
@@ -1905,7 +2109,10 @@
               </thead>
               <tbody class="divide-y divide-border">
                 {#each files as f (f.id)}
-                  <tr class="transition-colors hover:bg-muted/30">
+                  <tr
+                    oncontextmenu={(e) => { e.preventDefault(); menuFileId = f.id; }}
+                    class={`transition-colors hover:bg-muted/30 ${selectedIds.has(f.id) ? 'bg-accent/50' : ''}`}
+                  >
                     <td class="px-3 py-2.5">
                       <input type="checkbox" checked={selectedIds.has(f.id)} onchange={() => toggleSelect(f.id)} class="accent-foreground cursor-pointer" />
                     </td>
@@ -1927,14 +2134,14 @@
                         <div class="min-w-0">
                           <div class="flex items-center gap-1.5">
                             {#if f.pinned}<Pin class="h-3 w-3 text-muted-foreground shrink-0" />{/if}
-                            <span class="truncate max-w-[200px] sm:max-w-xs font-medium text-foreground">{f.original_name}</span>
+                            <span class="truncate max-w-[140px] sm:max-w-xs font-medium text-foreground">{f.original_name}</span>
                           </div>
                           <div class="font-mono text-[11px] text-muted-foreground">{f.id}.{f.ext}</div>
                         </div>
                       </a>
                     </td>
                     <td class="px-3 py-2.5 font-mono text-muted-foreground whitespace-nowrap">{formatBytes(f.size)}</td>
-                    <td class="px-3 py-2.5 whitespace-nowrap">
+                    <td class="hidden sm:table-cell px-3 py-2.5 whitespace-nowrap">
                       <span class="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[11px] font-mono">
                         {#if f.storage_type === 'local'}<HardDrive class="h-3 w-3" /> SSD{:else}<Cloud class="h-3 w-3" /> OCI{/if}
                       </span>
@@ -1942,16 +2149,14 @@
                     <td class="hidden md:table-cell px-3 py-2.5 text-muted-foreground whitespace-nowrap">{formatDate(f.uploaded_at)}</td>
                     <td class="hidden sm:table-cell px-3 py-2.5 text-muted-foreground whitespace-nowrap">{formatRetention(f.expires_at, f.pinned)}</td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
-                      <div class="inline-flex items-center gap-1">
+                      <div class="inline-flex items-center gap-0.5">
                         {#if section === 'trash'}
                           <button type="button" onclick={() => restoreSingleFile(f)} title="Restore" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><RotateCcw class="h-3.5 w-3.5" /></button>
                           <button type="button" onclick={() => { deleteTarget = f; deletePermanent = true; }} title="Delete permanently" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
                         {:else}
                           <button type="button" onclick={() => toggleFavorite(f)} title={f.favorite ? 'Unfavorite' : 'Favorite'} class={`rounded p-1.5 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'text-muted-foreground hover:text-foreground'}`}><Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} /></button>
-                          <button type="button" onclick={() => openTagEditor(f)} title="Tags" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Tag class="h-3.5 w-3.5" /></button>
                           <button type="button" onclick={() => copy(f.url, 'Direct link copied')} title="Copy direct URL" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
-                          <button type="button" onclick={() => togglePin(f)} title={f.pinned ? 'Unpin' : 'Pin'} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">{#if f.pinned}<PinOff class="h-3.5 w-3.5" />{:else}<Pin class="h-3.5 w-3.5" />{/if}</button>
-                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = false; }} title="Move to Trash" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={(e) => { e.stopPropagation(); menuFileId = menuFileId === f.id ? null : f.id; }} title="More actions" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><MoreHorizontal class="h-3.5 w-3.5" /></button>
                         {/if}
                       </div>
                     </td>
@@ -1991,7 +2196,109 @@
       {/if}
     </main>
     <Footer />
+
+    <!-- Mobile One-Handed Bottom Navigation -->
+    <nav
+      aria-label="Mobile navigation"
+      class="fixed bottom-0 inset-x-0 z-20 flex sm:hidden items-center justify-around border-t border-border bg-background/80 mobile-bottom-nav text-[11px]"
+    >
+      <button
+        type="button"
+        onclick={() => switchTab('files')}
+        class={`flex flex-1 flex-col items-center gap-0.5 rounded-md py-1 transition-colors cursor-pointer ${
+          activeTab === 'files' ? 'text-foreground font-medium' : 'text-muted-foreground'
+        }`}
+      >
+        <FileIcon class="h-4 w-4" />
+        <span>Files</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => switchTab('analytics')}
+        class={`flex flex-1 flex-col items-center gap-0.5 rounded-md py-1 transition-colors cursor-pointer ${
+          activeTab === 'analytics' ? 'text-foreground font-medium' : 'text-muted-foreground'
+        }`}
+      >
+        <BarChart3 class="h-4 w-4" />
+        <span>Analytics</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => switchTab('settings')}
+        class={`flex flex-1 flex-col items-center gap-0.5 rounded-md py-1 transition-colors cursor-pointer ${
+          activeTab === 'settings' ? 'text-foreground font-medium' : 'text-muted-foreground'
+        }`}
+      >
+        <SettingsIcon class="h-4 w-4" />
+        <span>Settings</span>
+      </button>
+    </nav>
   </div>
+{/if}
+
+<!-- Shared File Actions Sheet / Menu (works cleanly on mobile & desktop, grid & list) -->
+{#if menuFileId}
+  {@const mf = files.find((x) => x.id === menuFileId)}
+  {#if mf}
+    <div
+      role="presentation"
+      onclick={() => (menuFileId = null)}
+      onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
+      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 backdrop-blur-md"
+    >
+      <div
+        role="menu"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
+        class="w-full sm:max-w-xs max-h-[85dvh] overflow-y-auto rounded-t-xl sm:rounded-xl border-t sm:border border-border bg-card p-2 shadow-xl text-xs text-foreground safe-bottom"
+      >
+        <div class="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2 mb-1">
+          <div class="min-w-0">
+            <p class="truncate font-medium text-foreground">{mf.original_name}</p>
+            <p class="font-mono text-[10px] text-muted-foreground">{formatBytes(mf.size)} &middot; {mf.storage_type === 'local' ? 'SSD' : 'OCI'}</p>
+          </div>
+          <button type="button" onclick={() => (menuFileId = null)} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <button type="button" onclick={() => { copy(mf.url, 'Direct link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Copy class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy direct link
+        </button>
+        <button type="button" onclick={() => { copy(mf.view_url, 'Viewer link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy viewer link
+        </button>
+        <button type="button" onclick={() => { renameTarget = mf; renameValue = mf.original_name; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Pencil class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Rename
+        </button>
+        <button type="button" onclick={() => { toggleFavorite(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Star class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+        </button>
+        <button type="button" onclick={() => { openTagEditor(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Tag class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Edit tags
+        </button>
+        <button type="button" onclick={() => { moveModalFiles = [mf.id]; moveTargetFolderId = mf.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <FolderInput class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to folder
+        </button>
+        <button type="button" onclick={() => { togglePin(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          {#if mf.pinned}<PinOff class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Unpin file{:else}<Pin class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Pin file{/if}
+        </button>
+        <button type="button" onclick={() => { retentionTarget = mf; retentionChoice = '30'; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Clock class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Set expiry
+        </button>
+        {#if stats?.storage.oci_enabled}
+          <button type="button" onclick={() => { moveStorage(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'Object Storage' : 'Local SSD'}
+          </button>
+        {/if}
+        <div class="my-1 border-t border-border"></div>
+        <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
+          <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> Move to Trash
+        </button>
+      </div>
+    </div>
+  {/if}
 {/if}
 
 <!-- New Note / Markdown Editor Modal -->
@@ -2013,7 +2320,7 @@
 
 <!-- Rename Modal -->
 {#if renameTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">Rename file</h2>
       <form onsubmit={saveRename} class="space-y-3">
@@ -2034,7 +2341,7 @@
 
 <!-- Retention Modal -->
 {#if retentionTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">Set retention</h2>
       <form onsubmit={saveRetention} class="space-y-3 text-xs">
@@ -2061,7 +2368,7 @@
 <!-- Delete Confirmation Modal -->
 {#if deleteTarget || bulkDeleteOpen}
   {@const isPerm = deletePermanent || section === 'trash'}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
@@ -2089,7 +2396,7 @@
 
 <!-- New Folder Modal -->
 {#if newFolderOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">New folder</h2>
       <form onsubmit={createNewFolder} class="space-y-3">
@@ -2105,7 +2412,7 @@
 
 <!-- Rename Folder Modal -->
 {#if renameFolderTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">Rename folder</h2>
       <form onsubmit={saveFolderRename} class="space-y-3">
@@ -2119,21 +2426,42 @@
   </div>
 {/if}
 
+<!-- Move Folder Modal (touch-friendly folder reorganization) -->
+{#if moveFolderTarget}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+    <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
+      <h2 class="text-sm font-semibold truncate">Move folder &middot; {moveFolderTarget.name}</h2>
+      <form onsubmit={confirmMoveFolder} class="space-y-3 text-xs">
+        <select bind:value={moveTargetFolderId} class="h-9 sm:h-8 w-full rounded-md border border-border bg-background px-2.5">
+          <option value="">Root (top level)</option>
+          {#each allFolders.filter((fl) => fl.id !== moveFolderTarget?.id) as fl (fl.id)}
+            <option value={fl.id}>{fl.name}</option>
+          {/each}
+        </select>
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick={() => (moveFolderTarget = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
 <!-- Move Files to Folder Modal -->
 {#if moveModalFiles}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+    <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">Move {moveModalFiles.length} file(s) to folder</h2>
       <form onsubmit={confirmMoveFiles} class="space-y-3 text-xs">
-        <select bind:value={moveTargetFolderId} class="h-8 w-full rounded-md border border-border bg-background px-2.5">
+        <select bind:value={moveTargetFolderId} class="h-9 sm:h-8 w-full rounded-md border border-border bg-background px-2.5">
           <option value="">Root (no folder)</option>
           {#each allFolders as fl (fl.id)}
             <option value={fl.id}>{fl.name}</option>
           {/each}
         </select>
         <div class="flex justify-end gap-2">
-          <button type="button" onclick={() => (moveModalFiles = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
+          <button type="button" onclick={() => (moveModalFiles = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
         </div>
       </form>
     </div>
@@ -2143,7 +2471,7 @@
 <!-- Edit File Tags Modal (with autocomplete & quick create) -->
 {#if tagEditorFile}
   {@const filteredTags = tags.filter((t) => !tagInput.trim() || t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <h2 class="text-sm font-semibold truncate">Tags &middot; {tagEditorFile.original_name}</h2>
       <div class="flex gap-1.5">
@@ -2195,7 +2523,7 @@
 
 <!-- Tag Manager Modal -->
 {#if tagManagerOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">Manage Tags</h2>
@@ -2234,7 +2562,7 @@
 
 <!-- Empty Trash Confirmation Modal -->
 {#if emptyTrashOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">Empty Trash?</h2>
       <p class="mt-2 text-xs text-muted-foreground">
@@ -2250,7 +2578,7 @@
 
 <!-- Toast -->
 {#if toast}
-  <div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs shadow-md">
+  <div class="fixed mobile-above-nav right-3 sm:right-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs shadow-md">
     {#if toast.kind === 'ok'}<Check class="h-3.5 w-3.5 text-emerald-500" />{:else}<X class="h-3.5 w-3.5 text-destructive" />{/if}
     <span>{toast.msg}</span>
   </div>

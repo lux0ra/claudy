@@ -50,10 +50,66 @@ html, body {
   font-family: var(--font-sans);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   color-scheme: light;
+  overflow-x: clip;
 }
 
 html.dark, html.dark body {
   color-scheme: dark;
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* iOS Safari safe-area + floating toolbar stability */
+.mobile-bottom-nav {
+  padding-top: 0.375rem;
+  padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+  transform: translateZ(0);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  touch-action: manipulation;
+}
+
+.mobile-main-pad {
+  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+.mobile-above-nav {
+  bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 640px) {
+  .mobile-main-pad {
+    padding-bottom: 0;
+  }
+  .mobile-above-nav {
+    bottom: 1rem;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Claudy Markdown Prose Typography (GitHub / Notion inspired, monochrome) */

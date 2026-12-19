@@ -79,7 +79,7 @@
         // ignore bad draft
       }
     }
-    if (language !== 'markdown') {
+    if (language !== 'markdown' || window.innerWidth < 640) {
       mode = 'edit';
     } else {
       schedulePreview();
@@ -234,8 +234,8 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-5 backdrop-blur-xs">
-  <div class="flex max-h-[92vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-card shadow-xl overflow-hidden">
+<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-5 backdrop-blur-md">
+  <div class="flex h-[100dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-5xl flex-col rounded-none sm:rounded-xl border-0 sm:border border-border bg-card shadow-xl overflow-hidden safe-bottom">
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-border px-4 py-3">
       <div class="flex items-center gap-2.5">

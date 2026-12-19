@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.4.0] — 2026-12-19
+
+### Changed
+- **Admin UI & Information Architecture**: Streamlined the Files workspace while preserving Claudy's monochrome `#0a0a0a` / light aesthetic — compact single-row upload bar with collapsible upload options (`Target / Expires / Pin`), unified collapsible **Filters** panel with active-count badge and dismissible filter chips, cleaner empty states, and a shared file action menu across Grid and List views.
+- **Mobile-First & Touch UX**: Added one-handed bottom navigation (`Files`, `Analytics`, `Settings`) with iOS safe-area support (`viewport-fit=cover`), collapsible mobile telemetry summary so files appear above the fold, horizontal-scrollable section tabs and breadcrumbs without wrapping or clipping down to `320px`, touch-friendly **Select** mode, sticky mobile bulk action bar with `More` menu, bottom-sheet file actions, touch-accessible folder rename/move/trash controls, and full-screen mobile note editing.
+- **Settings Organization**: Grouped Settings into clear sections (**System & Updates**, **Storage & Retention**, **Access & Integrations**, **Backups & Security**), added one-click upload URL copy, and moved **Logout everywhere** out of the top header into a dedicated **Active Sessions** section.
+- **Analytics & Public Viewer**: Improved mobile stacking in Analytics (`Storage Breakdown` and scrollable `Top Files`), collapsed Markdown Table of Contents by default on mobile in Viewer, added an **Open PDF** action, and added `f` keyboard shortcut for fullscreen media.
+- **Accessibility**: Added `:focus-visible` outlines, `prefers-reduced-motion` support, and horizontal overflow protection.
+
 ## [2.3.1] — 2026-12-19
 
 ### Fixed

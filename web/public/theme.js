@@ -1,7 +1,10 @@
 (function () {
   const stored = localStorage.getItem('claudy-theme') || localStorage.getItem('luxora-theme');
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  if (stored === 'dark' || (!stored && prefersDark)) {
+  const isDark = stored === 'dark' || (!stored && prefersDark);
+  if (isDark) {
     document.documentElement.classList.add('dark');
   }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', isDark ? '#0a0a0a' : '#fafafa');
 })();

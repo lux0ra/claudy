@@ -1,10 +1,16 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Check, Cloud, Copy, Database, Download, ExternalLink, HardDrive, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
+  import { Check, Cloud, Copy, Database, Download, ExternalLink, HardDrive, KeyRound, LogOut, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-svelte';
   import { api, type APIToken, type BackupInfo, type StorageSettings, type TrashSettings, type UpdateMode, type UpdateStatus } from '../lib/api';
   import { copyToClipboard, formatBytes, formatDate } from '../lib/utils';
 
-  let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
+  let {
+    onToast,
+    onLogoutAll,
+  }: {
+    onToast: (msg: string, kind?: 'ok' | 'err') => void;
+    onLogoutAll?: () => void;
+  } = $props();
 
   const UPDATE_MODES: Array<{ value: UpdateMode; label: string; desc: string }> = [
     { value: 'manual', label: 'Manual', desc: 'Check and install updates manually' },
@@ -45,6 +51,7 @@
   let tokenExpireDays = $state('0');
   let newSecret = $state('');
   let copiedSecret = $state(false);
+  let copiedEndpoint = $state(false);
   let creatingBackup = $state(false);
 
   async function load() {
@@ -267,14 +274,23 @@
     copiedSecret = true;
     setTimeout(() => (copiedSecret = false), 1800);
   }
+  async function copyEndpoint() {
+    if (await copyToClipboard(`${window.location.origin}/api/upload`)) {
+      copiedEndpoint = true;
+      setTimeout(() => (copiedEndpoint = false), 1800);
+    }
+  }
 </script>
 
 <div class="space-y-6">
   <div>
     <h1 class="text-sm font-semibold">Settings</h1>
-    <p class="text-xs text-muted-foreground">Software updates, storage modes, API tokens, SQLite backups, and client integrations</p>
+    <p class="text-xs text-muted-foreground">Updates, storage, access tokens, backups, and session security</p>
   </div>
 
+  <!-- Group 1: System & Updates -->
+  <div class="space-y-2.5">
+    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">System &amp; Updates</h2>
   <!-- Software Update -->
   {#if updateStatus}
     {@const isChecking = checkingUpdate || !!updateStatus.checking}
@@ -442,7 +458,11 @@
       {/if}
     </section>
   {/if}
+  </div>
 
+  <!-- Group 2: Storage & Retention -->
+  <div class="space-y-3">
+    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">Storage &amp; Retention</h2>
   <!-- Storage Configuration -->
   {#if storageCfg}
     <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
@@ -659,12 +679,15 @@
         </div>
       </div>
       <p class="text-[11px] text-muted-foreground">
-        Deleted files and folders are hidden from all public links and kept in Trash before permanent removal.
-        Current Trash usage: <span class="font-mono text-foreground">{trashCfg.trash_count} files ({formatBytes(trashCfg.trash_bytes)})</span>.
+        Trashed items are hidden from all public links until purged. Usage: <span class="font-mono text-foreground">{trashCfg.trash_count} files ({formatBytes(trashCfg.trash_bytes)})</span>.
       </p>
     </section>
   {/if}
+  </div>
 
+  <!-- Group 3: Access & Integrations -->
+  <div class="space-y-3">
+    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">Access &amp; Integrations</h2>
   <!-- API Tokens -->
   <section class="rounded-lg border border-border bg-card p-4 space-y-4">
     <div class="flex items-center gap-2 text-xs font-medium">
@@ -754,9 +777,39 @@
     </div>
   </section>
 
+  <!-- Quick Integration Reference -->
+  <section class="rounded-lg border border-border bg-card p-4 space-y-2.5 text-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="font-medium">Client Integration (MacShot, OBS, CLI)</h3>
+      <button
+        type="button"
+        onclick={copyEndpoint}
+        class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-accent cursor-pointer"
+      >
+        {#if copiedEndpoint}
+          <Check class="h-3 w-3 text-emerald-500" /> Copied URL
+        {:else}
+          <Copy class="h-3 w-3 text-muted-foreground" /> Copy URL
+        {/if}
+      </button>
+    </div>
+    <div class="rounded-md border border-border bg-background px-3 py-2 font-mono text-[11px] break-all text-foreground">
+      {window.location.origin}/api/upload
+    </div>
+    <p class="text-[11px] text-muted-foreground leading-relaxed">
+      Header: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">X-Upload-Token</code> &middot;
+      Field: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">file</code> &middot;
+      Template: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{'{json:url}'}</code>
+    </p>
+  </section>
+  </div>
+
+  <!-- Group 4: Backups & Security -->
+  <div class="space-y-3">
+    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">Backups &amp; Security</h2>
   <!-- SQLite Backups -->
   <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 text-xs font-medium">
         <Database class="h-4 w-4 text-muted-foreground" />
         <span>SQLite Metadata Backups</span>
@@ -765,17 +818,17 @@
         type="button"
         onclick={runBackup}
         disabled={creatingBackup}
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent disabled:opacity-50 cursor-pointer"
+        class="inline-flex h-8 sm:h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent disabled:opacity-50 cursor-pointer"
       >
         {creatingBackup ? 'Backing up...' : 'Backup now'}
       </button>
     </div>
     <p class="text-[11px] text-muted-foreground">
-      Daily consistent snapshots via SQLite VACUUM INTO + integrity check (keeps last 7 copies). Metadata backups do not duplicate media files.
+      Daily verified snapshots via <code class="font-mono text-foreground">VACUUM INTO</code> (keeps last 7 copies; metadata only).
     </p>
     <div class="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
-      <span>Last local backup: {lastLocalBackup ? formatDate(lastLocalBackup) : 'Never'}</span>
-      <span>Last cloud backup: {lastCloudBackup ? formatDate(lastCloudBackup) : 'Never'}</span>
+      <span>Local: {lastLocalBackup ? formatDate(lastLocalBackup) : 'Never'}</span>
+      <span>Cloud: {lastCloudBackup ? formatDate(lastCloudBackup) : 'Never'}</span>
     </div>
 
     <div class="divide-y divide-border rounded-md border border-border">
@@ -783,23 +836,38 @@
         <p class="p-3 text-xs text-muted-foreground">No backups created yet.</p>
       {:else}
         {#each backups as b}
-          <div class="flex items-center justify-between px-3 py-2 text-xs">
-            <span class="font-mono">{b.name}</span>
-            <span class="font-mono text-muted-foreground">{formatBytes(b.size)} &middot; {formatDate(b.created_at)}</span>
+          <div class="flex flex-wrap items-center justify-between gap-1 px-3 py-2 text-xs">
+            <span class="font-mono truncate">{b.name}</span>
+            <span class="font-mono text-[11px] text-muted-foreground">{formatBytes(b.size)} &middot; {formatDate(b.created_at)}</span>
           </div>
         {/each}
       {/if}
     </div>
   </section>
 
-  <!-- Quick Integration Reference -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-2 text-xs">
-    <h2 class="font-medium">Client Integration Endpoint</h2>
-    <p class="text-muted-foreground">
-      MacShot &amp; OBS Upload URL: <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">{window.location.origin}/api/upload</code>
-    </p>
-    <p class="text-muted-foreground">
-      Header: <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">X-Upload-Token</code> &middot; Multipart field: <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">file</code> &middot; URL template: <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">{'{json:url}'}</code>
-    </p>
-  </section>
+  <!-- Danger Zone / Session Security -->
+  {#if onLogoutAll}
+    <section class="rounded-lg border border-destructive/30 bg-card p-4 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <div class="flex items-center gap-1.5 font-medium text-foreground">
+            <ShieldAlert class="h-4 w-4 text-destructive" />
+            <span>Active Sessions</span>
+          </div>
+          <p class="text-[11px] text-muted-foreground">
+            Sign out of all browsers and devices immediately. You will need to sign in again.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={onLogoutAll}
+          class="inline-flex h-8 items-center gap-1.5 rounded-md border border-destructive/40 px-3 text-xs font-medium text-destructive hover:bg-destructive hover:text-white transition-colors cursor-pointer"
+        >
+          <LogOut class="h-3.5 w-3.5" />
+          <span>Logout everywhere</span>
+        </button>
+      </div>
+    </section>
+  {/if}
+  </div>
 </div>

@@ -151,7 +151,7 @@
     <section class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div class="rounded-lg border border-border bg-card p-4 space-y-2.5 text-xs">
         <h2 class="font-medium">Storage Breakdown</h2>
-        <div class="grid grid-cols-2 gap-2 text-muted-foreground">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-muted-foreground">
           <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
             <span class="inline-flex items-center gap-1"><HardDrive class="h-3.5 w-3.5" /> Local Physical</span>
             <span class="font-mono text-foreground">{formatBytes(data.storage.local_physical_bytes)}</span>
@@ -219,20 +219,22 @@
     {#if data.top.length > 0}
       <section class="rounded-lg border border-border bg-card overflow-hidden">
         <div class="border-b border-border px-4 py-2.5 text-xs font-medium">Top Files</div>
-        <table class="w-full text-left text-xs">
-          <tbody class="divide-y divide-border">
-            {#each data.top as f}
-              <tr class="hover:bg-muted/30">
-                <td class="px-4 py-2">
-                  <a href={`/${f.id}`} class="font-medium hover:underline">{f.original_name}</a>
-                </td>
-                <td class="px-3 py-2 font-mono text-muted-foreground">{formatBytes(f.size)}</td>
-                <td class="px-3 py-2 font-mono text-muted-foreground">{f.views} views</td>
-                <td class="px-4 py-2 text-right font-mono text-muted-foreground">{f.downloads} dl</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <tbody class="divide-y divide-border">
+              {#each data.top as f}
+                <tr class="hover:bg-muted/30">
+                  <td class="px-4 py-2 max-w-[160px] sm:max-w-none truncate">
+                    <a href={`/${f.id}`} class="font-medium hover:underline" title={f.original_name}>{f.original_name}</a>
+                  </td>
+                  <td class="px-3 py-2 font-mono text-muted-foreground whitespace-nowrap">{formatBytes(f.size)}</td>
+                  <td class="px-3 py-2 font-mono text-muted-foreground whitespace-nowrap">{f.views} views</td>
+                  <td class="px-4 py-2 text-right font-mono text-muted-foreground whitespace-nowrap">{f.downloads} dl</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </section>
     {/if}
   {/if}

@@ -7,6 +7,7 @@
     dark = !dark;
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('claudy-theme', dark ? 'dark' : 'light');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a0a0a' : '#fafafa');
   }
 </script>
 
