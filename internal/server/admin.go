@@ -373,9 +373,8 @@ func (s *Server) handleAdminRehashPassword(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	_, u, _, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	q := r.URL.Query()
@@ -464,6 +463,9 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminUpload(w http.ResponseWriter, r *http.Request) {
+	if s.rejectManagedUpload(w, r) {
+		return
+	}
 	u, _, ok := s.currentUser(r)
 	if !ok {
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
@@ -478,11 +480,15 @@ func (s *Server) handleAdminUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "update_file", "file", r.PathValue("id"), "ok")
+		}
+	}()
 	id := r.PathValue("id")
 	existingRec, err := s.db.GetByID(r.Context(), id)
 	if err != nil || !s.canAccessFile(r.Context(), u.ID, existingRec, true) {
@@ -611,11 +617,15 @@ func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) err
 	return cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec)
 }
 func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "delete_file", "file", r.PathValue("id"), "ok")
+		}
+	}()
 	id := r.PathValue("id")
 	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
 	rec, err := s.db.GetByID(r.Context(), id)
@@ -635,7 +645,7 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusForbidden, "Only the file owner can permanently delete files")
 		return
 	}
-	ts := s.db.GetTrashSettings(r.Context())
+	ts := s.effectiveTrashSettings(r.Context(), u.ID)
 	if !permanent && ts.Enabled {
 		if rec.DeletedAt != nil {
 			// Idempotent: already in Trash, never fall through to permanent deletion.
@@ -882,11 +892,15 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/admin/files/bulk — Bulk delete, permanent_delete, restore, move_folder, favorite, tags, pin, unpin, or retention.
 func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "bulk_files", "file", u.ID, "ok")
+		}
+	}()
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var body struct {
 		Action        string   `json:"action"`
@@ -1014,7 +1028,7 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ts := s.db.GetTrashSettings(r.Context())
+	ts := s.effectiveTrashSettings(r.Context(), u.ID)
 	affected := 0
 	for _, rec := range recs {
 		switch body.Action {
@@ -1088,11 +1102,11 @@ func (s *Server) zipDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "download_zip", "file", u.ID, "ok")
 	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 	var body struct {
 		IDs []string `json:"ids"`
@@ -1231,6 +1245,9 @@ func uniqueZipName(name string, used map[string]int) string {
 
 // POST /api/admin/notes — Creates a text or source code note (Pastebin / Gist).
 func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
+	if s.rejectManagedUpload(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxNoteSizeBytes+8192)
 	var body struct {
 		Title         string `json:"title"`
@@ -1522,12 +1539,11 @@ func (s *Server) handleAdminRevokeToken(w http.ResponseWriter, r *http.Request) 
 // --- Stats, Analytics & Backups ---
 
 func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	isAdmin := u.Role == db.RoleAdmin
+	isAdmin := actor.Role == db.RoleAdmin && !managed
 
 	personalUsage, err := s.db.GetUserStorageUsage(r.Context(), u.ID)
 	if err != nil {
@@ -1587,7 +1603,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 				"expiring_soon_count":  personalUsage.ExpiringSoonCount,
 				"trash_bytes":          personalUsage.TrashBytes,
 				"trash_count":          personalUsage.TrashCount,
-				"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
+				"trash_enabled":        s.effectiveTrashSettings(r.Context(), u.ID).Enabled,
 				"favorites_count":      personalUsage.FavoritesCount,
 				"temp_upload_bytes":    personalUsage.TempUploadBytes,
 				"by_kind":              personalUsage.ByKind,
@@ -1644,7 +1660,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"expiring_soon_count":  usage.ExpiringSoonCount,
 			"trash_bytes":          usage.TrashBytes,
 			"trash_count":          usage.TrashCount,
-			"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
+			"trash_enabled":        s.effectiveTrashSettings(r.Context(), u.ID).Enabled,
 			"favorites_count":      usage.FavoritesCount,
 			"temp_upload_bytes":    usage.TempUploadBytes,
 			"by_kind":              usage.ByKind,
@@ -1670,20 +1686,22 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rng := r.URL.Query().Get("range")
-	if u.Role != db.RoleAdmin {
-		topRecs, _ := s.db.GetUserTopFiles(r.Context(), u.ID, 10)
-		topDTOs := make([]fileDTO, 0, len(topRecs))
-		for _, f := range topRecs {
-			topDTOs = append(topDTOs, s.toDTO(f))
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	if u.Role != db.RoleAdmin || scope == "personal" {
+		personal, err := s.toDetailedUserAnalyticsPayload(r.Context(), u.ID)
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to load personal analytics")
+			return
 		}
 		usage, _ := s.db.GetUserStorageUsage(r.Context(), u.ID)
 		views, downloads, uploads, _ := s.db.GetUserAnalyticsTotals(r.Context(), u.ID)
 		jsonReply(w, http.StatusOK, map[string]any{
-			"scope":   "personal",
-			"range":   rng,
-			"series":  []db.TrafficBucket{},
-			"top":     topDTOs,
-			"storage": usage,
+			"scope":    "personal",
+			"range":    rng,
+			"series":   []db.TrafficBucket{},
+			"top":      personal["top_files"],
+			"storage":  usage,
+			"personal": personal,
 			"totals": map[string]any{
 				"views":     views,
 				"downloads": downloads,

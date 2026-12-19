@@ -1,66 +1,80 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { UserProfile } from '../lib/api';
+  import type { AdminStats, UserProfile } from '../lib/api';
   import AccountTab from './settings/AccountTab.svelte';
-  import GeneralTab from './settings/GeneralTab.svelte';
   import UsersTab from './settings/UsersTab.svelte';
-  import StorageTab from './settings/StorageTab.svelte';
   import TokensTab from './settings/TokensTab.svelte';
+  import StorageTab from './settings/StorageTab.svelte';
+  import PoliciesTab from './settings/PoliciesTab.svelte';
   import BackupsTab from './settings/BackupsTab.svelte';
   import UpdatesTab from './settings/UpdatesTab.svelte';
 
-  type SettingsTabId = 'user' | 'storage' | 'admin';
+  type SettingsTabId = 'account' | 'users' | 'tokens' | 'storage' | 'policies' | 'backups' | 'updates';
 
   let {
     currentUser = null,
     quotaUsedBytes = 0,
     multiUserEnabled = false,
+    stats = null,
     onToast,
     onLogoutAll,
     onMultiUserChanged,
+    onManageUserFiles,
+    onViewUserAnalytics,
   }: {
     currentUser?: UserProfile | null;
     quotaUsedBytes?: number;
     multiUserEnabled?: boolean;
+    stats?: AdminStats | null;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
     onLogoutAll?: () => void;
     onMultiUserChanged?: (enabled: boolean, mode: 'closed' | 'invite' | 'open') => void;
+    onManageUserFiles?: (user: { id: string; username: string; role: 'admin' | 'user' }) => void;
+    onViewUserAnalytics?: (user: { id: string; username: string }) => void;
   } = $props();
 
   const isAdmin = $derived(!currentUser || currentUser.role === 'admin');
 
   const tabs = $derived.by((): Array<{ id: SettingsTabId; label: string }> => {
     if (!isAdmin) {
-      return [{ id: 'user', label: 'User' }];
+      return [
+        { id: 'account', label: 'Account' },
+        { id: 'tokens', label: 'API Tokens' },
+      ];
     }
     return [
-      { id: 'user', label: 'User' },
+      { id: 'account', label: 'Account' },
+      { id: 'users', label: 'Users' },
+      { id: 'tokens', label: 'API Tokens' },
       { id: 'storage', label: 'Storage' },
-      { id: 'admin', label: 'Admin' },
+      { id: 'policies', label: 'Policies' },
+      { id: 'backups', label: 'Backups' },
+      { id: 'updates', label: 'Updates' },
     ];
   });
 
   function readTabFromURL(allowed: Array<{ id: SettingsTabId }>): SettingsTabId {
     const raw = (new URLSearchParams(window.location.search).get('tab') || '').toLowerCase();
-    // Map legacy/granular tab names to the 3 top-level categories.
+    // Preserve backwards compatibility with older Settings URLs.
     const alias: Record<string, SettingsTabId> = {
-      user: 'user',
-      account: 'user',
-      tokens: 'user',
+      account: 'account',
+      user: 'account',
+      users: 'users',
+      admin: 'users',
+      general: 'policies',
+      tokens: 'tokens',
       storage: 'storage',
-      backups: 'storage',
-      admin: 'admin',
-      general: 'admin',
-      users: 'admin',
-      updates: 'admin',
+      policies: 'policies',
+      backups: 'backups',
+      updates: 'updates',
     };
     const mapped = alias[raw];
     if (mapped && allowed.some((t) => t.id === mapped)) return mapped;
     return allowed[0].id;
   }
 
-  let activeTab = $state<SettingsTabId>('user');
-  // Track visited tabs so each category loads on demand AND stays mounted (preserving unsaved edits across switches).
+  let activeTab = $state<SettingsTabId>('account');
+  // Lazy-mount each tab on first visit and keep mounted so unsaved edits survive tab switches.
   let visited = $state<Set<SettingsTabId>>(new Set());
 
   function selectTab(id: SettingsTabId, syncURL = true) {
@@ -95,59 +109,76 @@
   });
 </script>
 
-<div class="space-y-4">
+<div class="space-y-5">
   <div>
     <h1 class="text-sm font-semibold">Settings</h1>
     <p class="text-xs text-muted-foreground">
-      {isAdmin ? 'Account, storage, and server administration' : 'Account settings and personal API tokens'}
+      {isAdmin ? 'Account, users, tokens, storage, policies, backups, and updates' : 'Account settings and personal upload tokens'}
     </p>
   </div>
 
-  {#if tabs.length > 1}
-    <nav
-      aria-label="Settings sections"
-      class="inline-flex max-w-full overflow-x-auto no-scrollbar rounded-md border border-border bg-card p-0.5 text-xs"
-    >
-      {#each tabs as tab (tab.id)}
-        <button
-          type="button"
-          onclick={() => selectTab(tab.id)}
-          class={`shrink-0 whitespace-nowrap rounded px-3.5 py-1.5 transition-colors cursor-pointer ${
-            activeTab === tab.id
-              ? 'bg-foreground text-background font-medium'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {tab.label}
-        </button>
-      {/each}
-    </nav>
-  {/if}
+  <!-- Lightweight borderless tab bar directly on page background with crisp active underline -->
+  <nav
+    aria-label="Settings sections"
+    class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
+  >
+    {#each tabs as tab (tab.id)}
+      {@const active = activeTab === tab.id}
+      <button
+        type="button"
+        onclick={() => selectTab(tab.id)}
+        class={`relative shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer ${
+          active
+            ? 'text-foreground font-medium'
+            : 'text-muted-foreground hover:text-foreground'
+        }`}
+      >
+        {tab.label}
+        {#if active}
+          <span class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-foreground"></span>
+        {/if}
+      </button>
+    {/each}
+  </nav>
 
-  <!-- User: Personal Account + API Tokens -->
-  {#if visited.has('user')}
-    <div class:hidden={activeTab !== 'user'} class="space-y-4">
-      <AccountTab {currentUser} {quotaUsedBytes} {onToast} {onLogoutAll} />
-      <TokensTab {onToast} />
+  {#if visited.has('account')}
+    <div class:hidden={activeTab !== 'account'}>
+      <AccountTab {currentUser} {quotaUsedBytes} {multiUserEnabled} {onToast} {onLogoutAll} />
     </div>
   {/if}
 
-  <!-- Storage: Storage Mode/Cloud + Trash & Soft Delete + Backups -->
+  {#if isAdmin && visited.has('users')}
+    <div class:hidden={activeTab !== 'users'}>
+      <UsersTab {currentUser} {onToast} {onMultiUserChanged} {onManageUserFiles} {onViewUserAnalytics} />
+    </div>
+  {/if}
+
+  {#if visited.has('tokens')}
+    <div class:hidden={activeTab !== 'tokens'}>
+      <TokensTab {currentUser} {onToast} />
+    </div>
+  {/if}
+
   {#if isAdmin && visited.has('storage')}
-    <div class:hidden={activeTab !== 'storage'} class="space-y-4">
+    <div class:hidden={activeTab !== 'storage'}>
       <StorageTab {onToast} />
-      <GeneralTab section="trash" {onToast} />
+    </div>
+  {/if}
+
+  {#if isAdmin && visited.has('policies')}
+    <div class:hidden={activeTab !== 'policies'}>
+      <PoliciesTab {stats} {onToast} />
+    </div>
+  {/if}
+
+  {#if isAdmin && visited.has('backups')}
+    <div class:hidden={activeTab !== 'backups'}>
       <BackupsTab {onToast} />
     </div>
   {/if}
 
-  <!-- Admin: Multi-user & Accounts + Software Updates -->
-  {#if isAdmin && visited.has('admin')}
-    <div class:hidden={activeTab !== 'admin'} class="space-y-4">
-      <GeneralTab section="multiuser" {onToast} {onMultiUserChanged} />
-      {#if multiUserEnabled}
-        <UsersTab {currentUser} {onToast} {onMultiUserChanged} />
-      {/if}
+  {#if isAdmin && visited.has('updates')}
+    <div class:hidden={activeTab !== 'updates'}>
       <UpdatesTab {onToast} />
     </div>
   {/if}

@@ -31,6 +31,7 @@
     MemoryStick,
     MoreHorizontal,
     Music,
+    PanelLeft,
     Pencil,
     Pin,
     PinOff,
@@ -52,8 +53,11 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
+  import FileSidebar, { type SidebarSection } from './sidebar/FileSidebar.svelte';
   import {
     api,
+    setManagedUser,
+    withManagedParam,
     type AdminStats,
     type FileItem,
     type FolderItem,
@@ -91,14 +95,28 @@
   let sharedFolderPerm = $state<'view' | 'edit' | ''>('');
 
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
-  let AnalyticsComp = $state<Component | null>(null);
+  let managedUser = $state<{ id: string; username: string; role: 'admin' | 'user' } | null>(null);
+  let managedReturnTo = $state<{ tab: 'settings' | 'analytics'; search: string } | null>(null);
+  let analyticsInitialTab = $state('');
+  let analyticsInspectUserId = $state('');
+
+  let AnalyticsComp = $state<Component<{
+    stats?: AdminStats | null;
+    currentUser?: UserProfile | null;
+    initialTab?: string;
+    initialUserId?: string;
+    onManageUserFiles?: (user: { id: string; username: string; role: 'admin' | 'user' }) => void;
+  }> | null>(null);
   let SettingsComp = $state<Component<{
     currentUser?: UserProfile | null;
     quotaUsedBytes?: number;
     multiUserEnabled?: boolean;
+    stats?: AdminStats | null;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
     onLogoutAll?: () => void;
     onMultiUserChanged?: (enabled: boolean, mode: 'closed' | 'invite' | 'open') => void;
+    onManageUserFiles?: (user: { id: string; username: string; role: 'admin' | 'user' }) => void;
+    onViewUserAnalytics?: (user: { id: string; username: string }) => void;
   }> | null>(null);
 
   let files = $state<FileItem[]>([]);
@@ -107,13 +125,41 @@
   let loadingFiles = $state(false);
   let listAbort: AbortController | null = null;
 
-  // Section navigation inside Files: All Files, Folders, Favorites, Trash
-  type FileSection = 'all' | 'folders' | 'favorites' | 'trash';
-  let section = $state<FileSection>('all');
+  // Section navigation inside Files: All files, Favorites, Recent, Folders, Trash
+  type FileSection = SidebarSection;
+  function loadSavedNav(): { section: FileSection; folderId: string } {
+    try {
+      const raw = localStorage.getItem('claudy-nav-state');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (['all', 'recent', 'folders', 'favorites', 'trash'].includes(parsed?.section)) {
+          return { section: parsed.section, folderId: typeof parsed.folderId === 'string' ? parsed.folderId : '' };
+        }
+      }
+    } catch { /* ignore */ }
+    return { section: 'all', folderId: '' };
+  }
+  function loadExpandedFolders(): Set<string> {
+    try {
+      const raw = localStorage.getItem('claudy-expanded-folders');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.filter((x) => typeof x === 'string'));
+      }
+    } catch { /* ignore */ }
+    return new Set();
+  }
+  const initialNav = loadSavedNav();
+  let section = $state<FileSection>(initialNav.section);
+  let sidebarCollapsed = $state(localStorage.getItem('claudy-sidebar-collapsed') === '1');
+  let mobileSidebarOpen = $state(false);
+  let expandedFolderIds = $state<Set<string>>(loadExpandedFolders());
+  let sharedChildrenMap = $state<Map<string, FolderItem[]>>(new Map());
   const isReadOnlyShared = $derived(section === 'folders' && sharedFolderPerm === 'view');
   const isSharedEdit = $derived(section === 'folders' && sharedFolderPerm === 'edit');
   const isOwnedFile = $derived(!isReadOnlyShared && !isSharedEdit);
-  let currentFolderId = $state('');
+  let currentFolderId = $state(initialNav.section === 'folders' ? initialNav.folderId : '');
+  let newFolderParentId = $state('');
   let folders = $state<FolderItem[]>([]);
   let allFolders = $state<FolderItem[]>([]);
   let breadcrumbs = $state<FolderItem[]>([]);
@@ -278,13 +324,77 @@
     toastTimer = setTimeout(() => (toast = null), 2800);
   }
 
+  function resetFileWorkspaceState() {
+    files = [];
+    total = 0;
+    folders = [];
+    allFolders = [];
+    breadcrumbs = [];
+    tags = [];
+    selectedTagId = '';
+    currentFolderId = '';
+    section = 'all';
+    pageOffset = 0;
+    selectedIds = new Set();
+    lastSelectedId = '';
+    menuFileId = null;
+    sharedFolderPerm = '';
+    sharedChildrenMap = new Map();
+  }
+
+  async function enterManagedMode(user: { id: string; username: string; role: 'admin' | 'user' }, fromTab: 'settings' | 'analytics') {
+    managedReturnTo = { tab: fromTab, search: window.location.search };
+    managedUser = user;
+    setManagedUser(user.id);
+    resetFileWorkspaceState();
+    activeTab = 'files';
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    await loadAll();
+  }
+
+  async function exitManagedMode() {
+    const ret = managedReturnTo;
+    managedReturnTo = null;
+    managedUser = null;
+    setManagedUser(null);
+    resetFileWorkspaceState();
+    if (ret) {
+      const targetPath = `/${ret.tab}${ret.search || ''}`;
+      window.history.pushState({}, '', targetPath);
+      await switchTab(ret.tab, false);
+      loadStats();
+    } else {
+      await loadAll();
+    }
+  }
+
+  async function openUserAnalytics(user: { id: string; username: string }) {
+    analyticsInitialTab = 'users';
+    analyticsInspectUserId = user.id;
+    if (managedUser) {
+      managedUser = null;
+      managedReturnTo = null;
+      setManagedUser(null);
+    }
+    window.history.pushState({}, '', `/analytics?tab=users&user=${encodeURIComponent(user.id)}`);
+    await switchTab('analytics', false);
+  }
+
   async function switchTab(tab: 'files' | 'analytics' | 'settings', push = true) {
+    if (tab !== 'files' && managedUser) {
+      managedUser = null;
+      managedReturnTo = null;
+      setManagedUser(null);
+      resetFileWorkspaceState();
+    }
     activeTab = tab;
     const path = tab === 'files' ? '/' : `/${tab}`;
     if (push && window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
-    if (tab === 'files' && authenticated && multiUser.enabled) {
+    if (tab === 'files' && authenticated && multiUser.enabled && !managedUser) {
       loadSharedFolders();
     }
     if (tab === 'analytics' && !AnalyticsComp) {
@@ -319,6 +429,54 @@
     }
   }
 
+  function persistNavState() {
+    try {
+      localStorage.setItem('claudy-nav-state', JSON.stringify({ section, folderId: currentFolderId }));
+    } catch { /* ignore */ }
+  }
+
+  function persistExpandedFolders() {
+    try {
+      localStorage.setItem('claudy-expanded-folders', JSON.stringify(Array.from(expandedFolderIds)));
+    } catch { /* ignore */ }
+  }
+
+  function toggleSidebar() {
+    if (window.innerWidth < 1024) {
+      mobileSidebarOpen = !mobileSidebarOpen;
+    } else {
+      sidebarCollapsed = !sidebarCollapsed;
+      try {
+        localStorage.setItem('claudy-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+      } catch { /* ignore */ }
+    }
+  }
+
+  async function toggleFolderExpand(id: string, isShared: boolean) {
+    const next = new Set(expandedFolderIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+      if (isShared && !sharedChildrenMap.has(id)) {
+        try {
+          const res = await api.listFolders({ parent_id: id });
+          const nextMap = new Map(sharedChildrenMap);
+          nextMap.set(id, res.folders);
+          sharedChildrenMap = nextMap;
+        } catch { /* ignore */ }
+      }
+    }
+    expandedFolderIds = next;
+    persistExpandedFolders();
+  }
+
+  function openNewFolderModal(parentId: string) {
+    newFolderParentId = parentId;
+    newFolderName = '';
+    newFolderOpen = true;
+  }
+
   async function loadFolders() {
     try {
       const [curRes, allRes] = await Promise.all([
@@ -329,11 +487,38 @@
       breadcrumbs = section === 'folders' ? curRes.breadcrumbs : [];
       sharedFolderPerm = section === 'folders' && curRes.shared_permission ? curRes.shared_permission : '';
       allFolders = allRes.folders;
-      if (section === 'folders' && !currentFolderId && multiUser.enabled) {
+      // Keep shared folder children fresh when browsing inside a shared tree.
+      if (section === 'folders' && sharedFolderPerm && currentFolderId) {
+        const nextMap = new Map(sharedChildrenMap);
+        nextMap.set(currentFolderId, curRes.folders);
+        sharedChildrenMap = nextMap;
+      }
+      // Auto-expand ancestor breadcrumbs so active deep folder is visible in the tree.
+      if (section === 'folders' && curRes.breadcrumbs.length > 1) {
+        let changed = false;
+        const next = new Set(expandedFolderIds);
+        for (let i = 0; i < curRes.breadcrumbs.length - 1; i++) {
+          if (!next.has(curRes.breadcrumbs[i].id)) {
+            next.add(curRes.breadcrumbs[i].id);
+            changed = true;
+          }
+        }
+        if (changed) {
+          expandedFolderIds = next;
+          persistExpandedFolders();
+        }
+      }
+      if (multiUser.enabled) {
         loadSharedFolders();
       }
     } catch {
-      // non-critical
+      // If saved folder was deleted or revoked, fall back to All files cleanly.
+      if (section === 'folders' && currentFolderId) {
+        section = 'all';
+        currentFolderId = '';
+        persistNavState();
+        loadFiles();
+      }
     }
   }
 
@@ -349,11 +534,16 @@
   function switchSection(next: FileSection, folderId = '') {
     section = next;
     currentFolderId = next === 'folders' ? folderId : '';
+    if (next !== 'all' && next !== 'recent') selectedTagId = '';
     pageOffset = 0;
     selectedIds = new Set();
     lastSelectedId = '';
     if (next === 'trash' && sortBy !== 'deleted') sortBy = 'deleted';
-    else if (next !== 'trash' && sortBy === 'deleted') sortBy = 'date';
+    else if (next === 'recent') {
+      sortBy = 'date';
+      sortDir = 'desc';
+    } else if (next !== 'trash' && sortBy === 'deleted') sortBy = 'date';
+    persistNavState();
     loadAll();
   }
 
@@ -363,7 +553,19 @@
     pageOffset = 0;
     selectedIds = new Set();
     lastSelectedId = '';
+    persistNavState();
     loadAll();
+  }
+
+  function selectSidebarTag(tagId: string) {
+    selectedTagId = tagId;
+    if (tagId && (section === 'trash' || section === 'folders')) {
+      section = 'all';
+      currentFolderId = '';
+      persistNavState();
+    }
+    pageOffset = 0;
+    loadFiles();
   }
 
   async function loadFiles() {
@@ -388,9 +590,9 @@
           date_to: dateTo,
           min_size: minB > 0 ? minB : undefined,
           max_size: maxB > 0 ? maxB : undefined,
-          sort: sortBy,
-          dir: sortDir,
-          limit: PAGE_SIZE,
+          sort: section === 'recent' ? 'date' : sortBy,
+          dir: section === 'recent' ? 'desc' : sortDir,
+          limit: section === 'recent' ? 30 : PAGE_SIZE,
           offset: pageOffset,
         },
         listAbort.signal
@@ -786,8 +988,16 @@
     e.preventDefault();
     if (!newFolderName.trim()) return;
     try {
-      await api.createFolder(newFolderName.trim(), section === 'folders' ? currentFolderId : '');
+      const parentId = newFolderParentId;
+      await api.createFolder(newFolderName.trim(), parentId);
+      if (parentId) {
+        const next = new Set(expandedFolderIds);
+        next.add(parentId);
+        expandedFolderIds = next;
+        persistExpandedFolders();
+      }
       newFolderName = '';
+      newFolderParentId = '';
       newFolderOpen = false;
       showToast('Folder created');
       await loadFolders();
@@ -1245,7 +1455,7 @@
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
-          {#if activeTab === 'files'}
+          {#if activeTab === 'files' && !managedUser}
             {#if section !== 'trash'}
               <button
                 type="button"
@@ -1296,7 +1506,13 @@
     <main class="flex-1 w-full mx-auto max-w-7xl space-y-4 sm:space-y-5 px-3 py-4 sm:px-6 sm:py-5">
       {#if activeTab === 'analytics'}
         {#if AnalyticsComp}
-          <AnalyticsComp />
+          <AnalyticsComp
+            {stats}
+            {currentUser}
+            initialTab={analyticsInitialTab}
+            initialUserId={analyticsInspectUserId}
+            onManageUserFiles={(u) => enterManagedMode(u, 'analytics')}
+          />
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
         {/if}
@@ -1306,6 +1522,7 @@
             {currentUser}
             quotaUsedBytes={stats?.personal?.quota_used_bytes ?? stats?.storage.quota_used_bytes ?? 0}
             multiUserEnabled={multiUser.enabled}
+            {stats}
             onToast={showToast}
             onLogoutAll={() => handleLogout(true)}
             onMultiUserChanged={(enabled, registration_mode) => {
@@ -1316,6 +1533,8 @@
                 sharedFolders = [];
               }
             }}
+            onManageUserFiles={(u) => enterManagedMode(u, 'settings')}
+            onViewUserAnalytics={(u) => openUserAnalytics(u)}
           />
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
@@ -1344,238 +1563,160 @@
           </div>
         {/if}
 
-        <!-- Telemetry Strip (Admin global system/storage telemetry only; prevents crash for non-admin users) -->
-        {#if stats && stats.system}
-          <section class="space-y-2">
-            <button
-              type="button"
-              onclick={() => (showMobileStats = !showMobileStats)}
-              class="flex md:hidden w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground cursor-pointer"
-            >
-              <span class="flex items-center gap-2 truncate font-mono">
-                <span class="inline-flex items-center gap-1 text-foreground">
-                  <HardDrive class="h-3 w-3 text-muted-foreground" />
-                  {formatBytes(stats.storage.local_physical_bytes)}
-                </span>
-                <span class="opacity-40">&middot;</span>
-                <span>CPU {stats.system.cpu_percent.toFixed(0)}%</span>
-                <span class="opacity-40">&middot;</span>
-                <span>RAM {stats.system.mem_percent.toFixed(0)}%</span>
+        <!-- Admin Managed-User Context Banner -->
+        {#if managedUser}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/25 bg-card px-3.5 py-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <Users class="h-4 w-4 shrink-0 text-foreground" />
+              <span class="truncate">
+                Managing files of <strong class="font-mono text-foreground">@{managedUser.username}</strong>
+                <span class="hidden sm:inline text-muted-foreground">&middot; Ownership preserved &middot; Uploads disabled</span>
               </span>
-              <ChevronDown class={`h-3.5 w-3.5 shrink-0 transition-transform ${showMobileStats ? 'rotate-180' : ''}`} />
+            </div>
+            <button
+              type="button"
+              onclick={exitManagedMode}
+              class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
+            >
+              Exit management
             </button>
+          </div>
+        {/if}
 
-            <div class={`${showMobileStats ? 'grid' : 'hidden'} md:grid grid-cols-2 gap-2.5 lg:grid-cols-4`}>
-              <div class="rounded-lg border border-border bg-card p-3">
-                <div class="flex items-center justify-between text-xs text-muted-foreground">
-                  <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Local SSD</span>
-                  <span class="font-mono">{stats.storage.local_count}</span>
-                </div>
-                <div class="mt-1 flex items-baseline justify-between gap-1">
-                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.local_physical_bytes)}</span>
-                  <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.storage.local_limit_bytes)}</span>
-                </div>
-                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div class="h-full bg-foreground transition-all" style={`width: ${localPct}%`}></div>
-                </div>
+        <!-- Finder/Vercel-inspired File Manager Layout: Flat Left Tree + Main Content -->
+        <div class="flex items-start gap-7">
+          {#if !sidebarCollapsed || mobileSidebarOpen}
+            <FileSidebar
+              {section}
+              {currentFolderId}
+              {allFolders}
+              {sharedFolders}
+              {sharedChildrenMap}
+              {tags}
+              {selectedTagId}
+              {stats}
+              {currentUser}
+              multiUserEnabled={multiUser.enabled}
+              expandedIds={expandedFolderIds}
+              {dragItem}
+              {dropTargetFolderId}
+              mobileOpen={mobileSidebarOpen}
+              {tagDotClass}
+              onCloseMobile={() => (mobileSidebarOpen = false)}
+              onSelectSection={(s) => switchSection(s)}
+              onSelectFolder={(id) => openFolder(id)}
+              onToggleExpand={toggleFolderExpand}
+              onSelectTag={selectSidebarTag}
+              onOpenTagManager={() => (tagManagerOpen = true)}
+              onCreateFolder={(parentId) => openNewFolderModal(parentId)}
+              onRenameFolder={(f) => { renameFolderTarget = f; renameFolderValue = f.name; }}
+              onShareFolder={(f) => openShareModal({ type: 'folder', id: f.id, name: f.name, visibility: f.visibility })}
+              onMoveFolder={(f) => { moveFolderTarget = f; moveTargetFolderId = f.parent_id || ''; }}
+              onDeleteFolder={(f) => removeFolder(f, false)}
+              onDragStartFolder={(id) => (dragItem = { kind: 'folder', id })}
+              onDragOverFolder={(id) => (dropTargetFolderId = id)}
+              onDragLeaveFolder={() => (dropTargetFolderId = null)}
+              onDropOnFolder={(id) => handleDropOnFolder(id)}
+            />
+          {/if}
+
+          <div class="min-w-0 flex-1 space-y-4">
+            <!-- Compact Top Context Bar: Sidebar Toggle + Breadcrumbs/Title + Contextual Action -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex min-w-0 flex-1 items-center gap-2">
+                <button
+                  type="button"
+                  onclick={toggleSidebar}
+                  title="Toggle sidebar"
+                  aria-label="Toggle sidebar"
+                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <PanelLeft class="h-4 w-4" />
+                </button>
+
+                {#if section === 'folders'}
+                  <nav class="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap text-xs text-muted-foreground" aria-label="Folder breadcrumbs">
+                    <button
+                      type="button"
+                      onclick={() => openFolder('')}
+                      ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
+                      ondragleave={() => (dropTargetFolderId = null)}
+                      ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
+                      class={`shrink-0 rounded px-1.5 py-1 hover:text-foreground transition-colors cursor-pointer ${
+                        currentFolderId === '' ? 'font-medium text-foreground' : ''
+                      } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground/40' : ''}`}
+                    >
+                      Folders
+                    </button>
+                    {#each breadcrumbs as bc (bc.id)}
+                      <ChevronRight class="h-3.5 w-3.5 shrink-0 opacity-45" />
+                      <button
+                        type="button"
+                        onclick={() => openFolder(bc.id)}
+                        ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
+                        ondragleave={() => (dropTargetFolderId = null)}
+                        ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
+                        class={`shrink-0 rounded px-1.5 py-1 hover:text-foreground transition-colors cursor-pointer ${
+                          currentFolderId === bc.id ? 'font-medium text-foreground' : ''
+                        } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
+                      >
+                        {bc.name}
+                      </button>
+                    {/each}
+                    {#if sharedFolderPerm === 'view'}
+                      <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
+                    {:else if sharedFolderPerm === 'edit'}
+                      <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
+                    {/if}
+                  </nav>
+                {:else}
+                  <h2 class="text-sm font-medium text-foreground truncate">
+                    {section === 'all' ? 'All files' : section === 'favorites' ? 'Favorites' : section === 'recent' ? 'Recent' : 'Trash'}
+                  </h2>
+                {/if}
+
+                {#if selectedTagId}
+                  {@const activeTag = tags.find((t) => t.id === selectedTagId)}
+                  {#if activeTag}
+                    <button
+                      type="button"
+                      onclick={() => selectSidebarTag('')}
+                      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
+                    >
+                      <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(activeTag.color)}`}></span>
+                      <span>{activeTag.name}</span>
+                      <X class="h-3 w-3 text-muted-foreground" />
+                    </button>
+                  {/if}
+                {/if}
               </div>
 
-              <div class="rounded-lg border border-border bg-card p-3">
-                <div class="flex items-center justify-between text-xs text-muted-foreground">
-                  <span class="inline-flex items-center gap-1.5"><Cloud class="h-3.5 w-3.5" /> Object Storage</span>
-                  <span class="font-mono">{stats.storage.oci_count}</span>
-                </div>
-                <div class="mt-1 flex items-baseline justify-between gap-1">
-                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.storage.oci_physical_bytes)}</span>
-                  <span class="text-[11px] text-muted-foreground">{stats.storage.oci_enabled ? 'OCI' : 'Local Only'}</span>
-                </div>
-                <div class="mt-1.5 text-[11px] text-muted-foreground truncate">
-                  Pinned: {stats.storage.pinned_count} &middot; Default: {stats.storage.retention_days}d
-                </div>
-              </div>
-
-              <div class="rounded-lg border border-border bg-card p-3">
-                <div class="flex items-center justify-between text-xs text-muted-foreground">
-                  <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> CPU</span>
-                  <span class="font-mono">{stats.system.cpu_cores} vCPU</span>
-                </div>
-                <div class="mt-1 text-sm font-semibold font-mono">{stats.system.cpu_percent.toFixed(1)}%</div>
-                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.cpu_percent)}%`}></div>
-                </div>
-              </div>
-
-              <div class="rounded-lg border border-border bg-card p-3">
-                <div class="flex items-center justify-between text-xs text-muted-foreground">
-                  <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> Memory</span>
-                  <span class="font-mono">{stats.system.mem_percent.toFixed(0)}%</span>
-                </div>
-                <div class="mt-1 flex items-baseline justify-between gap-1">
-                  <span class="text-sm font-semibold font-mono">{formatBytes(stats.system.mem_used_bytes)}</span>
-                  <span class="text-[11px] font-mono text-muted-foreground">/ {formatBytes(stats.system.mem_total_bytes)}</span>
-                </div>
-                <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div class="h-full bg-foreground transition-all" style={`width: ${Math.min(100, stats.system.mem_percent)}%`}></div>
-                </div>
+              <div class="flex items-center gap-1.5 text-xs">
+                {#if section === 'folders' && !isReadOnlyShared}
+                  <button
+                    type="button"
+                    onclick={() => openNewFolderModal(currentFolderId)}
+                    class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
+                  >
+                    <FolderPlus class="h-3.5 w-3.5" />
+                    <span>New Folder</span>
+                  </button>
+                {/if}
+                {#if section === 'trash' && ((stats?.personal?.trash_count ?? stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
+                  <button
+                    type="button"
+                    onclick={() => (emptyTrashOpen = true)}
+                    class="inline-flex h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                    <span>Empty Trash</span>
+                  </button>
+                {/if}
               </div>
             </div>
-          </section>
-        {/if}
 
-        <!-- Section Switcher: All Files / Folders / Favorites / Trash -->
-        <section class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex max-w-full overflow-x-auto no-scrollbar rounded-md border border-border bg-card p-0.5 text-xs">
-            <button
-              type="button"
-              onclick={() => switchSection('all')}
-              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
-                section === 'all' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <FileIcon class="h-3.5 w-3.5" />
-              <span>All Files</span>
-              {#if stats}<span class="font-mono text-[10px] opacity-75">{stats.personal?.total_count ?? stats.storage.total_count}</span>{/if}
-            </button>
-            <button
-              type="button"
-              onclick={() => switchSection('folders')}
-              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
-                section === 'folders' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Folder class="h-3.5 w-3.5" />
-              <span>Folders</span>
-              {#if allFolders.length > 0}<span class="font-mono text-[10px] opacity-75">{allFolders.length}</span>{/if}
-            </button>
-            <button
-              type="button"
-              onclick={() => switchSection('favorites')}
-              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
-                section === 'favorites' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Star class="h-3.5 w-3.5" />
-              <span>Favorites</span>
-              {#if (stats?.personal?.favorites_count ?? stats?.storage.favorites_count)}<span class="font-mono text-[10px] opacity-75">{stats?.personal?.favorites_count ?? stats?.storage.favorites_count}</span>{/if}
-            </button>
-            <button
-              type="button"
-              onclick={() => switchSection('trash')}
-              class={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 sm:py-1 whitespace-nowrap transition-colors cursor-pointer ${
-                section === 'trash' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              <span>Trash</span>
-              {#if (stats?.personal?.trash_count ?? stats?.storage.trash_count)}
-                <span class="font-mono text-[10px] opacity-75">
-                  {stats?.personal?.trash_count ?? stats?.storage.trash_count}
-                </span>
-              {/if}
-            </button>
-          </div>
-
-          <div class="flex items-center gap-1.5 text-xs">
-            <button
-              type="button"
-              onclick={() => (tagManagerOpen = true)}
-              class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-            >
-              <Tag class="h-3.5 w-3.5" />
-              <span>Tags</span>
-            </button>
-            {#if section === 'folders' && !isReadOnlyShared}
-              <button
-                type="button"
-                onclick={() => { newFolderName = ''; newFolderOpen = true; }}
-                class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
-              >
-                <FolderPlus class="h-3.5 w-3.5" />
-                <span>New Folder</span>
-              </button>
-            {/if}
-            {#if section === 'trash' && ((stats?.personal?.trash_count ?? stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
-              <button
-                type="button"
-                onclick={() => (emptyTrashOpen = true)}
-                class="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-                <span>Empty Trash</span>
-              </button>
-            {/if}
-          </div>
-        </section>
-
-        <!-- Breadcrumbs when browsing Folders -->
-        {#if section === 'folders'}
-          <nav class="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap text-xs text-muted-foreground" aria-label="Folder breadcrumbs">
-            <button
-              type="button"
-              onclick={() => openFolder('')}
-              ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
-              ondragleave={() => (dropTargetFolderId = null)}
-              ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
-              class={`shrink-0 rounded px-1.5 py-1 hover:bg-accent hover:text-foreground cursor-pointer ${
-                currentFolderId === '' ? 'font-medium text-foreground' : ''
-              } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground bg-accent' : ''}`}
-            >
-              Root
-            </button>
-            {#each breadcrumbs as bc (bc.id)}
-              <ChevronRight class="h-3.5 w-3.5 shrink-0 opacity-50" />
-              <button
-                type="button"
-                onclick={() => openFolder(bc.id)}
-                ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
-                ondragleave={() => (dropTargetFolderId = null)}
-                ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
-                class={`shrink-0 rounded px-1.5 py-1 hover:bg-accent hover:text-foreground cursor-pointer ${
-                  currentFolderId === bc.id ? 'font-medium text-foreground' : ''
-                } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground bg-accent' : ''}`}
-              >
-                {bc.name}
-              </button>
-            {/each}
-            {#if sharedFolderPerm === 'view'}
-              <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
-            {:else if sharedFolderPerm === 'edit'}
-              <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
-            {/if}
-          </nav>
-        {/if}
-
-        <!-- Personal Storage Quota Indicator near upload (UX-04) -->
-        {#if section !== 'trash' && !isReadOnlyShared && stats?.personal && (multiUser.enabled || stats.personal.quota_bytes > 0 || currentUser?.role === 'user')}
-          {@const p = stats.personal}
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-[11px]">
-            <div class="flex items-center gap-2 text-muted-foreground">
-              <HardDrive class="h-3.5 w-3.5 shrink-0" />
-              {#if p.quota_bytes > 0}
-                <span>
-                  Account quota: <strong class="font-mono text-foreground">{formatBytes(p.quota_used_bytes)}</strong> / <span class="font-mono">{formatBytes(p.quota_bytes)}</span>
-                  &middot; <span class="font-mono">{formatBytes(p.quota_remaining_bytes)}</span> available
-                </span>
-              {:else}
-                <span>
-                  Account storage: <strong class="font-mono text-foreground">{formatBytes(p.quota_used_bytes)}</strong> &middot; Unlimited account quota
-                </span>
-              {/if}
-            </div>
-            {#if p.quota_bytes > 0}
-              {@const qPct = Math.min(100, Math.round((p.quota_used_bytes / p.quota_bytes) * 100))}
-              <div class="flex items-center gap-2">
-                <div class="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
-                  <div class={`h-full rounded-full transition-all ${qPct >= 90 ? 'bg-destructive' : 'bg-foreground'}`} style={`width: ${qPct}%`}></div>
-                </div>
-                <span class="font-mono text-[10px] text-muted-foreground">{qPct}%</span>
-              </div>
-            {/if}
-          </div>
-        {/if}
-
-        <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash and read-only shared folders) -->
-        {#if section !== 'trash' && !isReadOnlyShared}
+        <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash, read-only shared folders, and managed-user mode) -->
+        {#if section !== 'trash' && !isReadOnlyShared && !managedUser}
         <section class="space-y-2">
           <input
             bind:this={fileInputEl}
@@ -1812,43 +1953,6 @@
                 </div>
               </div>
             {/each}
-          </section>
-        {/if}
-
-        <!-- Shared with me (Permanent compact section in Folders root when Multi-user is enabled) -->
-        {#if section === 'folders' && !currentFolderId && multiUser.enabled}
-          <section class="space-y-2">
-            <div class="flex items-center gap-1.5 px-0.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-              <Users class="h-3.5 w-3.5" /> Shared with me ({sharedFolders.length})
-            </div>
-            {#if sharedFolders.length === 0}
-              <div class="rounded-lg border border-dashed border-border bg-card/40 px-3.5 py-2.5 text-xs text-muted-foreground">
-                No folders have been shared with you yet.
-              </div>
-            {:else}
-              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                {#each sharedFolders as sf (sf.folder_id)}
-                  <button
-                    type="button"
-                    onclick={() => openFolder(sf.folder_id)}
-                    class="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:border-foreground/30 transition-colors cursor-pointer"
-                  >
-                    <div class="flex items-center gap-2 min-w-0">
-                      <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <div class="min-w-0">
-                        <div class="truncate text-xs font-medium">{sf.folder_name || sf.folder_id}</div>
-                        <div class="truncate font-mono text-[10px] text-muted-foreground">
-                          by {sf.owner_name || 'user'} &middot; {sf.file_count || 0} files
-                        </div>
-                      </div>
-                    </div>
-                    <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-                      {sf.permission === 'edit' ? 'Can edit' : 'Read-only'}
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
           </section>
         {/if}
 
@@ -2268,9 +2372,9 @@
                     class="flex h-full w-full items-center justify-center"
                   >
                     {#if f.thumb_url}
-                      <img src={f.thumb_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
+                      <img src={withManagedParam(f.thumb_url)} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
                     {:else if f.kind === 'image'}
-                      <img src={f.raw_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
+                      <img src={withManagedParam(f.raw_url)} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
                     {:else if f.kind === 'video'}
                       <div class="flex flex-col items-center gap-1 text-muted-foreground">
                         <Film class="h-7 w-7" />
@@ -2439,9 +2543,9 @@
                       <a href={`/${f.id}`} class="flex items-center gap-2.5 min-w-0">
                         <div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-border bg-muted">
                           {#if f.thumb_url}
-                            <img src={f.thumb_url} alt="" loading="lazy" class="h-full w-full object-cover" />
+                            <img src={withManagedParam(f.thumb_url)} alt="" loading="lazy" class="h-full w-full object-cover" />
                           {:else if f.kind === 'image'}
-                            <img src={f.raw_url} alt="" loading="lazy" class="h-full w-full object-cover" />
+                            <img src={withManagedParam(f.raw_url)} alt="" loading="lazy" class="h-full w-full object-cover" />
                           {:else if f.kind === 'video'}
                             <Film class="h-4 w-4 text-muted-foreground" />
                           {:else if f.kind === 'code' || f.is_note}
@@ -2513,6 +2617,8 @@
             </div>
           </nav>
         {/if}
+          </div>
+        </div>
       {/if}
     </main>
     <Footer />
@@ -2722,9 +2828,9 @@
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
-          {isPerm ? `Permanently delete ${selectedIds.size} files?` : `Move ${selectedIds.size} files to Trash?`}
+          {isPerm ? `Permanently delete ${selectedIds.size} files` : `Move ${selectedIds.size} files to Trash`}{managedUser ? ` (@${managedUser.username})` : ''}?
         {:else}
-          {isPerm ? 'Permanently delete file?' : 'Move file to Trash?'}
+          {isPerm ? 'Permanently delete file' : 'Move file to Trash'}{managedUser ? ` (@${managedUser.username})` : ''}?
         {/if}
       </h2>
       <p class="mt-2 text-xs text-muted-foreground">

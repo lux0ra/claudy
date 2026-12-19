@@ -62,8 +62,80 @@ export interface PublicShareResponse {
 export interface TrashSettings {
   enabled: boolean;
   retention_days: number;
+  max_retention_days: number;
   trash_bytes: number;
   trash_count: number;
+}
+
+export interface AccountTrashPref {
+  global_enabled: boolean;
+  default_retention_days: number;
+  max_retention_days: number;
+  enabled: boolean;
+  retention_days: number;
+  custom_enabled: boolean | null;
+  custom_retention_days: number | null;
+}
+
+export interface UsersAnalyticsSummary {
+  total_accounts: number;
+  enabled_accounts: number;
+  disabled_accounts: number;
+  total_user_files: number;
+  total_logical_bytes: number;
+  limited_quota_count: number;
+  near_quota_count: number;
+}
+
+export interface UserAnalyticsRow {
+  id: string;
+  username: string;
+  role: 'admin' | 'user';
+  disabled: boolean;
+  file_count: number;
+  storage_used_bytes: number;
+  quota_bytes: number;
+  quota_usage_pct: number;
+  views: number;
+  downloads: number;
+}
+
+export interface DetailedUserAnalytics {
+  user_id: string;
+  username: string;
+  role: 'admin' | 'user';
+  disabled: boolean;
+  storage_used_bytes: number;
+  quota_bytes: number;
+  quota_remaining_bytes: number;
+  active_files: number;
+  folder_count: number;
+  local_count: number;
+  local_logical_bytes: number;
+  oci_count: number;
+  oci_logical_bytes: number;
+  trash_count: number;
+  trash_bytes: number;
+  favorites_count: number;
+  pinned_count: number;
+  expiring_soon_count: number;
+  total_views: number;
+  total_downloads: number;
+  by_kind: Array<{ kind: string; count: number; bytes: number }>;
+  top_files: FileItem[];
+}
+
+export interface AdminAuditEntry {
+  id: number;
+  admin_id: string;
+  admin_username: string;
+  target_user_id: string;
+  target_username: string;
+  action: string;
+  object_type: string;
+  object_id: string;
+  result: string;
+  created_at: string;
 }
 
 export interface FileItem {
@@ -169,11 +241,15 @@ export interface AdminStats {
   };
   system: {
     cpu_percent: number;
+    cpu_available?: boolean;
     cpu_cores: number;
     mem_total_bytes: number;
     mem_used_bytes: number;
     mem_avail_bytes: number;
     mem_percent: number;
+    mem_available?: boolean;
+    process_rss_bytes?: number;
+    process_rss_available?: boolean;
     go_alloc_bytes: number;
     disk_total_bytes: number;
     disk_free_bytes: number;
@@ -252,6 +328,7 @@ export interface AnalyticsResponse {
   top: FileItem[];
   storage: AdminStats['storage'];
   system?: AdminStats['system'];
+  personal?: DetailedUserAnalytics;
   totals?: { views: number; downloads: number; uploads: number };
   note: string;
 }
@@ -368,12 +445,42 @@ export function getCSRFToken(): string {
   return csrfToken || readCSRFCookie();
 }
 
+let managedUserId = '';
+
+export function setManagedUser(id: string | null) {
+  managedUserId = id ? id.trim() : '';
+}
+
+export function getManagedUser(): string {
+  return managedUserId;
+}
+
+export function withManagedParam(url: string): string {
+  if (!managedUserId) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}as_user=${encodeURIComponent(managedUserId)}`;
+}
+
+function isManagedLibraryRoute(url: string): boolean {
+  return (
+    url.startsWith('/api/admin/files') ||
+    url.startsWith('/api/admin/folders') ||
+    url.startsWith('/api/admin/tags') ||
+    url.startsWith('/api/admin/shares') ||
+    url.startsWith('/api/admin/trash/empty') ||
+    url.startsWith('/api/admin/stats')
+  );
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || 'GET').toUpperCase();
   const headers = new Headers(init?.headers);
   if (method !== 'GET' && method !== 'HEAD') {
     const token = getCSRFToken();
     if (token) headers.set('X-CSRF-Token', token);
+  }
+  if (managedUserId && isManagedLibraryRoute(url)) {
+    headers.set('X-Manage-User', managedUserId);
   }
   const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
   const data = await res.json().catch(() => ({}));
@@ -461,8 +568,13 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
-  listUsers() {
-    return request<{ users: UserItem[] }>('/api/admin/users');
+  listUsers(params?: { q?: string; limit?: number; offset?: number }) {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ users: UserItem[]; total?: number }>(`/api/admin/users${qs ? `?${qs}` : ''}`);
   },
   createUser(body: { username: string; password: string; role: 'admin' | 'user'; quota_bytes: number }) {
     return request<UserItem>('/api/admin/users', {
@@ -734,7 +846,7 @@ export const api = {
   getTrashSettings() {
     return request<TrashSettings>('/api/admin/trash/settings');
   },
-  updateTrashSettings(payload: { enabled?: boolean; retention_days?: number }) {
+  updateTrashSettings(payload: { enabled?: boolean; retention_days?: number; max_retention_days?: number }) {
     return request<TrashSettings>('/api/admin/trash/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -756,9 +868,11 @@ export const api = {
         if (error instanceof Error && error.name === 'AbortError') return;
         throw error;
       }
+      const zipHeaders: Record<string, string> = { 'Content-Type': 'application/json', 'X-CSRF-Token': getCSRFToken() };
+      if (managedUserId) zipHeaders['X-Manage-User'] = managedUserId;
       const res = await fetch('/api/admin/files/zip', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCSRFToken() },
+        headers: zipHeaders,
         body: JSON.stringify({ ids }),
       });
       if (!res.ok || !res.body || !res.headers.get('Content-Type')?.startsWith('application/zip')) {
@@ -785,7 +899,7 @@ export const api = {
     const form = document.createElement('form');
     form.target = key;
     form.method = 'POST';
-    form.action = '/api/admin/files/zip';
+    form.action = withManagedParam('/api/admin/files/zip');
     const add = (name: string, value: string) => {
       const field = document.createElement('input');
       field.type = 'hidden';
@@ -845,8 +959,43 @@ export const api = {
   stats() {
     return request<AdminStats>('/api/admin/stats');
   },
-  analytics(range: '24h' | '7d' | '30d') {
-    return request<AnalyticsResponse>(`/api/admin/analytics?range=${range}`);
+  analytics(range: '24h' | '7d' | '30d', scope?: 'server' | 'personal') {
+    const sp = new URLSearchParams({ range });
+    if (scope) sp.set('scope', scope);
+    return request<AnalyticsResponse>(`/api/admin/analytics?${sp.toString()}`);
+  },
+  analyticsUsers(params?: { q?: string; sort?: string; dir?: string; limit?: number; offset?: number }) {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.sort) sp.set('sort', params.sort);
+    if (params?.dir) sp.set('dir', params.dir);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ summary: UsersAnalyticsSummary; users: UserAnalyticsRow[]; total: number; limit: number; offset: number }>(
+      `/api/admin/analytics/users${qs ? `?${qs}` : ''}`
+    );
+  },
+  analyticsUserDetail(id: string) {
+    return request<DetailedUserAnalytics>(`/api/admin/analytics/users/${encodeURIComponent(id)}`);
+  },
+  listAuditLog(params?: { target_user_id?: string; limit?: number; offset?: number }) {
+    const sp = new URLSearchParams();
+    if (params?.target_user_id) sp.set('target_user_id', params.target_user_id);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ entries: AdminAuditEntry[]; total: number }>(`/api/admin/audit-log${qs ? `?${qs}` : ''}`);
+  },
+  getAccountTrash() {
+    return request<AccountTrashPref>('/api/account/trash');
+  },
+  updateAccountTrash(payload: { enabled?: boolean; retention_days?: number }) {
+    return request<AccountTrashPref>('/api/account/trash', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   },
   sync() {
     return request<{ added: number }>('/api/admin/sync', { method: 'POST' });

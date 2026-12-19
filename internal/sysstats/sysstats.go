@@ -13,17 +13,21 @@ import (
 )
 
 type Stats struct {
-	CPUPercent     float64 `json:"cpu_percent"`
-	CPUCores       int     `json:"cpu_cores"`
-	MemTotalBytes  uint64  `json:"mem_total_bytes"`
-	MemUsedBytes   uint64  `json:"mem_used_bytes"`
-	MemAvailBytes  uint64  `json:"mem_avail_bytes"`
-	MemPercent     float64 `json:"mem_percent"`
-	GoAllocBytes   uint64  `json:"go_alloc_bytes"`
-	DiskTotalBytes uint64  `json:"disk_total_bytes"`
-	DiskFreeBytes  uint64  `json:"disk_free_bytes"`
-	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
-	UptimeSeconds  int64   `json:"uptime_seconds"`
+	CPUPercent          float64 `json:"cpu_percent"`
+	CPUAvailable        bool    `json:"cpu_available"`
+	CPUCores            int     `json:"cpu_cores"`
+	MemTotalBytes       uint64  `json:"mem_total_bytes"`
+	MemUsedBytes        uint64  `json:"mem_used_bytes"`
+	MemAvailBytes       uint64  `json:"mem_avail_bytes"`
+	MemPercent          float64 `json:"mem_percent"`
+	MemAvailable        bool    `json:"mem_available"`
+	ProcessRSSBytes     uint64  `json:"process_rss_bytes"`
+	ProcessRSSAvailable bool    `json:"process_rss_available"`
+	GoAllocBytes        uint64  `json:"go_alloc_bytes"`
+	DiskTotalBytes      uint64  `json:"disk_total_bytes"`
+	DiskFreeBytes       uint64  `json:"disk_free_bytes"`
+	DiskUsedBytes       uint64  `json:"disk_used_bytes"`
+	UptimeSeconds       int64   `json:"uptime_seconds"`
 }
 
 type Collector struct {
@@ -60,40 +64,41 @@ func (c *Collector) Snapshot() Stats {
 	s.UptimeSeconds = int64(time.Since(c.startedAt).Seconds())
 
 	total, idle := readLinuxCPU()
-	if total > c.prevTotal {
-		dTotal := total - c.prevTotal
-		dIdle := idle - c.prevIdle
-		if dTotal > 0 {
-			c.lastCPU = float64(dTotal-dIdle) / float64(dTotal) * 100.0
+	if total > 0 {
+		s.CPUAvailable = true
+		if total > c.prevTotal {
+			dTotal := total - c.prevTotal
+			dIdle := idle - c.prevIdle
+			if dTotal > 0 {
+				c.lastCPU = float64(dTotal-dIdle) / float64(dTotal) * 100.0
+			}
+			c.prevTotal = total
+			c.prevIdle = idle
 		}
-		c.prevTotal = total
-		c.prevIdle = idle
+		s.CPUPercent = round1(c.lastCPU)
 	}
-	s.CPUPercent = round1(c.lastCPU)
 
-	var mSamples [2]metrics.Sample
+	var mSamples [1]metrics.Sample
 	mSamples[0].Name = "/memory/classes/heap/objects:bytes"
-	mSamples[1].Name = "/memory/classes/total:bytes"
 	metrics.Read(mSamples[:])
 	if mSamples[0].Value.Kind() == metrics.KindUint64 {
 		s.GoAllocBytes = mSamples[0].Value.Uint64()
 	}
-	totalRuntimeBytes := uint64(0)
-	if mSamples[1].Value.Kind() == metrics.KindUint64 {
-		totalRuntimeBytes = mSamples[1].Value.Uint64()
+
+	if rss, ok := readLinuxProcessRSS(); ok {
+		s.ProcessRSSBytes = rss
+		s.ProcessRSSAvailable = true
 	}
 
 	memTotal, memAvail := readLinuxMem()
 	if memTotal > 0 {
+		s.MemAvailable = true
 		s.MemTotalBytes = memTotal
 		s.MemAvailBytes = memAvail
 		if memTotal >= memAvail {
 			s.MemUsedBytes = memTotal - memAvail
 		}
 		s.MemPercent = round1(float64(s.MemUsedBytes) / float64(memTotal) * 100.0)
-	} else {
-		s.MemUsedBytes = totalRuntimeBytes
-		s.MemTotalBytes = totalRuntimeBytes
 	}
 
 	var st syscall.Statfs_t
@@ -176,6 +181,32 @@ func readLinuxMem() (totalBytes uint64, availBytes uint64) {
 		availBytes = memFree + buffers + cached
 	}
 	return totalBytes, availBytes
+}
+
+func readLinuxProcessRSS() (uint64, bool) {
+	f, err := os.Open("/proc/self/status")
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0, false
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return kb * 1024, true
+	}
+	return 0, false
 }
 
 func round1(v float64) float64 {

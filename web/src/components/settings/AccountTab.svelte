@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { KeyRound, LogOut, ShieldAlert } from 'lucide-svelte';
-  import { api, type UserProfile } from '../../lib/api';
+  import { onMount } from 'svelte';
+  import { Info, KeyRound, LogOut, ShieldAlert, Trash2 } from 'lucide-svelte';
+  import { api, type AccountTrashPref, type UserProfile } from '../../lib/api';
   import { formatBytes } from '../../lib/utils';
 
   let {
     currentUser = null,
     quotaUsedBytes = 0,
+    multiUserEnabled = false,
     onToast,
     onLogoutAll,
   }: {
     currentUser?: UserProfile | null;
     quotaUsedBytes?: number;
+    multiUserEnabled?: boolean;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
     onLogoutAll?: () => void;
   } = $props();
@@ -19,6 +22,38 @@
   let curPw = $state('');
   let newPw = $state('');
   let savingPw = $state(false);
+
+  let trashPref = $state<AccountTrashPref | null>(null);
+  let savingTrash = $state(false);
+
+  async function loadTrashPref() {
+    try {
+      trashPref = await api.getAccountTrash();
+    } catch {
+      // non-critical
+    }
+  }
+
+  onMount(loadTrashPref);
+
+  async function updatePersonalTrash(payload: { enabled?: boolean; retention_days?: number }) {
+    savingTrash = true;
+    try {
+      trashPref = await api.updateAccountTrash(payload);
+      onToast('Personal trash settings updated');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to update trash preference', 'err');
+    } finally {
+      savingTrash = false;
+    }
+  }
+
+  const retentionPresets = $derived.by(() => {
+    const maxD = trashPref?.max_retention_days ?? 30;
+    const base = [1, 7, 14, 30, 60, 90].filter((d) => d <= maxD);
+    if (!base.includes(maxD) && maxD > 0) base.push(maxD);
+    return base;
+  });
 
   async function changeOwnPassword(e: SubmitEvent) {
     e.preventDefault();
@@ -105,6 +140,69 @@
             {savingPw ? 'Saving...' : 'Update password'}
           </button>
         </form>
+      {/if}
+
+      {#if multiUserEnabled && currentUser.role !== 'admin'}
+        <div class="flex items-start gap-2 rounded-md border border-border/70 bg-background/60 px-3 py-2 text-[11px] text-muted-foreground">
+          <Info class="h-3.5 w-3.5 mt-0.5 shrink-0" />
+          <span>Instance administrators can view and manage files in your library. Administrative actions on your files are recorded in the server audit log.</span>
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  <!-- Personal Trash Settings (bounded by global policy) -->
+  {#if trashPref}
+    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 font-medium">
+          <Trash2 class="h-4 w-4 text-muted-foreground" />
+          <span>Personal Trash</span>
+        </div>
+        {#if trashPref.global_enabled}
+          <button
+            type="button"
+            disabled={savingTrash}
+            onclick={() => updatePersonalTrash({ enabled: !trashPref!.enabled })}
+            class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+              trashPref.enabled
+                ? 'border-foreground bg-foreground text-background'
+                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {trashPref.enabled ? 'Enabled' : 'Disabled'}
+          </button>
+        {:else}
+          <span class="rounded bg-muted px-2 py-0.5 text-[10px] uppercase text-muted-foreground">Disabled by policy</span>
+        {/if}
+      </div>
+      <p class="text-[11px] text-muted-foreground">
+        {#if trashPref.global_enabled}
+          When enabled, deleted items move to Trash before permanent purge. Disabling Trash does not remove items already in Trash.
+        {:else}
+          Trash is currently disabled by instance policy. Deleted files are removed immediately.
+        {/if}
+      </p>
+      {#if trashPref.global_enabled && trashPref.enabled}
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-muted-foreground">Auto-purge after (max {trashPref.max_retention_days}d):</span>
+          <div class="inline-flex rounded-md border border-border bg-background p-0.5">
+            {#each retentionPresets as d}
+              <button
+                type="button"
+                disabled={savingTrash}
+                onclick={() => updatePersonalTrash({ retention_days: d })}
+                class={`rounded px-2.5 py-1 font-mono text-[11px] cursor-pointer disabled:opacity-50 ${
+                  trashPref.retention_days === d
+                    ? 'bg-foreground text-background font-medium'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {d}d
+              </button>
+            {/each}
+          </div>
+        </div>
       {/if}
     </section>
   {/if}

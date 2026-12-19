@@ -59,6 +59,7 @@ func (c *Cleaner) Run(ctx context.Context) {
 	c.cleanExpiredSessions(ctx)
 	c.cleanExpiredTrash(ctx)
 	c.cleanExpired(ctx)
+	c.cleanAuditLog(ctx)
 
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
@@ -72,7 +73,16 @@ func (c *Cleaner) Run(ctx context.Context) {
 			c.cleanExpiredSessions(ctx)
 			c.cleanExpiredTrash(ctx)
 			c.cleanExpired(ctx)
+			c.cleanAuditLog(ctx)
 		}
+	}
+}
+
+func (c *Cleaner) cleanAuditLog(ctx context.Context) {
+	tCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+	defer stop()
+	if _, err := c.db.PruneAdminAuditLog(tCtx, 30); err != nil {
+		c.logger.Warn("prune admin audit log failed", "error", err)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -162,7 +163,23 @@ func (s *Server) canAccessPrivateFileRequest(r *http.Request, rec db.FileRecord)
 	if !ok {
 		return false
 	}
-	return s.canAccessFile(r.Context(), u.ID, rec, false)
+	if s.canAccessFile(r.Context(), u.ID, rec, false) {
+		return true
+	}
+	// Explicit admin management access via ?as_user= or X-Manage-User (never converts private file to public).
+	if u.Role == db.RoleAdmin {
+		manageID := strings.TrimSpace(r.Header.Get("X-Manage-User"))
+		if manageID == "" {
+			manageID = strings.TrimSpace(r.URL.Query().Get("as_user"))
+		}
+		if manageID != "" && manageID == normalizeOwnerID(rec.OwnerID) {
+			if target, err := s.db.GetUserByID(r.Context(), manageID); err == nil {
+				s.logManagedAction(r.Context(), u, target, true, "view_file", "file", rec.ID, "ok")
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // resolveUploadAuth resolves upload credentials (session cookie, global UPLOAD_TOKEN, or scoped API token)
@@ -453,12 +470,29 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.mustAdmin(w, r, false); !ok {
 		return
 	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limitStr := r.URL.Query().Get("limit")
+	offsetStr := r.URL.Query().Get("offset")
+	if q != "" || limitStr != "" || offsetStr != "" {
+		limit, _ := strconv.Atoi(limitStr)
+		offset, _ := strconv.Atoi(offsetStr)
+		if limit <= 0 {
+			limit = 50
+		}
+		users, total, err := s.db.ListUsersPaged(r.Context(), q, limit, offset)
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to list users")
+			return
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"users": users, "total": total, "limit": limit, "offset": offset})
+		return
+	}
 	users, err := s.db.ListUsers(r.Context())
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to list users")
 		return
 	}
-	jsonReply(w, http.StatusOK, map[string]any{"users": users})
+	jsonReply(w, http.StatusOK, map[string]any{"users": users, "total": len(users)})
 }
 
 func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {

@@ -53,8 +53,9 @@
       {creatingBackup ? 'Backing up...' : 'Backup now'}
     </button>
   </div>
-  <p class="text-[11px] text-muted-foreground">
-    Daily verified snapshots via <code class="font-mono text-foreground">VACUUM INTO</code> (keeps last 7 copies; metadata only).
+  <p class="text-[11px] text-muted-foreground leading-relaxed">
+    Daily verified snapshots via <code class="font-mono text-foreground">VACUUM INTO</code> (keeps last 7 copies).
+    <strong class="font-medium text-foreground">Metadata only:</strong> includes SQLite records (files, folders, tags, users, settings, share links), not the physical uploaded file contents on disk or cloud storage.
   </p>
   <div class="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
     <span>Local: {lastLocalBackup ? formatDate(lastLocalBackup) : 'Never'}</span>

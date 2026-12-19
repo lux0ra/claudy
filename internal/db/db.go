@@ -615,6 +615,24 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_folder_shares_user ON folder_shares(user_id, folder_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_upload_sessions_owner ON upload_sessions(owner_id, expires_at)`,
 	}},
+	{version: 9, stmts: []string{
+		`ALTER TABLE users ADD COLUMN trash_enabled INTEGER`,
+		`ALTER TABLE users ADD COLUMN trash_retention_days INTEGER`,
+		`CREATE TABLE IF NOT EXISTS admin_audit_log (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			admin_id TEXT NOT NULL,
+			admin_username TEXT NOT NULL DEFAULT '',
+			target_user_id TEXT NOT NULL,
+			target_username TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			object_type TEXT NOT NULL DEFAULT '',
+			object_id TEXT NOT NULL DEFAULT '',
+			result TEXT NOT NULL DEFAULT 'ok',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_log(target_user_id, created_at DESC)`,
+	}},
 }
 
 func (d *DB) migrate() error {

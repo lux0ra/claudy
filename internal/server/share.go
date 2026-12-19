@@ -83,9 +83,8 @@ func (s *Server) toShareDTO(ctx context.Context, rec db.ShareLinkRecord) shareLi
 // --- Admin Share Management API ---
 
 func (s *Server) handleAdminListShares(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	_, u, _, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	targetType := strings.TrimSpace(r.URL.Query().Get("target_type"))
@@ -103,11 +102,11 @@ func (s *Server) handleAdminListShares(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminCreateShare(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() { _ = actor; _ = managed }()
 	var body struct {
 		TargetType     string `json:"target_type"`
 		TargetID       string `json:"target_id"`
@@ -202,11 +201,15 @@ func (s *Server) handleAdminCreateShare(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminUpdateShare(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "update_share", "share", strings.TrimSpace(r.PathValue("id")), "ok")
+		}
+	}()
 	id := strings.TrimSpace(r.PathValue("id"))
 	existing, err := s.db.GetShareLinkByID(r.Context(), id)
 	if err != nil || normalizeOwnerID(existing.OwnerID) != u.ID {
@@ -282,11 +285,15 @@ func (s *Server) handleAdminUpdateShare(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminDeleteShare(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "delete_share", "share", strings.TrimSpace(r.PathValue("id")), "ok")
+		}
+	}()
 	id := strings.TrimSpace(r.PathValue("id"))
 	existing, err := s.db.GetShareLinkByID(r.Context(), id)
 	if err != nil || normalizeOwnerID(existing.OwnerID) != u.ID {

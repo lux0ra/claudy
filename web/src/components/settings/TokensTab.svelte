@@ -4,7 +4,13 @@
   import { api, type APIToken } from '../../lib/api';
   import { copyToClipboard, formatDate } from '../../lib/utils';
 
-  let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
+  let {
+    currentUser = null,
+    onToast,
+  }: {
+    currentUser?: { username: string } | null;
+    onToast: (msg: string, kind?: 'ok' | 'err') => void;
+  } = $props();
 
   let tokens = $state<APIToken[]>([]);
   let tokenName = $state('');
@@ -77,9 +83,14 @@
 
 <div class="space-y-4">
   <section class="rounded-lg border border-border bg-card p-4 space-y-4">
-    <div class="flex items-center gap-2 text-xs font-medium">
-      <KeyRound class="h-4 w-4 text-muted-foreground" />
-      <span>API Upload Tokens (MacShot, OBS, CLI)</span>
+    <div class="space-y-1">
+      <div class="flex items-center gap-2 text-xs font-medium">
+        <KeyRound class="h-4 w-4 text-muted-foreground" />
+        <span>Personal Upload Tokens</span>
+      </div>
+      <p class="text-[11px] text-muted-foreground">
+        Tokens belong to <span class="font-mono text-foreground">@{currentUser?.username || 'admin'}</span>. Uploads using these tokens are stored in your library and count toward your account quota.
+      </p>
     </div>
 
     <form onsubmit={createToken} class="flex flex-wrap items-center gap-2">
@@ -132,6 +143,7 @@
               </div>
               <p class="text-[11px] text-muted-foreground">
                 Created {formatDate(t.created_at)}
+                {#if t.expires_at} &middot; Expires {formatDate(t.expires_at)}{:else} &middot; Never expires{/if}
                 {#if t.last_used_at} &middot; Last used {formatDate(t.last_used_at)}{/if}
               </p>
             </div>
@@ -150,10 +162,10 @@
     </div>
   </section>
 
-  <!-- Quick Upload Endpoint Info -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-2 text-xs">
+  <!-- Quick Upload Endpoint & Integration Instructions -->
+  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="font-medium">MacShot / OBS / CLI Upload Endpoint</h2>
+      <h2 class="font-medium">Upload Endpoint &amp; Integrations</h2>
       <button
         type="button"
         onclick={copyEndpoint}
@@ -165,10 +177,15 @@
     <div class="rounded-md border border-border bg-background px-3 py-2 font-mono text-[11px] break-all text-foreground">
       {window.location.origin}/api/upload
     </div>
-    <p class="text-[11px] text-muted-foreground leading-relaxed">
-      Header: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">X-Upload-Token</code> &middot;
-      Field: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">file</code> &middot;
-      Template: <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{'{json:url}'}</code>
-    </p>
+    <div class="grid gap-2 sm:grid-cols-2 text-[11px] text-muted-foreground">
+      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 space-y-1">
+        <div class="font-medium text-foreground">MacShot / ShareX</div>
+        <p>Method: <code class="font-mono text-foreground">POST</code> &middot; Header: <code class="font-mono text-foreground">X-Upload-Token</code> &middot; File field: <code class="font-mono text-foreground">file</code> &middot; URL: <code class="font-mono text-foreground">{'{json:url}'}</code></p>
+      </div>
+      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 space-y-1">
+        <div class="font-medium text-foreground">OBS / CLI (curl)</div>
+        <code class="block break-all font-mono text-[10px] text-foreground">curl -H "X-Upload-Token: &lt;token&gt;" -F "file=@shot.png" {window.location.origin}/api/upload</code>
+      </div>
+    </div>
   </section>
 </div>

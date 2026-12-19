@@ -14,9 +14,8 @@ import (
 // --- Folders ---
 
 func (s *Server) handleAdminListFolders(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	_, u, _, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	q := r.URL.Query()
@@ -77,9 +76,8 @@ func (s *Server) handleAdminListFolders(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	var body struct {
@@ -111,13 +109,13 @@ func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "create_folder", "folder", folder.ID, "ok")
 	jsonReply(w, http.StatusCreated, folder)
 }
 
 func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -172,13 +170,13 @@ func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request)
 	if body.ParentID != nil || body.Visibility != nil {
 		s.metaCache.Clear()
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "update_folder", "folder", folder.ID, "ok")
 	jsonReply(w, http.StatusOK, folder)
 }
 
 func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -198,7 +196,7 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	ts := s.db.GetTrashSettings(r.Context())
+	ts := s.effectiveTrashSettings(r.Context(), u.ID)
 	if !permanent && ts.Enabled {
 		if folder.DeletedAt != nil {
 			// Idempotent: already in Trash, never fall through to permanent subtree deletion.
@@ -218,6 +216,7 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 		for _, fid := range trashedFileIDs {
 			s.metaCache.Invalidate(fid)
 		}
+		s.logManagedAction(r.Context(), actor, u, managed, "trash_folder", "folder", id, "ok")
 		jsonReply(w, http.StatusOK, map[string]any{
 			"trashed":       true,
 			"id":            id,
@@ -248,6 +247,7 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusInternalServerError, "Failed to delete folder")
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "ok")
 	jsonReply(w, http.StatusOK, map[string]any{
 		"deleted":       true,
 		"id":            id,
@@ -256,9 +256,8 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminRestoreFolder(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -279,6 +278,7 @@ func (s *Server) handleAdminRestoreFolder(w http.ResponseWriter, r *http.Request
 	for _, fid := range fileIDs {
 		s.metaCache.Invalidate(fid)
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "restore_folder", "folder", id, "ok")
 	jsonReply(w, http.StatusOK, map[string]any{
 		"restored":       true,
 		"id":             id,
@@ -289,9 +289,8 @@ func (s *Server) handleAdminRestoreFolder(w http.ResponseWriter, r *http.Request
 // --- Tags ---
 
 func (s *Server) handleAdminListTags(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	_, u, _, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	tags, err := s.db.ListTagsForOwner(r.Context(), u.ID, r.URL.Query().Get("q"))
@@ -303,9 +302,8 @@ func (s *Server) handleAdminListTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminCreateTag(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	var body struct {
@@ -328,13 +326,13 @@ func (s *Server) handleAdminCreateTag(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "create_tag", "tag", tag.ID, "ok")
 	jsonReply(w, http.StatusCreated, tag)
 }
 
 func (s *Server) handleAdminUpdateTag(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -365,13 +363,13 @@ func (s *Server) handleAdminUpdateTag(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "update_tag", "tag", tag.ID, "ok")
 	jsonReply(w, http.StatusOK, tag)
 }
 
 func (s *Server) handleAdminDeleteTag(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -388,6 +386,7 @@ func (s *Server) handleAdminDeleteTag(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Failed to delete tag")
 		return
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "delete_tag", "tag", id, "ok")
 	jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
@@ -399,14 +398,15 @@ func (s *Server) handleAdminGetTrashSettings(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleAdminUpdateTrashSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled       *bool `json:"enabled"`
-		RetentionDays *int  `json:"retention_days"`
+		Enabled          *bool `json:"enabled"`
+		RetentionDays    *int  `json:"retention_days"`
+		MaxRetentionDays *int  `json:"max_retention_days"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if err := s.db.SaveTrashSettings(r.Context(), body.Enabled, body.RetentionDays); err != nil {
+	if err := s.db.SaveTrashPolicy(r.Context(), body.Enabled, body.RetentionDays, body.MaxRetentionDays); err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to save trash settings")
 		return
 	}
@@ -414,9 +414,8 @@ func (s *Server) handleAdminUpdateTrashSettings(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleAdminRestoreFile(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	id := r.PathValue("id")
@@ -444,13 +443,13 @@ func (s *Server) handleAdminRestoreFile(w http.ResponseWriter, r *http.Request) 
 	if tagsByFile, err := s.db.GetTagsForFiles(r.Context(), []string{id}); err == nil {
 		dto.Tags = tagsByFile[id]
 	}
+	s.logManagedAction(r.Context(), actor, u, managed, "restore_file", "file", id, "ok")
 	jsonReply(w, http.StatusOK, dto)
 }
 
 func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.currentUser(r)
+	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
-		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 	ids, err := s.db.ListTrashedFileIDsByOwner(r.Context(), u.ID)
@@ -476,5 +475,6 @@ func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.db.DeleteTrashedFoldersByOwner(r.Context(), u.ID)
+	s.logManagedAction(r.Context(), actor, u, managed, "empty_trash", "trash", u.ID, "ok")
 	jsonReply(w, http.StatusOK, map[string]any{"purged": purged})
 }

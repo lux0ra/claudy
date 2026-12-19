@@ -524,3 +524,160 @@ func TestMultiUser_AuditFixes_H01_H02_M02_M03_M04_L02_MP01(t *testing.T) {
 		t.Fatalf("M-P01: unexpected privacy map: %+v", privMap)
 	}
 }
+
+func TestMultiUser_v265_ManagedFiles_TrashPolicy_Analytics_AuditLog(t *testing.T) {
+	env := newTestEnv(t, 8, 100<<20)
+	adminCookies, adminCSRF := adminSession(t, env.ts.URL)
+
+	// Enable Multi-user and create alice (1 MiB quota) and bob (unlimited).
+	res := doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/multiuser", adminCookies, adminCSRF, map[string]any{
+		"enabled": true, "registration_mode": "closed",
+	})
+	res.Body.Close()
+
+	res = doAdminJSON(t, http.MethodPost, env.ts.URL+"/api/admin/users", adminCookies, adminCSRF, map[string]any{
+		"username": "alice", "password": "alice-password-123", "role": "user", "quota_bytes": 1024 * 1024,
+	})
+	var alice struct{ ID string `json:"id"` }
+	_ = json.NewDecoder(res.Body).Decode(&alice)
+	res.Body.Close()
+
+	res = doAdminJSON(t, http.MethodPost, env.ts.URL+"/api/admin/users", adminCookies, adminCSRF, map[string]any{
+		"username": "bob", "password": "bob-password-123", "role": "user", "quota_bytes": 0,
+	})
+	var bob struct{ ID string `json:"id"` }
+	_ = json.NewDecoder(res.Body).Decode(&bob)
+	res.Body.Close()
+
+	aliceCookies, aliceCSRF := userLogin(t, env.ts.URL, "alice", "alice-password-123")
+	bobCookies, bobCSRF := userLogin(t, env.ts.URL, "bob", "bob-password-123")
+
+	// Alice uploads a private file.
+	_, upID := uploadAsSession(t, env.ts.URL, aliceCookies, aliceCSRF, "secret.txt", "alice-private-data", "")
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/files/"+upID, aliceCookies, aliceCSRF, map[string]any{
+		"visibility": "private",
+	})
+	res.Body.Close()
+
+	// 1. Non-admin cannot use X-Manage-User (403).
+	req, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/api/admin/files", nil)
+	for _, c := range bobCookies {
+		req.AddCookie(c)
+	}
+	req.Header.Set("X-Manage-User", alice.ID)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin X-Manage-User expected 403, got %d", r.StatusCode)
+	}
+
+	// 2. Admin cannot upload on behalf of alice (403).
+	req, _ = http.NewRequest(http.MethodPost, env.ts.URL+"/api/admin/upload", bytes.NewBufferString(""))
+	for _, c := range adminCookies {
+		req.AddCookie(c)
+	}
+	req.Header.Set("X-CSRF-Token", adminCSRF)
+	req.Header.Set("X-Manage-User", alice.ID)
+	r, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("managed upload expected 403, got %d", r.StatusCode)
+	}
+
+	// 3. Admin renames alice's file in managed mode; owner_id stays alice, file stays private, audit log records action.
+	reqBody := bytes.NewBufferString(`{"original_name":"renamed-by-admin.txt"}`)
+	req, _ = http.NewRequest(http.MethodPatch, env.ts.URL+"/api/admin/files/"+upID, reqBody)
+	for _, c := range adminCookies {
+		req.AddCookie(c)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", adminCSRF)
+	req.Header.Set("X-Manage-User", alice.ID)
+	r, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("managed rename expected 200, got %d", r.StatusCode)
+	}
+	rec, err := env.db.GetByID(context.Background(), upID)
+	if err != nil || rec.OwnerID != alice.ID || rec.OriginalName != "renamed-by-admin.txt" || rec.Visibility != db.VisibilityPrivate {
+		t.Fatalf("managed rename violated ownership/visibility: %+v err=%v", rec, err)
+	}
+
+	// Verify audit log captured the managed rename.
+	res = doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/audit-log?target_user_id="+alice.ID, adminCookies, adminCSRF, nil)
+	var auditResp struct {
+		Entries []db.AdminAuditEntry `json:"entries"`
+		Total   int                  `json:"total"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&auditResp)
+	res.Body.Close()
+	if auditResp.Total == 0 || auditResp.Entries[0].Action != "update_file" || auditResp.Entries[0].TargetUserID != alice.ID {
+		t.Fatalf("expected audit log entry for managed update_file, got %+v", auditResp)
+	}
+
+	// 4. Global Trash max policy + personal trash preference bounded by policy.
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/trash/settings", adminCookies, adminCSRF, map[string]any{
+		"enabled": true, "retention_days": 7, "max_retention_days": 14,
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("update trash policy: %d", res.StatusCode)
+	}
+	// Exceeding max_retention_days must fail with 400.
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/account/trash", aliceCookies, aliceCSRF, map[string]any{
+		"enabled": true, "retention_days": 30,
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("personal trash > max expected 400, got %d", res.StatusCode)
+	}
+	// Valid personal override within policy succeeds.
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/account/trash", aliceCookies, aliceCSRF, map[string]any{
+		"enabled": false, "retention_days": 3,
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("valid personal trash pref expected 200, got %d", res.StatusCode)
+	}
+
+	// 5. Analytics APIs: Users Analytics summary + User Detail + Admin Personal Analytics.
+	res = doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/analytics/users?limit=10", adminCookies, adminCSRF, nil)
+	var ua struct {
+		Summary db.UsersAnalyticsSummary `json:"summary"`
+		Users   []db.UserAnalyticsRow    `json:"users"`
+		Total   int                      `json:"total"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&ua)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || ua.Summary.TotalAccounts < 3 || ua.Summary.LimitedQuotaCount < 1 {
+		t.Fatalf("unexpected users analytics: status=%d summary=%+v", res.StatusCode, ua.Summary)
+	}
+
+	res = doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/analytics/users/"+alice.ID, adminCookies, adminCSRF, nil)
+	var det struct {
+		Username    string `json:"username"`
+		ActiveFiles int64  `json:"active_files"`
+		QuotaBytes  int64  `json:"quota_bytes"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&det)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || det.Username != "alice" || det.ActiveFiles != 1 || det.QuotaBytes != 1024*1024 {
+		t.Fatalf("unexpected user detail analytics: status=%d det=%+v", res.StatusCode, det)
+	}
+
+	// Non-admin must be blocked from /api/admin/analytics/users (403).
+	res = doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/analytics/users", bobCookies, bobCSRF, nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin /api/admin/analytics/users expected 403, got %d", res.StatusCode)
+	}
+}

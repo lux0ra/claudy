@@ -4,7 +4,7 @@
 
 ## In-App Software Updates (v2.2.2+)
 
-Claudy can check for and apply signed releases from `github.com/lux0ra/claudy` directly in **Settings → Software Update**:
+Claudy can check for and apply signed releases from `github.com/lux0ra/claudy` in the **Software Update** section under **Settings → Updates**:
 
 - **Modes**: `Manual`, `Notify` (default — checks every 24 hours), `Auto Patch` (stable patches/hotfixes), and `Auto All` (all stable releases).
 - **Verification**: Downloads `checksums.txt` + `checksums.txt.sig` from official GitHub hosts only, verifies the Ed25519 signature against the compiled-in public key, streams the Linux AMD64/ARM64 binary to disk while verifying SHA-256, validates the ELF architecture, and checks `--version`.

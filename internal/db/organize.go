@@ -861,22 +861,31 @@ func (d *DB) BulkSetFavorite(ctx context.Context, fileIDs []string, fav bool) (i
 // --- Trash ---
 
 type TrashSettings struct {
-	Enabled       bool  `json:"enabled"`
-	RetentionDays int   `json:"retention_days"`
-	TrashBytes    int64 `json:"trash_bytes"`
-	TrashCount    int64 `json:"trash_count"`
+	Enabled          bool  `json:"enabled"`
+	RetentionDays    int   `json:"retention_days"`
+	MaxRetentionDays int   `json:"max_retention_days"`
+	TrashBytes       int64 `json:"trash_bytes"`
+	TrashCount       int64 `json:"trash_count"`
 }
 
 func (d *DB) GetTrashSettings(ctx context.Context) TrashSettings {
-	ts := TrashSettings{Enabled: true, RetentionDays: 7}
+	ts := TrashSettings{Enabled: true, RetentionDays: 7, MaxRetentionDays: 30}
 	if settings, err := d.GetAllSettings(ctx); err == nil {
 		if v, ok := settings["trash_enabled"]; ok {
 			ts.Enabled = v != "false" && v != "0"
+		}
+		if v := settings["trash_max_retention_days"]; v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 365 {
+				ts.MaxRetentionDays = n
+			}
 		}
 		if v := settings["trash_retention_days"]; v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 365 {
 				ts.RetentionDays = n
 			}
+		}
+		if ts.RetentionDays > ts.MaxRetentionDays {
+			ts.RetentionDays = ts.MaxRetentionDays
 		}
 	}
 	if u, err := d.StorageUsage(ctx); err == nil {
@@ -887,6 +896,11 @@ func (d *DB) GetTrashSettings(ctx context.Context) TrashSettings {
 }
 
 func (d *DB) SaveTrashSettings(ctx context.Context, enabled *bool, retentionDays *int) error {
+	return d.SaveTrashPolicy(ctx, enabled, retentionDays, nil)
+}
+
+func (d *DB) SaveTrashPolicy(ctx context.Context, enabled *bool, retentionDays *int, maxRetentionDays *int) error {
+	cur := d.GetTrashSettings(ctx)
 	updates := map[string]string{}
 	if enabled != nil {
 		if *enabled {
@@ -895,15 +909,28 @@ func (d *DB) SaveTrashSettings(ctx context.Context, enabled *bool, retentionDays
 			updates["trash_enabled"] = "false"
 		}
 	}
+	maxDays := cur.MaxRetentionDays
+	if maxRetentionDays != nil {
+		maxDays = *maxRetentionDays
+		if maxDays < 1 {
+			maxDays = 1
+		}
+		if maxDays > 365 {
+			maxDays = 365
+		}
+		updates["trash_max_retention_days"] = strconv.Itoa(maxDays)
+	}
 	if retentionDays != nil {
 		days := *retentionDays
 		if days < 1 {
 			days = 1
 		}
-		if days > 365 {
-			days = 365
+		if days > maxDays {
+			days = maxDays
 		}
 		updates["trash_retention_days"] = strconv.Itoa(days)
+	} else if cur.RetentionDays > maxDays {
+		updates["trash_retention_days"] = strconv.Itoa(maxDays)
 	}
 	if len(updates) == 0 {
 		return nil

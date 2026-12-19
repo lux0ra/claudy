@@ -2,6 +2,25 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.5] — 2026-12-19
+
+### Added
+- **Finder & Vercel-inspired File Manager Navigation**:
+  - Added a borderless, floating left navigation sidebar (`FileSidebar.svelte`, `FolderTreeNode.svelte`) directly on the page background with no container box, vertical divider, or colored active pills — active items are indicated purely by text contrast, font weight, and icon state.
+  - Organized navigation into **Library** (`All files`, `Favorites`, `Recent`, `Trash`), **Folders** (arbitrary-depth collapsible directory tree with quick folder creation and context menus), **Shared with me** (lazy-loaded nested shared directory navigation respecting `View`/`Edit` permissions), and **Tags** (quick tag filtering and management), with a compact storage/quota indicator at the bottom.
+  - Added Drag & Drop of files and folders directly onto directory tree nodes (and root), persistent expanded folders, active location, collapsible sidebar state, and Grid/List preference across page reloads.
+  - Added a compact mobile slide-over navigation drawer (`< lg`) without shrinking the main file area, and moved the server telemetry strip out of Files into Analytics.
+- **Reorganized Settings (7 Lightweight Tabs)**:
+  - Replaced broad Settings groupings with borderless horizontal tabs directly on the page background (`Account`, `Users`, `API Tokens`, `Storage`, `Policies`, `Backups`, `Updates`) with URL `?tab=` persistence and backwards-compatible aliases; regular users see only `Account` and `API Tokens`.
+  - Added **Policies** tab (global Trash availability, default & max allowed Trash retention, default file auto-expiry, and active upload limits) and **Personal Trash** controls in **Account** bounded by global policy (SQLite migration v9).
+  - Upgraded **Users** tab with a searchable, server-paginated account table, single row context menu (`Manage files`, `View analytics`, `Edit account`, `Change quota`, `Reset password`, `Enable / Disable`, `Delete account`), separated Registration Invites, and collapsible 30-day Admin Audit Log.
+- **Rebuilt Analytics (3 Tabs: Server, Users, Personal)**:
+  - **Server Analytics**: cleanly separates Host System metrics (`CPU`, `System RAM` with honest `Unavailable` reporting on non-Linux hosts — fixing the `127 MB / 127 MB 0%` fallback bug) from Claudy Process metrics (`Process RSS`, `Go Process Heap`, `Uptime`), plus Physical Storage and a rebuilt dual-series SVG Bandwidth chart (`Traffic In` / `Traffic Out`, interactive hover tooltips, safe 0- and 1-point rendering).
+  - **Users Analytics**: global account summary, searchable/sortable/paginated user table, and per-user detailed inspection with direct **Manage files** entry.
+  - **Personal Analytics**: unified full breakdown for every account (including admins) covering quota, storage placement, file types, Trash, favorites, pinned, expiring soon, and top files.
+- **Admin Managed-User File Management (SQLite migration v9)**:
+  - Admins can explicitly enter `Managing files of @username` mode from **Settings → Users** or **Analytics → Users**, reusing the full file manager & folder tree while preserving `owner_id`, blocking uploads on behalf of other users, displaying explicit owner context in destructive confirmations, and logging actions in the 30-day auto-pruned `admin_audit_log`.
+
 ## [2.6.0] — 2026-12-19
 
 ### Added

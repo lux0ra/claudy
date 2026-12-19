@@ -26,6 +26,9 @@ func (s *Server) resolveUploadOwner(r *http.Request) (string, bool) {
 
 // POST /api/uploads — Initialize a resumable upload session.
 func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
+	if s.rejectManagedUpload(w, r) {
+		return
+	}
 	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
 	if !s.uploadLimit.Allow(ip) {
 		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
