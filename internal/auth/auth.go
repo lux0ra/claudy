@@ -506,7 +506,42 @@ func (m *Manager) CheckAdminPasswordContext(ctx context.Context, password string
 	return false, false, nil
 }
 
+// VerifyPasswordHashContext verifies a password against a stored PHC hash under the concurrency semaphore.
+func (m *Manager) VerifyPasswordHashContext(ctx context.Context, hash, password string) (ok bool, needsRehash bool, err error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes || hash == "" {
+		return false, false, nil
+	}
+	release, acqErr := m.acquireHashSlot(ctx)
+	if acqErr != nil {
+		return false, false, acqErr
+	}
+	defer release()
+	if VerifyPassword(hash, password) {
+		return true, NeedsRehash(hash), nil
+	}
+	return false, false, nil
+}
+
+// HashPasswordContext hashes a password with Argon2id under the concurrency semaphore.
+func (m *Manager) HashPasswordContext(ctx context.Context, password string) (string, error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes {
+		return "", errors.New("invalid password length")
+	}
+	release, acqErr := m.acquireHashSlot(ctx)
+	if acqErr != nil {
+		return "", acqErr
+	}
+	defer release()
+	return HashPassword(password)
+}
+
 func (m *Manager) IssueSession(w http.ResponseWriter) (string, error) {
+	return m.IssueUserSession(w, "", "")
+}
+
+// IssueUserSession issues an HttpOnly session cookie bound to userID and userEpoch.
+// When userID and userEpoch are empty, it emits the legacy 3-part admin cookie format.
+func (m *Manager) IssueUserSession(w http.ResponseWriter, userID, userEpoch string) (string, error) {
 	m.sessionMu.RLock()
 	defer m.sessionMu.RUnlock()
 	var nonce [16]byte
@@ -515,9 +550,16 @@ func (m *Manager) IssueSession(w http.ResponseWriter) (string, error) {
 	}
 	nonceHex := hex.EncodeToString(nonce[:])
 	exp := time.Now().Add(SessionTTL).Unix()
-	payload := nonceHex + "." + strconv.FormatInt(exp, 10)
-	sig := m.sign(m.sessions.Epoch + "sess:" + payload)
-	val := payload + "." + sig
+	var val string
+	if userID == "" {
+		payload := nonceHex + "." + strconv.FormatInt(exp, 10)
+		sig := m.sign(m.sessions.Epoch + "sess:" + payload)
+		val = payload + "." + sig
+	} else {
+		payload := nonceHex + "." + strconv.FormatInt(exp, 10) + "." + userID
+		sig := m.sign(m.sessions.Epoch + ":" + userEpoch + ":usess:" + payload)
+		val = payload + "." + sig
+	}
 
 	csrfToken := m.sign("csrf:" + nonceHex)
 
@@ -572,32 +614,86 @@ func (m *Manager) ClearSession(w http.ResponseWriter) {
 }
 
 func (m *Manager) ValidateSession(r *http.Request) (string, bool) {
+	_, csrf, ok := m.ValidateUserSession(r, nil)
+	return csrf, ok
+}
+
+// ValidateUserSession validates either a 3-part legacy admin cookie or a 4-part multi-user cookie.
+// If lookup is non-nil, it verifies the user is active and checks the per-user session epoch.
+func (m *Manager) ValidateUserSession(r *http.Request, lookup func(userID string) (userEpoch string, active bool)) (string, string, bool) {
 	c, err := r.Cookie(SessionCookieName)
 	if err != nil || c.Value == "" {
-		return "", false
+		return "", "", false
 	}
-	nonceHex, rest, ok := strings.Cut(c.Value, ".")
-	if !ok || nonceHex == "" {
-		return "", false
+	parts := strings.Split(c.Value, ".")
+	if len(parts) != 3 && len(parts) != 4 {
+		return "", "", false
 	}
-	expStr, sig, ok := strings.Cut(rest, ".")
-	if !ok || expStr == "" || sig == "" || strings.IndexByte(sig, '.') >= 0 {
-		return "", false
-	}
-	m.sessionMu.RLock()
-	defer m.sessionMu.RUnlock()
-	if _, revoked := m.sessions.Revoked[nonceHex]; revoked {
-		return "", false
-	}
-	expectedSig := m.signParts(m.sessions.Epoch+"sess:", nonceHex, ".", expStr)
-	if !ConstantTimeEqual(expectedSig, sig) {
-		return "", false
+	nonceHex := parts[0]
+	expStr := parts[1]
+	if nonceHex == "" || expStr == "" {
+		return "", "", false
 	}
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() > exp {
+		return "", "", false
+	}
+
+	m.sessionMu.RLock()
+	if _, revoked := m.sessions.Revoked[nonceHex]; revoked {
+		m.sessionMu.RUnlock()
+		return "", "", false
+	}
+	globalEpoch := m.sessions.Epoch
+	m.sessionMu.RUnlock()
+
+	if len(parts) == 3 {
+		sig := parts[2]
+		if sig == "" {
+			return "", "", false
+		}
+		expectedSig := m.signParts(globalEpoch+"sess:", nonceHex, ".", expStr)
+		if !ConstantTimeEqual(expectedSig, sig) {
+			return "", "", false
+		}
+		if lookup != nil {
+			if _, active := lookup("admin"); !active {
+				return "", "", false
+			}
+		}
+		return "admin", m.signParts("csrf:", nonceHex, "", ""), true
+	}
+
+	// 4-part multi-user cookie: nonce.exp.userID.sig
+	userID, sig := parts[2], parts[3]
+	if userID == "" || sig == "" || lookup == nil {
+		return "", "", false
+	}
+	userEpoch, active := lookup(userID)
+	if !active {
+		return "", "", false
+	}
+	expectedSig := m.sign(globalEpoch + ":" + userEpoch + ":usess:" + nonceHex + "." + expStr + "." + userID)
+	if !ConstantTimeEqual(expectedSig, sig) {
+		return "", "", false
+	}
+	return userID, m.signParts("csrf:", nonceHex, "", ""), true
+}
+
+func (m *Manager) ValidateUserCSRF(r *http.Request, lookup func(userID string) (string, bool)) (string, bool) {
+	userID, expectedToken, ok := m.ValidateUserSession(r, lookup)
+	if !ok {
 		return "", false
 	}
-	return m.signParts("csrf:", nonceHex, "", ""), true
+	headerToken := strings.TrimSpace(r.Header.Get(CSRFHeaderName))
+	if !ConstantTimeEqual(expectedToken, headerToken) {
+		return "", false
+	}
+	csrfCookie, err := r.Cookie(CSRFCookieName)
+	if err != nil || !ConstantTimeEqual(expectedToken, csrfCookie.Value) {
+		return "", false
+	}
+	return userID, true
 }
 
 func (m *Manager) IsAdminRequest(r *http.Request) bool {

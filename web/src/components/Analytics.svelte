@@ -41,6 +41,16 @@
 
   const totals = $derived.by(() => {
     if (!data) return { inBytes: 0, outBytes: 0, uploads: 0, downloads: 0, views: 0, errors: 0 };
+    if (data.scope === 'personal' && data.totals) {
+      return {
+        inBytes: data.storage.total_bytes,
+        outBytes: 0,
+        uploads: data.totals.uploads,
+        downloads: data.totals.downloads,
+        views: data.totals.views,
+        errors: 0,
+      };
+    }
     return data.series.reduce(
       (acc, b) => ({
         inBytes: acc.inBytes + b.bytes_in,
@@ -131,16 +141,27 @@
         <div class="mt-1.5 text-sm font-semibold font-mono">{totals.views}</div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-3.5">
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
-          <span class="inline-flex items-center gap-1.5"><Activity class="h-3.5 w-3.5" /> Uptime</span>
-          <span class="font-mono">Go {formatBytes(data.system.go_alloc_bytes)}</span>
+      {#if data.system && data.system.uptime_seconds !== undefined}
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><Activity class="h-3.5 w-3.5" /> Uptime</span>
+            <span class="font-mono">Go {formatBytes(data.system.go_alloc_bytes)}</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{formatUptime(data.system.uptime_seconds)}</div>
         </div>
-        <div class="mt-1.5 text-sm font-semibold font-mono">{formatUptime(data.system.uptime_seconds)}</div>
-      </div>
+      {:else}
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Files</span>
+            <span class="font-mono">Personal</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{data.storage.total_count}</div>
+        </div>
+      {/if}
     </section>
 
-    <!-- Traffic Bar Chart -->
+    <!-- Traffic Bar Chart (global admin only) -->
+    {#if data.scope !== 'personal'}
     <section class="rounded-lg border border-border bg-card p-4 space-y-3">
       <div class="flex items-center justify-between text-xs">
         <span class="font-medium">Bandwidth ({range})</span>
@@ -172,6 +193,7 @@
       {/if}
       <p class="text-[11px] text-muted-foreground">{data.note}</p>
     </section>
+    {/if}
 
     <!-- Storage Breakdown & System -->
     <section class="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -214,6 +236,7 @@
         {/if}
       </div>
 
+      {#if data.system && data.system.cpu_cores !== undefined}
       <div class="rounded-lg border border-border bg-card p-4 space-y-2.5 text-xs">
         <h2 class="font-medium">Server Resources</h2>
         <div class="space-y-2 text-muted-foreground">
@@ -239,6 +262,7 @@
           </div>
         </div>
       </div>
+      {/if}
     </section>
 
     <!-- Popular Files -->

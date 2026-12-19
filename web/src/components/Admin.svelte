@@ -45,13 +45,24 @@
     Tag,
     Trash2,
     Upload,
+    Users,
     X,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
-  import { api, type AdminStats, type FileItem, type FolderItem, type ResumableHandle, type TagItem } from '../lib/api';
+  import {
+    api,
+    type AdminStats,
+    type FileItem,
+    type FolderItem,
+    type FolderShareItem,
+    type MultiUserInfo,
+    type ResumableHandle,
+    type TagItem,
+    type UserProfile,
+  } from '../lib/api';
   import {
     copyToClipboard,
     formatBytes,
@@ -69,12 +80,24 @@
   let setupNeeded = $state(false);
   let SetupWizardComp = $state<Component<{ onComplete: () => void }> | null>(null);
   let password = $state('');
+  let loginUsername = $state('');
+  let authMode = $state<'login' | 'register'>('login');
+  let regInviteCode = $state('');
   let loginError = $state('');
   let loggingIn = $state(false);
+  let currentUser = $state<UserProfile | null>(null);
+  let multiUser = $state<MultiUserInfo>({ enabled: false, registration_mode: 'closed' });
+  let sharedFolders = $state<FolderShareItem[]>([]);
 
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let AnalyticsComp = $state<Component | null>(null);
-  let SettingsComp = $state<Component<{ onToast: (msg: string, kind?: 'ok' | 'err') => void; onLogoutAll?: () => void }> | null>(null);
+  let SettingsComp = $state<Component<{
+    currentUser?: UserProfile | null;
+    quotaUsedBytes?: number;
+    onToast: (msg: string, kind?: 'ok' | 'err') => void;
+    onLogoutAll?: () => void;
+    onMultiUserChanged?: (enabled: boolean, mode: 'closed' | 'invite' | 'open') => void;
+  }> | null>(null);
 
   let files = $state<FileItem[]>([]);
   let total = $state(0);
@@ -155,6 +178,7 @@
     visibility?: 'public' | 'private';
     effectivePrivate?: boolean;
     directUrl?: string;
+    multiUserEnabled?: boolean;
     onVisibilityChanged: (next: 'public' | 'private') => void;
     onClose: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
@@ -447,9 +471,14 @@
         }
         const res = await api.me();
         authenticated = res.authenticated;
+        currentUser = res.user ?? null;
+        if (res.multi_user) multiUser = res.multi_user;
         if (authenticated) {
           await switchTab(initialTab, false);
           await loadAll();
+          if (multiUser.enabled) {
+            api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
+          }
           statsInterval = setInterval(loadStats, 15000);
         }
       } finally {
@@ -496,8 +525,16 @@
     loginError = '';
     loggingIn = true;
     try {
-      await api.login(password);
+      if (authMode === 'register' && multiUser.enabled) {
+        const res = await api.register(loginUsername.trim(), password, regInviteCode.trim());
+        currentUser = res.user ?? null;
+      } else {
+        const res = await api.login(password, multiUser.enabled ? loginUsername.trim() : '');
+        currentUser = res.user ?? null;
+        if (res.multi_user) multiUser = res.multi_user;
+      }
       password = '';
+      regInviteCode = '';
       authenticated = true;
       if (window.location.pathname === '/login') {
         window.history.replaceState({}, '', '/');
@@ -506,6 +543,9 @@
         await switchTab(activeTab, false);
       }
       await loadAll();
+      if (multiUser.enabled) {
+        api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
+      }
       if (statsInterval) clearInterval(statsInterval);
       statsInterval = setInterval(loadStats, 15000);
     } catch (err) {
@@ -523,6 +563,8 @@
       return;
     }
     authenticated = false;
+    currentUser = null;
+    sharedFolders = [];
     files = [];
     stats = null;
     selectedIds = new Set();
@@ -1059,15 +1101,53 @@
         </div>
       </div>
 
+      {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
+        <div class="mb-3 grid grid-cols-2 rounded-md border border-border bg-background p-0.5 text-xs">
+          <button
+            type="button"
+            onclick={() => { authMode = 'login'; loginError = ''; }}
+            class={`rounded py-1 font-medium cursor-pointer ${authMode === 'login' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            onclick={() => { authMode = 'register'; loginError = ''; }}
+            class={`rounded py-1 font-medium cursor-pointer ${authMode === 'register' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+          >
+            Register
+          </button>
+        </div>
+      {/if}
+
       <form onsubmit={handleLogin} class="flex flex-col gap-3">
+        {#if multiUser.enabled}
+          <input
+            type="text"
+            bind:value={loginUsername}
+            placeholder="Username"
+            autocomplete="username"
+            required
+            class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+          />
+        {/if}
         <input
           type="password"
           bind:value={password}
-          placeholder="Admin password"
-          autocomplete="current-password"
+          placeholder={multiUser.enabled ? (authMode === 'register' ? 'Password (8+ chars)' : 'Password') : 'Admin password'}
+          autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
           required
           class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
         />
+        {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
+          <input
+            type="text"
+            bind:value={regInviteCode}
+            placeholder="Invite code"
+            required
+            class="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+          />
+        {/if}
         {#if loginError}
           <p class="text-xs text-destructive">{loginError}</p>
         {/if}
@@ -1076,7 +1156,9 @@
           disabled={loggingIn}
           class="h-9 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
         >
-          {loggingIn ? 'Signing in...' : 'Sign in'}
+          {loggingIn
+            ? (authMode === 'register' ? 'Creating account...' : 'Signing in...')
+            : (authMode === 'register' ? 'Create account' : 'Sign in')}
         </button>
       </form>
     </div>
@@ -1151,6 +1233,7 @@
               <StickyNote class="h-3.5 w-3.5" />
               <span class="hidden sm:inline">New Note</span>
             </button>
+            {#if !currentUser || currentUser.role === 'admin'}
             <button
               type="button"
               onclick={handleSync}
@@ -1161,6 +1244,7 @@
               <RefreshCw class={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>Sync</span>
             </button>
+            {/if}
           {/if}
           <ThemeToggle />
           <button
@@ -1185,7 +1269,20 @@
         {/if}
       {:else if activeTab === 'settings'}
         {#if SettingsComp}
-          <SettingsComp onToast={showToast} onLogoutAll={() => handleLogout(true)} />
+          <SettingsComp
+            {currentUser}
+            quotaUsedBytes={stats?.storage.quota_used_bytes || 0}
+            onToast={showToast}
+            onLogoutAll={() => handleLogout(true)}
+            onMultiUserChanged={(enabled, registration_mode) => {
+              multiUser = { enabled, registration_mode };
+              if (enabled) {
+                api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
+              } else {
+                sharedFolders = [];
+              }
+            }}
+          />
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
         {/if}
@@ -1643,6 +1740,37 @@
                 </div>
               </div>
             {/each}
+          </section>
+        {/if}
+
+        <!-- Shared with me (Folders root, Multi-user mode only) -->
+        {#if section === 'folders' && !currentFolderId && multiUser.enabled && sharedFolders.length > 0}
+          <section class="space-y-2">
+            <div class="flex items-center gap-1.5 px-0.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <Users class="h-3.5 w-3.5" /> Shared with me ({sharedFolders.length})
+            </div>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              {#each sharedFolders as sf (sf.folder_id)}
+                <button
+                  type="button"
+                  onclick={() => openFolder(sf.folder_id)}
+                  class="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:border-foreground/30 transition-colors cursor-pointer"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <div class="min-w-0">
+                      <div class="truncate text-xs font-medium">{sf.folder_name || sf.folder_id}</div>
+                      <div class="truncate font-mono text-[10px] text-muted-foreground">
+                        by {sf.owner_name || 'user'} &middot; {sf.file_count || 0} files
+                      </div>
+                    </div>
+                  </div>
+                  <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+                    {sf.permission}
+                  </span>
+                </button>
+              {/each}
+            </div>
           </section>
         {/if}
 
@@ -2425,6 +2553,7 @@
     visibility={shareTarget.visibility}
     effectivePrivate={shareTarget.effectivePrivate}
     directUrl={shareTarget.directUrl}
+    multiUserEnabled={multiUser.enabled}
     onVisibilityChanged={(next) => {
       if (shareTarget) shareTarget = { ...shareTarget, visibility: next };
       loadAll();

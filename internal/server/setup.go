@@ -522,6 +522,8 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, 500, "Failed saving setup settings")
 		return
 	}
+	_ = s.db.EnsureDefaultAdmin(r.Context(), pwHash)
+	_ = s.db.SyncDefaultAdminPasswordHash(r.Context(), pwHash)
 	s.cfgMu.Lock()
 	s.cfg.SetupMode = false
 	s.cfg.SetupToken = ""

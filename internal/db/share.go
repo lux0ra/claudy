@@ -455,8 +455,16 @@ func (d *DB) GetShareLinkByKey(ctx context.Context, key string) (ShareLinkRecord
 }
 
 func (d *DB) ListShareLinks(ctx context.Context, targetType, targetID string) ([]ShareLinkRecord, error) {
+	return d.ListShareLinksByOwner(ctx, "", targetType, targetID)
+}
+
+func (d *DB) ListShareLinksByOwner(ctx context.Context, ownerID, targetType, targetID string) ([]ShareLinkRecord, error) {
 	var where []string
 	var args []any
+	if ownerID != "" {
+		where = append(where, `owner_id = ?`)
+		args = append(args, ownerID)
+	}
 	if targetType != "" {
 		where = append(where, `target_type = ?`)
 		args = append(args, targetType)

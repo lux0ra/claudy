@@ -12,27 +12,16 @@ import (
 	"strings"
 	"time"
 
-	"macshot-go/internal/auth"
 	"macshot-go/internal/db"
 	"macshot-go/internal/media"
 	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
 )
 
-// ownerIdentity binds a resumable upload session to either the admin session or the upload token hash.
+// ownerIdentity binds a resumable upload session to the authenticated user or upload token hash.
 func (s *Server) resolveUploadOwner(r *http.Request) (string, bool) {
-	if s.auth.IsAdminRequest(r) {
-		// Mutating admin session requires CSRF
-		if r.Method != http.MethodHead && r.Method != http.MethodGet && !s.auth.ValidateCSRF(r) {
-			return "", false
-		}
-		return "admin", true
-	}
-	rawTok := extractToken(r)
-	if rawTok != "" && s.checkUploadAuth(r.Context(), rawTok) {
-		return "tok:" + auth.HashToken(rawTok), true
-	}
-	return "", false
+	_, ownerHash, ok := s.resolveUploadAuth(r)
+	return ownerHash, ok
 }
 
 // POST /api/uploads — Initialize a resumable upload session.
@@ -42,7 +31,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 		return
 	}
-	owner, ok := s.resolveUploadOwner(r)
+	ownerID, owner, ok := s.resolveUploadAuth(r)
 	if !ok {
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
@@ -63,8 +52,8 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 	}
 	req.FolderID = strings.TrimSpace(req.FolderID)
 	if req.FolderID != "" {
-		if _, err := s.db.GetActiveFolder(r.Context(), req.FolderID); err != nil {
-			jsonError(w, http.StatusBadRequest, "Target folder not found")
+		if f, _, ok := s.canAccessFolder(r.Context(), ownerID, req.FolderID, true); !ok || f.DeletedAt != nil {
+			jsonError(w, http.StatusBadRequest, "Target folder not found or read-only")
 			return
 		}
 	}
@@ -73,6 +62,17 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusRequestEntityTooLarge, "Invalid or oversized file")
 		return
 	}
+
+	releaseQuota, qErr := s.reserveUserQuota(r.Context(), ownerID, req.Size)
+	if qErr != nil {
+		if errors.Is(qErr, errQuotaExceeded) {
+			jsonError(w, http.StatusRequestEntityTooLarge, "Storage quota exceeded")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Quota check failed")
+		return
+	}
+	defer releaseQuota()
 
 	// Check local SSD space including active resumable upload temp bytes
 	s.spaceMu.Lock()
@@ -127,6 +127,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		RetentionDays: retDays,
 		Pinned:        req.Pinned,
 		FolderID:      req.FolderID,
+		OwnerID:       ownerID,
 		TempPath:      tmpPath,
 		OwnerHash:     owner,
 		CreatedAt:     now,
@@ -366,11 +367,14 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 
+	effectiveOwner := normalizeOwnerID(sess.OwnerID)
 	if sess.FolderID != "" {
-		if _, err := s.db.GetActiveFolder(r.Context(), sess.FolderID); err != nil {
+		f, _, ok := s.canAccessFolder(r.Context(), effectiveOwner, sess.FolderID, true)
+		if !ok || f.DeletedAt != nil {
 			jsonError(w, http.StatusConflict, "Target folder was deleted or moved to Trash")
 			return
 		}
+		effectiveOwner = normalizeOwnerID(f.OwnerID)
 	}
 
 	useLocal := s.resolveUseLocal(detected, sess.StorageTarget)
@@ -386,6 +390,7 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		RetentionDays: sess.RetentionDays,
 		Pinned:        sess.Pinned,
 		FolderID:      sess.FolderID,
+		OwnerID:       effectiveOwner,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrFolderNotFound) {

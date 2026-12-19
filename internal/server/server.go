@@ -71,6 +71,9 @@ type Server struct {
 	authLimit       *ratelimit.Limiter
 	authGlobalLimit *ratelimit.Limiter
 	generalLimit    *ratelimit.Limiter
+
+	quotaMu       sync.Mutex
+	reservedQuota map[string]int64
 }
 
 type Dependencies struct {
@@ -186,44 +189,59 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shares/{key}/text", s.handlePublicShareText)
 	mux.HandleFunc("GET /api/shares/{key}/text/{fileID}", s.handlePublicShareText)
 
-	// Auth API (/api/auth/*)
+	// Auth & Account API (/api/auth/*, /api/account/*)
 	mux.HandleFunc("POST /api/auth/login", s.handleAdminLogin)
+	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/logout", s.requireSameOrigin(s.handleAdminLogout))
 	mux.HandleFunc("GET /api/auth/me", s.handleAdminMe)
+	mux.HandleFunc("POST /api/account/password", s.handleAccountChangePassword)
 
-	// Admin API (/api/admin/*)
-	mux.HandleFunc("GET /api/admin/files", s.requireAdmin(s.handleAdminListFiles))
-	mux.HandleFunc("PATCH /api/admin/files/{id}", s.requireAdminCSRF(s.handleAdminUpdateFile))
-	mux.HandleFunc("DELETE /api/admin/files/{id}", s.requireAdminCSRF(s.handleAdminDeleteFile))
-	mux.HandleFunc("POST /api/admin/files/{id}/restore", s.requireAdminCSRF(s.handleAdminRestoreFile))
-	mux.HandleFunc("POST /api/admin/files/{id}/move", s.requireAdminCSRF(s.handleAdminMoveFile))
-	mux.HandleFunc("POST /api/admin/files/bulk", s.requireAdminCSRF(s.handleAdminBulkFiles))
+	// Workspace API (/api/admin/* — personal scope for users & admins; shared folder access where granted)
+	mux.HandleFunc("GET /api/admin/files", s.requireUser(s.handleAdminListFiles))
+	mux.HandleFunc("PATCH /api/admin/files/{id}", s.requireUserCSRF(s.handleAdminUpdateFile))
+	mux.HandleFunc("DELETE /api/admin/files/{id}", s.requireUserCSRF(s.handleAdminDeleteFile))
+	mux.HandleFunc("POST /api/admin/files/{id}/restore", s.requireUserCSRF(s.handleAdminRestoreFile))
+	mux.HandleFunc("POST /api/admin/files/{id}/move", s.requireUserCSRF(s.handleAdminMoveFile))
+	mux.HandleFunc("POST /api/admin/files/bulk", s.requireUserCSRF(s.handleAdminBulkFiles))
 	mux.HandleFunc("POST /api/admin/files/zip", s.zipDownload)
-	mux.HandleFunc("GET /api/admin/folders", s.requireAdmin(s.handleAdminListFolders))
-	mux.HandleFunc("POST /api/admin/folders", s.requireAdminCSRF(s.handleAdminCreateFolder))
-	mux.HandleFunc("PATCH /api/admin/folders/{id}", s.requireAdminCSRF(s.handleAdminUpdateFolder))
-	mux.HandleFunc("DELETE /api/admin/folders/{id}", s.requireAdminCSRF(s.handleAdminDeleteFolder))
-	mux.HandleFunc("POST /api/admin/folders/{id}/restore", s.requireAdminCSRF(s.handleAdminRestoreFolder))
-	mux.HandleFunc("GET /api/admin/tags", s.requireAdmin(s.handleAdminListTags))
-	mux.HandleFunc("POST /api/admin/tags", s.requireAdminCSRF(s.handleAdminCreateTag))
-	mux.HandleFunc("PATCH /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminUpdateTag))
-	mux.HandleFunc("DELETE /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminDeleteTag))
-	mux.HandleFunc("GET /api/admin/shares", s.requireAdmin(s.handleAdminListShares))
-	mux.HandleFunc("POST /api/admin/shares", s.requireAdminCSRF(s.handleAdminCreateShare))
-	mux.HandleFunc("PATCH /api/admin/shares/{id}", s.requireAdminCSRF(s.handleAdminUpdateShare))
-	mux.HandleFunc("DELETE /api/admin/shares/{id}", s.requireAdminCSRF(s.handleAdminDeleteShare))
-	mux.HandleFunc("GET /api/admin/trash/settings", s.requireAdmin(s.handleAdminGetTrashSettings))
+	mux.HandleFunc("GET /api/admin/folders", s.requireUser(s.handleAdminListFolders))
+	mux.HandleFunc("POST /api/admin/folders", s.requireUserCSRF(s.handleAdminCreateFolder))
+	mux.HandleFunc("PATCH /api/admin/folders/{id}", s.requireUserCSRF(s.handleAdminUpdateFolder))
+	mux.HandleFunc("DELETE /api/admin/folders/{id}", s.requireUserCSRF(s.handleAdminDeleteFolder))
+	mux.HandleFunc("POST /api/admin/folders/{id}/restore", s.requireUserCSRF(s.handleAdminRestoreFolder))
+	mux.HandleFunc("GET /api/admin/folders/{id}/shares", s.handleAdminListFolderShares)
+	mux.HandleFunc("POST /api/admin/folders/{id}/shares", s.handleAdminUpsertFolderShare)
+	mux.HandleFunc("DELETE /api/admin/folders/{id}/shares/{userId}", s.handleAdminDeleteFolderShare)
+	mux.HandleFunc("GET /api/admin/shared-folders", s.handleAdminListSharedFolders)
+	mux.HandleFunc("GET /api/admin/tags", s.requireUser(s.handleAdminListTags))
+	mux.HandleFunc("POST /api/admin/tags", s.requireUserCSRF(s.handleAdminCreateTag))
+	mux.HandleFunc("PATCH /api/admin/tags/{id}", s.requireUserCSRF(s.handleAdminUpdateTag))
+	mux.HandleFunc("DELETE /api/admin/tags/{id}", s.requireUserCSRF(s.handleAdminDeleteTag))
+	mux.HandleFunc("GET /api/admin/shares", s.requireUser(s.handleAdminListShares))
+	mux.HandleFunc("POST /api/admin/shares", s.requireUserCSRF(s.handleAdminCreateShare))
+	mux.HandleFunc("PATCH /api/admin/shares/{id}", s.requireUserCSRF(s.handleAdminUpdateShare))
+	mux.HandleFunc("DELETE /api/admin/shares/{id}", s.requireUserCSRF(s.handleAdminDeleteShare))
+	mux.HandleFunc("GET /api/admin/trash/settings", s.requireUser(s.handleAdminGetTrashSettings))
 	mux.HandleFunc("PATCH /api/admin/trash/settings", s.requireAdminCSRF(s.handleAdminUpdateTrashSettings))
-	mux.HandleFunc("POST /api/admin/trash/empty", s.requireAdminCSRF(s.handleAdminEmptyTrash))
-	mux.HandleFunc("POST /api/admin/upload", s.requireAdminCSRF(s.handleAdminUpload))
-	mux.HandleFunc("POST /api/admin/notes", s.requireAdminCSRF(s.handleAdminCreateNote))
-	mux.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
-	mux.HandleFunc("GET /api/admin/analytics", s.requireAdmin(s.handleAdminAnalytics))
+	mux.HandleFunc("POST /api/admin/trash/empty", s.requireUserCSRF(s.handleAdminEmptyTrash))
+	mux.HandleFunc("POST /api/admin/upload", s.requireUserCSRF(s.handleAdminUpload))
+	mux.HandleFunc("POST /api/admin/notes", s.requireUserCSRF(s.handleAdminCreateNote))
+	mux.HandleFunc("GET /api/admin/stats", s.requireUser(s.handleAdminStats))
+	mux.HandleFunc("GET /api/admin/analytics", s.requireUser(s.handleAdminAnalytics))
 	mux.HandleFunc("POST /api/admin/sync", s.requireAdminCSRF(s.handleAdminSync))
-	mux.HandleFunc("GET /api/admin/tokens", s.requireAdmin(s.handleAdminListTokens))
-	mux.HandleFunc("POST /api/admin/tokens", s.requireAdminCSRF(s.handleAdminCreateToken))
-	mux.HandleFunc("PATCH /api/admin/tokens/{id}", s.requireAdminCSRF(s.handleAdminRenameToken))
-	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.requireAdminCSRF(s.handleAdminRevokeToken))
+	mux.HandleFunc("GET /api/admin/tokens", s.requireUser(s.handleAdminListTokens))
+	mux.HandleFunc("POST /api/admin/tokens", s.requireUserCSRF(s.handleAdminCreateToken))
+	mux.HandleFunc("PATCH /api/admin/tokens/{id}", s.requireUserCSRF(s.handleAdminRenameToken))
+	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.requireUserCSRF(s.handleAdminRevokeToken))
+	mux.HandleFunc("GET /api/admin/multiuser", s.handleAdminGetMultiUser)
+	mux.HandleFunc("PATCH /api/admin/multiuser", s.handleAdminUpdateMultiUser)
+	mux.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
+	mux.HandleFunc("POST /api/admin/users", s.handleAdminCreateUser)
+	mux.HandleFunc("PATCH /api/admin/users/{id}", s.handleAdminUpdateUser)
+	mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleAdminDeleteUser)
+	mux.HandleFunc("GET /api/admin/invites", s.handleAdminListInvites)
+	mux.HandleFunc("POST /api/admin/invites", s.handleAdminCreateInvite)
+	mux.HandleFunc("DELETE /api/admin/invites/{id}", s.handleAdminDeleteInvite)
 	mux.HandleFunc("GET /api/admin/backups", s.requireAdmin(s.handleAdminListBackups))
 	mux.HandleFunc("POST /api/admin/backups", s.requireAdminCSRF(s.handleAdminCreateBackup))
 	mux.HandleFunc("GET /api/admin/storage", s.requireAdmin(s.handleAdminGetStorage))
@@ -593,11 +611,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 		return
 	}
-	if !s.checkUploadAuth(r.Context(), extractToken(r)) {
+	ownerID, _, ok := s.resolveUploadAuth(r)
+	if !ok {
 		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	s.processUpload(w, r)
+	s.processUpload(w, r, ownerID)
 }
 
 type finalizeInput struct {
@@ -611,6 +630,7 @@ type finalizeInput struct {
 	RetentionDays int
 	Pinned        bool
 	FolderID      string
+	OwnerID       string
 	Language      string
 	IsNote        bool
 }
@@ -759,6 +779,7 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		Language:     lang,
 		IsNote:       in.IsNote,
 		FolderID:     in.FolderID,
+		OwnerID:      normalizeOwnerID(in.OwnerID),
 	}
 	s.spaceMu.Lock()
 	err = s.db.CommitFile(ctx, rec, in.SessionID)
@@ -817,7 +838,7 @@ func readCappedFormField(r io.Reader, maxLen int) (string, bool) {
 }
 
 // processUpload streams multipart uploads directly to SSD temp file while hashing SHA-256 on the fly.
-func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) processUpload(w http.ResponseWriter, r *http.Request, ownerID string) {
 	release := s.uploadSlot(w)
 	if release == nil {
 		return
@@ -1041,12 +1062,26 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	useLocal := s.resolveUseLocal(detected, storageOverride)
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	effectiveOwner := normalizeOwnerID(ownerID)
 	if folderID != "" {
-		if _, err := s.db.GetActiveFolder(r.Context(), folderID); err != nil {
-			jsonError(w, http.StatusBadRequest, "Target folder not found")
+		folder, _, ok := s.canAccessFolder(r.Context(), effectiveOwner, folderID, true)
+		if !ok || folder.DeletedAt != nil {
+			jsonError(w, http.StatusBadRequest, "Target folder not found or read-only")
 			return
 		}
+		effectiveOwner = normalizeOwnerID(folder.OwnerID)
 	}
+
+	releaseQuota, qErr := s.reserveUserQuota(r.Context(), ownerID, written)
+	if qErr != nil {
+		if errors.Is(qErr, errQuotaExceeded) {
+			jsonError(w, http.StatusRequestEntityTooLarge, "Storage quota exceeded")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Quota check failed")
+		return
+	}
+	defer releaseQuota()
 
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{
 		TempPath:      tmpPath,
@@ -1058,6 +1093,7 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 		RetentionDays: retDays,
 		Pinned:        pinned,
 		FolderID:      folderID,
+		OwnerID:       effectiveOwner,
 	})
 	if err != nil {
 		s.logger.Error("finalize upload failed", "error", err)

@@ -139,7 +139,10 @@ export interface AdminStats {
     max_video_bytes: number;
     max_file_bytes: number;
     chunk_size_bytes: number;
+    quota_bytes?: number;
+    quota_used_bytes?: number;
   };
+  scope?: 'global' | 'personal';
   system: {
     cpu_percent: number;
     cpu_cores: number;
@@ -169,12 +172,63 @@ export interface TrafficBucket {
   oci_bytes: number;
 }
 
+export interface UserProfile {
+  id: string;
+  username: string;
+  role: 'admin' | 'user';
+  quota_bytes: number;
+}
+
+export interface MultiUserInfo {
+  enabled: boolean;
+  registration_mode: 'closed' | 'invite' | 'open';
+}
+
+export interface MultiUserSettings extends MultiUserInfo {
+  default_user_quota_bytes: number;
+}
+
+export interface UserItem extends UserProfile {
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+  used_bytes?: number;
+  file_count?: number;
+}
+
+export interface InviteItem {
+  id: string;
+  code: string;
+  role: 'admin' | 'user';
+  quota_bytes: number;
+  created_by: string;
+  used_by?: string;
+  expires_at?: string;
+  used_at?: string;
+  created_at: string;
+}
+
+export interface FolderShareItem {
+  folder_id: string;
+  folder_name?: string;
+  user_id: string;
+  username?: string;
+  owner_id?: string;
+  owner_name?: string;
+  permission: 'view' | 'edit';
+  granted_by: string;
+  created_at: string;
+  file_count?: number;
+}
+
 export interface AnalyticsResponse {
+  scope?: 'global' | 'personal';
   range: string;
   series: TrafficBucket[];
   top: FileItem[];
   storage: AdminStats['storage'];
-  system: AdminStats['system'];
+  system?: AdminStats['system'];
+  totals?: { views: number; downloads: number; uploads: number };
   note: string;
 }
 
@@ -328,18 +382,115 @@ export const api = {
     return res.text();
   },
   async me() {
-    const res = await request<{ authenticated: boolean; csrf_token?: string }>('/api/auth/me');
+    const res = await request<{
+      authenticated: boolean;
+      csrf_token?: string;
+      user?: UserProfile;
+      multi_user?: MultiUserInfo;
+    }>('/api/auth/me');
     if (res.csrf_token) csrfToken = res.csrf_token;
     return res;
   },
-  async login(password: string) {
-    const res = await request<{ authenticated: boolean; csrf_token?: string }>('/api/auth/login', {
+  async login(password: string, username = '') {
+    const res = await request<{
+      authenticated: boolean;
+      csrf_token?: string;
+      user?: UserProfile;
+      multi_user?: MultiUserInfo;
+    }>('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(username ? { username, password } : { password }),
     });
     if (res.csrf_token) csrfToken = res.csrf_token;
     return res;
+  },
+  async register(username: string, password: string, inviteCode = '') {
+    const res = await request<{
+      authenticated: boolean;
+      csrf_token?: string;
+      user?: UserProfile;
+    }>('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, invite_code: inviteCode }),
+    });
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
+  },
+  async changePassword(current_password: string, new_password: string) {
+    const res = await request<{ updated: boolean; csrf_token?: string }>('/api/account/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password, new_password }),
+    });
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
+  },
+  getMultiUserSettings() {
+    return request<MultiUserSettings>('/api/admin/multiuser');
+  },
+  updateMultiUserSettings(body: MultiUserSettings) {
+    return request<MultiUserSettings>('/api/admin/multiuser', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  listUsers() {
+    return request<{ users: UserItem[] }>('/api/admin/users');
+  },
+  createUser(body: { username: string; password: string; role: 'admin' | 'user'; quota_bytes: number }) {
+    return request<UserItem>('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  updateUser(id: string, body: { role?: 'admin' | 'user'; quota_bytes?: number; disabled?: boolean; password?: string }) {
+    return request<UserItem>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  deleteUser(id: string) {
+    return request<{ deleted: boolean; files_purged: number }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  listInvites() {
+    return request<{ invites: InviteItem[] }>('/api/admin/invites');
+  },
+  createInvite(body: { role?: 'admin' | 'user'; quota_bytes?: number; expires_hours?: number }) {
+    return request<InviteItem>('/api/admin/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  deleteInvite(id: string) {
+    return request<{ deleted: boolean }>(`/api/admin/invites/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  listFolderShares(folderId: string) {
+    return request<{ shares: FolderShareItem[] }>(`/api/admin/folders/${encodeURIComponent(folderId)}/shares`);
+  },
+  upsertFolderShare(folderId: string, username: string, permission: 'view' | 'edit') {
+    return request<{ shares: FolderShareItem[] }>(`/api/admin/folders/${encodeURIComponent(folderId)}/shares`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, permission }),
+    });
+  },
+  deleteFolderShare(folderId: string, userId: string) {
+    return request<{ revoked: boolean }>(`/api/admin/folders/${encodeURIComponent(folderId)}/shares/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+  },
+  listSharedFolders() {
+    return request<{ folders: FolderShareItem[] }>('/api/admin/shared-folders');
   },
   async logout(everywhere = false) {
     const res = await request<{ authenticated: boolean }>('/api/auth/logout' + (everywhere ? '?everywhere=1' : ''), { method: 'POST' });

@@ -15,9 +15,10 @@
     Pencil,
     Plus,
     Trash2,
+    Users,
     X,
   } from 'lucide-svelte';
-  import { api, type ShareLinkItem } from '../lib/api';
+  import { api, type FolderShareItem, type ShareLinkItem } from '../lib/api';
   import { copyToClipboard, formatDate } from '../lib/utils';
 
   let {
@@ -27,6 +28,7 @@
     visibility = 'public',
     effectivePrivate = false,
     directUrl = '',
+    multiUserEnabled = false,
     onVisibilityChanged,
     onClose,
     onToast,
@@ -37,6 +39,7 @@
     visibility?: 'public' | 'private';
     effectivePrivate?: boolean;
     directUrl?: string;
+    multiUserEnabled?: boolean;
     onVisibilityChanged: (next: 'public' | 'private') => void;
     onClose: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
@@ -46,6 +49,12 @@
   let savingVis = $state(false);
   let shares = $state<ShareLinkItem[]>([]);
   let loading = $state(true);
+
+  // User-to-user folder shares (multi-user mode only)
+  let userShares = $state<FolderShareItem[]>([]);
+  let shareUsername = $state('');
+  let sharePerm = $state<'view' | 'edit'>('view');
+  let savingUserShare = $state(false);
 
   // Create form (simple by default, advanced collapsible)
   let showAdvanced = $state(false);
@@ -78,10 +87,40 @@
     try {
       const res = await api.listShares({ target_type: targetType, target_id: targetId });
       shares = res.shares;
+      if (targetType === 'folder' && multiUserEnabled) {
+        const uRes = await api.listFolderShares(targetId);
+        userShares = uRes.shares;
+      }
     } catch (e) {
       onToast(e instanceof Error ? e.message : 'Failed to load share links', 'err');
     } finally {
       loading = false;
+    }
+  }
+
+  async function addUserShare(e: SubmitEvent) {
+    e.preventDefault();
+    if (!shareUsername.trim() || savingUserShare) return;
+    savingUserShare = true;
+    try {
+      const res = await api.upsertFolderShare(targetId, shareUsername.trim(), sharePerm);
+      userShares = res.shares;
+      shareUsername = '';
+      onToast('Folder access granted');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to share folder', 'err');
+    } finally {
+      savingUserShare = false;
+    }
+  }
+
+  async function revokeUserShare(userId: string) {
+    try {
+      await api.deleteFolderShare(targetId, userId);
+      userShares = userShares.filter((s) => s.user_id !== userId);
+      onToast('Access revoked');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to revoke access', 'err');
     }
   }
 
@@ -410,6 +449,52 @@
       </form>
 
       <!-- Existing Share Links -->
+      {#if targetType === 'folder' && multiUserEnabled}
+        <div class="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
+          <div class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+            <Users class="h-3.5 w-3.5" /> Share with users
+          </div>
+          <form onsubmit={addUserShare} class="flex flex-wrap gap-1.5">
+            <input
+              type="text"
+              bind:value={shareUsername}
+              placeholder="Username..."
+              class="h-8 flex-1 min-w-[120px] rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+            />
+            <select bind:value={sharePerm} class="h-8 rounded-md border border-border bg-card px-2 text-xs">
+              <option value="view">View</option>
+              <option value="edit">Edit</option>
+            </select>
+            <button
+              type="submit"
+              disabled={savingUserShare || !shareUsername.trim()}
+              class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              Grant
+            </button>
+          </form>
+          {#if userShares.length > 0}
+            <div class="divide-y divide-border rounded-md border border-border bg-card">
+              {#each userShares as us (us.user_id)}
+                <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="truncate font-medium">{us.username || us.user_id}</span>
+                    <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground uppercase">{us.permission}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onclick={() => revokeUserShare(us.user_id)}
+                    class="shrink-0 text-[11px] text-destructive hover:underline cursor-pointer"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
       <div class="space-y-2">
         <div class="flex items-center justify-between text-[11px] text-muted-foreground px-0.5">
           <span class="font-medium uppercase tracking-wider">Active &amp; Past Links ({shares.length})</span>

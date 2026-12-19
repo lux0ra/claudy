@@ -63,9 +63,16 @@ func cleanLabel(raw string, maxLen int) (string, error) {
 // --- Folders ---
 
 func (d *DB) CreateFolder(ctx context.Context, name, parentID string) (FolderRecord, error) {
+	return d.CreateFolderForOwner(ctx, DefaultAdminID, name, parentID)
+}
+
+func (d *DB) CreateFolderForOwner(ctx context.Context, ownerID, name, parentID string) (FolderRecord, error) {
 	clean, err := cleanLabel(name, 120)
 	if err != nil {
 		return FolderRecord{}, err
+	}
+	if ownerID == "" {
+		ownerID = DefaultAdminID
 	}
 	parentID = strings.TrimSpace(parentID)
 	if parentID != "" {
@@ -80,17 +87,19 @@ func (d *DB) CreateFolder(ctx context.Context, name, parentID string) (FolderRec
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	_, err = d.sql.ExecContext(ctx, `
-INSERT INTO folders (id, name, parent_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?)`, id, clean, parentID, nowStr, nowStr)
+INSERT INTO folders (id, name, parent_id, owner_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)`, id, clean, parentID, ownerID, nowStr, nowStr)
 	if err != nil {
 		return FolderRecord{}, err
 	}
 	return FolderRecord{
-		ID:        id,
-		Name:      clean,
-		ParentID:  parentID,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         id,
+		Name:       clean,
+		ParentID:   parentID,
+		OwnerID:    ownerID,
+		Visibility: VisibilityPublic,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}, nil
 }
 
@@ -135,8 +144,16 @@ func (d *DB) GetActiveFolder(ctx context.Context, id string) (FolderRecord, erro
 }
 
 func (d *DB) ListFolders(ctx context.Context, parentID string, trashed bool, all bool) ([]FolderRecord, error) {
+	return d.ListFoldersForOwner(ctx, "", parentID, trashed, all)
+}
+
+func (d *DB) ListFoldersForOwner(ctx context.Context, ownerID, parentID string, trashed bool, all bool) ([]FolderRecord, error) {
 	var where []string
 	var args []any
+	if ownerID != "" {
+		where = append(where, `f.owner_id = ?`)
+		args = append(args, ownerID)
+	}
 	if trashed {
 		where = append(where, `f.deleted_at IS NOT NULL`)
 	} else {
@@ -547,23 +564,31 @@ func (d *DB) MoveFilesToFolder(ctx context.Context, fileIDs []string, folderID s
 // --- Tags ---
 
 func (d *DB) ListTags(ctx context.Context, q string) ([]TagRecord, error) {
+	return d.ListTagsForOwner(ctx, "", q)
+}
+
+func (d *DB) ListTagsForOwner(ctx context.Context, ownerID, q string) ([]TagRecord, error) {
 	q = strings.TrimSpace(q)
-	var rows *sql.Rows
-	var err error
-	if q != "" {
-		rows, err = d.readSQL.QueryContext(ctx, `
-SELECT t.id, t.name, t.color, t.created_at,
-       (SELECT COUNT(1) FROM file_tags ft JOIN files f ON f.id = ft.file_id WHERE ft.tag_id = t.id AND f.deleted_at IS NULL)
-FROM tags t
-WHERE t.name LIKE ?
-ORDER BY LOWER(t.name) ASC`, "%"+q+"%")
-	} else {
-		rows, err = d.readSQL.QueryContext(ctx, `
-SELECT t.id, t.name, t.color, t.created_at,
-       (SELECT COUNT(1) FROM file_tags ft JOIN files f ON f.id = ft.file_id WHERE ft.tag_id = t.id AND f.deleted_at IS NULL)
-FROM tags t
-ORDER BY LOWER(t.name) ASC`)
+	var where []string
+	var args []any
+	if ownerID != "" {
+		where = append(where, `t.owner_id = ?`)
+		args = append(args, ownerID)
 	}
+	if q != "" {
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+		where = append(where, `t.name LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+esc+"%")
+	}
+	query := `
+SELECT t.id, t.owner_id, t.name, t.color, t.created_at,
+       (SELECT COUNT(1) FROM file_tags ft JOIN files f ON f.id = ft.file_id WHERE ft.tag_id = t.id AND f.deleted_at IS NULL)
+FROM tags t`
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	query += ` ORDER BY LOWER(t.name) ASC`
+	rows, err := d.readSQL.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +597,7 @@ ORDER BY LOWER(t.name) ASC`)
 	for rows.Next() {
 		var t TagRecord
 		var created string
-		if err := rows.Scan(&t.ID, &t.Name, &t.Color, &created, &t.FileCount); err != nil {
+		if err := rows.Scan(&t.ID, &t.OwnerID, &t.Name, &t.Color, &created, &t.FileCount); err != nil {
 			return nil, err
 		}
 		t.CreatedAt, _ = parseRFC3339Fast(created)
@@ -581,10 +606,32 @@ ORDER BY LOWER(t.name) ASC`)
 	return out, rows.Err()
 }
 
+func (d *DB) GetTag(ctx context.Context, id string) (TagRecord, error) {
+	var t TagRecord
+	var created string
+	err := d.readSQL.QueryRowContext(ctx, `SELECT id, owner_id, name, color, created_at FROM tags WHERE id = ?`, id).
+		Scan(&t.ID, &t.OwnerID, &t.Name, &t.Color, &created)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return TagRecord{}, ErrNotFound
+		}
+		return TagRecord{}, err
+	}
+	t.CreatedAt, _ = parseRFC3339Fast(created)
+	return t, nil
+}
+
 func (d *DB) CreateTag(ctx context.Context, name, color string) (TagRecord, error) {
+	return d.CreateTagForOwner(ctx, DefaultAdminID, name, color)
+}
+
+func (d *DB) CreateTagForOwner(ctx context.Context, ownerID, name, color string) (TagRecord, error) {
 	clean, err := cleanLabel(name, 48)
 	if err != nil {
 		return TagRecord{}, err
+	}
+	if ownerID == "" {
+		ownerID = DefaultAdminID
 	}
 	color = strings.ToLower(strings.TrimSpace(color))
 	if _, ok := allowedTagColors[color]; !ok {
@@ -595,14 +642,14 @@ func (d *DB) CreateTag(ctx context.Context, name, color string) (TagRecord, erro
 		return TagRecord{}, err
 	}
 	now := time.Now().UTC()
-	_, err = d.sql.ExecContext(ctx, `INSERT INTO tags (id, name, color, created_at) VALUES (?, ?, ?, ?)`, id, clean, color, now.Format(time.RFC3339))
+	_, err = d.sql.ExecContext(ctx, `INSERT INTO tags (id, owner_id, name, color, created_at) VALUES (?, ?, ?, ?, ?)`, id, ownerID, clean, color, now.Format(time.RFC3339))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return TagRecord{}, ErrTagExists
 		}
 		return TagRecord{}, err
 	}
-	return TagRecord{ID: id, Name: clean, Color: color, CreatedAt: now}, nil
+	return TagRecord{ID: id, OwnerID: ownerID, Name: clean, Color: color, CreatedAt: now}, nil
 }
 
 func (d *DB) UpdateTag(ctx context.Context, id string, name, color *string) (TagRecord, error) {
@@ -962,7 +1009,17 @@ WHERE deleted_at IS NOT NULL AND trash_purge_at IS NOT NULL AND trash_purge_at <
 
 // ListAllTrashedFileIDs returns IDs of all trashed files (for Empty Trash).
 func (d *DB) ListAllTrashedFileIDs(ctx context.Context) ([]string, error) {
-	rows, err := d.readSQL.QueryContext(ctx, `SELECT id FROM files WHERE deleted_at IS NOT NULL`)
+	return d.ListTrashedFileIDsByOwner(ctx, "")
+}
+
+func (d *DB) ListTrashedFileIDsByOwner(ctx context.Context, ownerID string) ([]string, error) {
+	q := `SELECT id FROM files WHERE deleted_at IS NOT NULL`
+	var args []any
+	if ownerID != "" {
+		q += ` AND owner_id = ?`
+		args = append(args, ownerID)
+	}
+	rows, err := d.readSQL.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -979,6 +1036,14 @@ func (d *DB) ListAllTrashedFileIDs(ctx context.Context) ([]string, error) {
 }
 
 func (d *DB) DeleteAllTrashedFolders(ctx context.Context) error {
+	return d.DeleteTrashedFoldersByOwner(ctx, "")
+}
+
+func (d *DB) DeleteTrashedFoldersByOwner(ctx context.Context, ownerID string) error {
+	if ownerID != "" {
+		_, err := d.sql.ExecContext(ctx, `DELETE FROM folders WHERE deleted_at IS NOT NULL AND owner_id = ?`, ownerID)
+		return err
+	}
 	_, err := d.sql.ExecContext(ctx, `DELETE FROM folders WHERE deleted_at IS NOT NULL`)
 	return err
 }

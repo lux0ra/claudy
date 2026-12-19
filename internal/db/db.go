@@ -69,6 +69,7 @@ type FolderRecord struct {
 
 type TagRecord struct {
 	ID        string    `json:"id"`
+	OwnerID   string    `json:"owner_id,omitempty"`
 	Name      string    `json:"name"`
 	Color     string    `json:"color,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -95,6 +96,7 @@ type UploadSession struct {
 	RetentionDays int       `json:"retention_days"`
 	Pinned        bool      `json:"pinned"`
 	FolderID      string    `json:"folder_id,omitempty"`
+	OwnerID       string    `json:"owner_id,omitempty"`
 	TempPath      string    `json:"-"`
 	OwnerHash     string    `json:"-"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -103,6 +105,7 @@ type UploadSession struct {
 
 type APIToken struct {
 	ID         string     `json:"id"`
+	OwnerID    string     `json:"owner_id,omitempty"`
 	Name       string     `json:"name"`
 	TokenHash  string     `json:"-"`
 	Prefix     string     `json:"prefix"`
@@ -126,6 +129,7 @@ type TrafficBucket struct {
 }
 
 type ListFilter struct {
+	OwnerID      string // when set, restricts results to files owned by this user
 	Query        string
 	Kind         string // "all", "image", "video", "audio", "text", "code", "pdf", "archive", "file", "note"
 	StorageType  string // "", "all", "local", "oci"
@@ -549,6 +553,68 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_files_visibility ON files(visibility, deleted_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_folders_visibility ON folders(visibility, deleted_at)`,
 	}},
+	{version: 8, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			password_hash TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'user',
+			quota_bytes INTEGER NOT NULL DEFAULT 0,
+			disabled INTEGER NOT NULL DEFAULT 0,
+			session_epoch TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS invites (
+			id TEXT PRIMARY KEY,
+			code TEXT NOT NULL UNIQUE,
+			role TEXT NOT NULL DEFAULT 'user',
+			quota_bytes INTEGER NOT NULL DEFAULT 0,
+			created_by TEXT NOT NULL,
+			used_by TEXT NOT NULL DEFAULT '',
+			expires_at TEXT,
+			used_at TEXT,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS folder_shares (
+			folder_id TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			permission TEXT NOT NULL DEFAULT 'view',
+			granted_by TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (folder_id, user_id),
+			FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE CASCADE,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		)`,
+		`ALTER TABLE api_tokens ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'`,
+		`ALTER TABLE upload_sessions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'`,
+		`CREATE TABLE IF NOT EXISTS tags_v8 (
+			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
+			name TEXT NOT NULL COLLATE NOCASE,
+			color TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			UNIQUE(owner_id, name)
+		)`,
+		`INSERT INTO tags_v8 (id, owner_id, name, color, created_at)
+		 SELECT id, 'admin', name, color, created_at FROM tags`,
+		`DROP TABLE tags`,
+		`ALTER TABLE tags_v8 RENAME TO tags`,
+		`UPDATE files SET owner_id = 'admin' WHERE owner_id = ''`,
+		`UPDATE folders SET owner_id = 'admin' WHERE owner_id = ''`,
+		`UPDATE share_links SET owner_id = 'admin' WHERE owner_id = ''`,
+		`UPDATE api_tokens SET owner_id = 'admin' WHERE owner_id = ''`,
+		`UPDATE upload_sessions SET owner_id = 'admin' WHERE owner_id = ''`,
+		`INSERT OR IGNORE INTO users (id, username, password_hash, role, quota_bytes, disabled, session_epoch, created_at, updated_at)
+		 VALUES ('admin', 'admin', '', 'admin', 0, 0, '', datetime('now'), datetime('now'))`,
+		`CREATE INDEX IF NOT EXISTS idx_tags_owner ON tags(owner_id, name)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_owner_deleted ON files(owner_id, deleted_at, uploaded_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_folders_owner_parent ON folders(owner_id, parent_id, deleted_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_links_owner ON share_links(owner_id, target_type, target_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_id, revoked)`,
+		`CREATE INDEX IF NOT EXISTS idx_folder_shares_user ON folder_shares(user_id, folder_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_upload_sessions_owner ON upload_sessions(owner_id, expires_at)`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -624,7 +690,7 @@ func (d *DB) prepareStmts() error {
 	d.stmtGetByBucketName = prepRead(`SELECT ` + fileCols + ` FROM files WHERE bucket = ? AND filename = ? ORDER BY (deleted_at IS NULL) DESC LIMIT 1`)
 	d.stmtExistsID = prepRead(`SELECT COUNT(1) FROM files WHERE id = ?`)
 	d.stmtFindBlob = prepRead(`SELECT sha256, storage_type, storage_path, bucket, filename, size, created_at FROM blobs WHERE sha256 = ? AND storage_type = ?`)
-	d.stmtFindTokenByHash = prepRead(`SELECT id, name, token_hash, prefix, scopes, created_at, expires_at, last_used_at, revoked FROM api_tokens WHERE token_hash = ?`)
+	d.stmtFindTokenByHash = prepRead(`SELECT id, owner_id, name, token_hash, prefix, scopes, created_at, expires_at, last_used_at, revoked FROM api_tokens WHERE token_hash = ?`)
 	d.stmtListDefault = prepRead(`SELECT ` + fileCols + ` FROM files WHERE deleted_at IS NULL ORDER BY pinned DESC, uploaded_at DESC LIMIT ? OFFSET ?`)
 	d.stmtCountAll = prepRead(`SELECT COUNT(1) FROM files WHERE deleted_at IS NULL`)
 	d.stmtTopFiles = prepRead(`SELECT ` + fileCols + ` FROM files WHERE deleted_at IS NULL ORDER BY (views + downloads) DESC, uploaded_at DESC LIMIT ?`)
@@ -757,6 +823,10 @@ func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error
 	}
 
 	vis := NormalizeVisibility(f.Visibility)
+	ownerID := f.OwnerID
+	if ownerID == "" {
+		ownerID = DefaultAdminID
+	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -766,7 +836,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 		boolToInt(f.Pinned), f.SHA256, f.Width, f.Height, f.DurationMs, f.ThumbPath, f.ThumbSize,
 		f.Language, boolToInt(f.IsNote), f.Views, f.Downloads,
 		f.FolderID, boolToInt(f.Favorite), del, purge, f.PreTrashFolderID,
-		vis, f.OwnerID,
+		vis, ownerID,
 	)
 	if err == nil {
 		err = tx.Commit()
@@ -1183,7 +1253,8 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 	}
 
 	qTrim := strings.TrimSpace(filter.Query)
-	if qTrim == "" &&
+	if filter.OwnerID == "" &&
+		qTrim == "" &&
 		(filter.Kind == "" || filter.Kind == "all") &&
 		(filter.StorageType != "local" && filter.StorageType != "oci") &&
 		filter.FolderID == "" &&
@@ -1224,6 +1295,10 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 		conds = append(conds, `deleted_at IS NOT NULL`)
 	} else {
 		conds = append(conds, `deleted_at IS NULL`)
+	}
+	if filter.OwnerID != "" {
+		conds = append(conds, `owner_id = ?`)
+		args = append(args, filter.OwnerID)
 	}
 
 	if qTrim != "" {
@@ -1529,11 +1604,15 @@ func (d *DB) UploadCapacity(ctx context.Context, owner string) (bool, error) {
 }
 
 func (d *DB) CreateUploadSession(ctx context.Context, s UploadSession) error {
+	ownerID := s.OwnerID
+	if ownerID == "" {
+		ownerID = DefaultAdminID
+	}
 	_, err := d.sql.ExecContext(ctx, `
-INSERT INTO upload_sessions (id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, temp_path, owner_hash, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO upload_sessions (id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, owner_id, temp_path, owner_hash, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.OriginalName, s.TotalSize, s.UploadedBytes, s.ChunkSize, s.StorageTarget,
-		s.RetentionDays, boolToInt(s.Pinned), s.FolderID, s.TempPath, s.OwnerHash,
+		s.RetentionDays, boolToInt(s.Pinned), s.FolderID, ownerID, s.TempPath, s.OwnerHash,
 		s.CreatedAt.UTC().Format(time.RFC3339), s.ExpiresAt.UTC().Format(time.RFC3339),
 	)
 	if err == nil {
@@ -1547,10 +1626,10 @@ func (d *DB) GetUploadSession(ctx context.Context, id string) (UploadSession, er
 	var pinned int
 	var created, expires string
 	err := d.readSQL.QueryRowContext(ctx, `
-SELECT id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, temp_path, owner_hash, created_at, expires_at
+SELECT id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, owner_id, temp_path, owner_hash, created_at, expires_at
 FROM upload_sessions WHERE id = ?`, id).Scan(
 		&s.ID, &s.OriginalName, &s.TotalSize, &s.UploadedBytes, &s.ChunkSize, &s.StorageTarget,
-		&s.RetentionDays, &pinned, &s.FolderID, &s.TempPath, &s.OwnerHash, &created, &expires,
+		&s.RetentionDays, &pinned, &s.FolderID, &s.OwnerID, &s.TempPath, &s.OwnerHash, &created, &expires,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1641,10 +1720,14 @@ func insertToken(ctx context.Context, q executor, t APIToken) error {
 	if t.ExpiresAt != nil {
 		exp = sql.NullString{String: t.ExpiresAt.UTC().Format(time.RFC3339), Valid: true}
 	}
+	ownerID := t.OwnerID
+	if ownerID == "" {
+		ownerID = DefaultAdminID
+	}
 	_, err := q.ExecContext(ctx, `
-INSERT INTO api_tokens (id, name, token_hash, prefix, scopes, created_at, expires_at, revoked)
-VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-		t.ID, t.Name, t.TokenHash, t.Prefix, t.Scopes, t.CreatedAt.UTC().Format(time.RFC3339), exp)
+INSERT INTO api_tokens (id, owner_id, name, token_hash, prefix, scopes, created_at, expires_at, revoked)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		t.ID, ownerID, t.Name, t.TokenHash, t.Prefix, t.Scopes, t.CreatedAt.UTC().Format(time.RFC3339), exp)
 	return err
 }
 
@@ -1654,7 +1737,7 @@ func (d *DB) FindAPITokenByHash(ctx context.Context, hash string) (APIToken, err
 	var exp, lastUsed sql.NullString
 	var revoked int
 	err := d.stmtFindTokenByHash.QueryRowContext(ctx, hash).Scan(
-		&t.ID, &t.Name, &t.TokenHash, &t.Prefix, &t.Scopes, &created, &exp, &lastUsed, &revoked,
+		&t.ID, &t.OwnerID, &t.Name, &t.TokenHash, &t.Prefix, &t.Scopes, &created, &exp, &lastUsed, &revoked,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1684,9 +1767,18 @@ func (d *DB) TouchAPIToken(ctx context.Context, id string) {
 }
 
 func (d *DB) ListAPITokens(ctx context.Context) ([]APIToken, error) {
-	rows, err := d.readSQL.QueryContext(ctx, `
-SELECT id, name, token_hash, prefix, scopes, created_at, expires_at, last_used_at, revoked
-FROM api_tokens ORDER BY created_at DESC`)
+	return d.ListAPITokensByOwner(ctx, "")
+}
+
+func (d *DB) ListAPITokensByOwner(ctx context.Context, ownerID string) ([]APIToken, error) {
+	q := `SELECT id, owner_id, name, token_hash, prefix, scopes, created_at, expires_at, last_used_at, revoked FROM api_tokens`
+	var args []any
+	if ownerID != "" {
+		q += ` WHERE owner_id = ?`
+		args = append(args, ownerID)
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := d.readSQL.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1697,7 +1789,7 @@ FROM api_tokens ORDER BY created_at DESC`)
 		var created string
 		var exp, lastUsed sql.NullString
 		var revoked int
-		if err := rows.Scan(&t.ID, &t.Name, &t.TokenHash, &t.Prefix, &t.Scopes, &created, &exp, &lastUsed, &revoked); err != nil {
+		if err := rows.Scan(&t.ID, &t.OwnerID, &t.Name, &t.TokenHash, &t.Prefix, &t.Scopes, &created, &exp, &lastUsed, &revoked); err != nil {
 			return nil, err
 		}
 		t.CreatedAt, _ = parseRFC3339Fast(created)
@@ -1715,6 +1807,44 @@ FROM api_tokens ORDER BY created_at DESC`)
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+func (d *DB) RenameAPITokenForOwner(ctx context.Context, id, ownerID, name string) error {
+	var (
+		res sql.Result
+		err error
+	)
+	if ownerID != "" {
+		res, err = d.sql.ExecContext(ctx, `UPDATE api_tokens SET name = ? WHERE id = ? AND owner_id = ?`, name, id, ownerID)
+	} else {
+		res, err = d.sql.ExecContext(ctx, `UPDATE api_tokens SET name = ? WHERE id = ?`, name, id)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (d *DB) RevokeAPITokenForOwner(ctx context.Context, id, ownerID string) error {
+	var (
+		res sql.Result
+		err error
+	)
+	if ownerID != "" {
+		res, err = d.sql.ExecContext(ctx, `UPDATE api_tokens SET revoked = 1 WHERE id = ? AND owner_id = ?`, id, ownerID)
+	} else {
+		res, err = d.sql.ExecContext(ctx, `UPDATE api_tokens SET revoked = 1 WHERE id = ?`, id)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (d *DB) RenameAPIToken(ctx context.Context, id, name string) error {

@@ -2,6 +2,18 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.0] — 2026-12-19
+
+### Added
+- **Optional Multi-user Mode (SQLite migration v8)**:
+  - Toggleable Multi-user mode in **Settings → Multi-user & Accounts** (disabled by default; when disabled, single-user login and UI stay identical to v2.5.1 while non-admin accounts and data remain preserved and private).
+  - Individual accounts (`admin` and `user` roles) with Argon2id password hashing, per-user sessions (`session_epoch`), personal API upload tokens, and registration modes (`Closed`, `Invite only`, `Open`).
+  - Admin user management: create accounts, edit role/quota, reset passwords, disable accounts (immediately revoking sessions and API tokens), manage single-use invites, and safe account deletion (deduplication-aware blob cleanup + last-admin protection).
+  - Strict per-user data isolation (`owner_id`) across files, folders, per-user tags, favorites, trash, notes, share links, API tokens, search, ZIP downloads, bulk actions, direct/legacy routes, and personal analytics/stats. All pre-existing data migrates automatically to the initial `admin` account with zero URL or storage-path changes.
+  - Per-user storage quotas with atomic reservation across concurrent and resumable uploads (accounting for active files, Trash, and in-flight upload sessions).
+  - User-to-user folder sharing (`view` / `edit` permissions + instant revocation) integrated directly into the **Share** modal, with a compact **Shared with me** section in Folders.
+  - Personal **Account** settings (profile, quota bar, self-service password change, personal API tokens, and Logout everywhere) while hiding global server/cloud/backup/update controls from non-admin users.
+
 ## [2.5.1] — 2026-12-19
 
 ### Fixed

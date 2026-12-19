@@ -14,12 +14,31 @@ import (
 // --- Folders ---
 
 func (s *Server) handleAdminListFolders(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	q := r.URL.Query()
 	parentID := strings.TrimSpace(q.Get("parent_id"))
 	trashed := q.Get("trashed") == "1" || q.Get("trashed") == "true"
 	all := q.Get("all") == "1" || q.Get("all") == "true"
 
-	folders, err := s.db.ListFolders(r.Context(), parentID, trashed, all)
+	ownerFilter := u.ID
+	var sharedPerm string
+	if parentID != "" && !trashed {
+		f, perm, can := s.canAccessFolder(r.Context(), u.ID, parentID, false)
+		if !can {
+			jsonError(w, http.StatusNotFound, "Folder not found")
+			return
+		}
+		if perm != "owner" {
+			ownerFilter = normalizeOwnerID(f.OwnerID)
+			sharedPerm = perm
+		}
+	}
+
+	folders, err := s.db.ListFoldersForOwner(r.Context(), ownerFilter, parentID, trashed, all)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to list folders")
 		return
@@ -27,17 +46,36 @@ func (s *Server) handleAdminListFolders(w http.ResponseWriter, r *http.Request) 
 	var breadcrumbs []db.FolderRecord
 	if parentID != "" && !trashed {
 		breadcrumbs, _ = s.db.GetFolderBreadcrumbs(r.Context(), parentID)
+		// For shared folders, trim breadcrumbs to only folders the user can access.
+		if sharedPerm != "" && len(breadcrumbs) > 0 {
+			filtered := make([]db.FolderRecord, 0, len(breadcrumbs))
+			for _, bc := range breadcrumbs {
+				if _, _, can := s.canAccessFolder(r.Context(), u.ID, bc.ID, false); can {
+					filtered = append(filtered, bc)
+				}
+			}
+			breadcrumbs = filtered
+		}
 	}
 	if breadcrumbs == nil {
 		breadcrumbs = []db.FolderRecord{}
 	}
-	jsonReply(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"folders":     folders,
 		"breadcrumbs": breadcrumbs,
-	})
+	}
+	if sharedPerm != "" {
+		resp["shared_permission"] = sharedPerm
+	}
+	jsonReply(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	var body struct {
 		Name     string `json:"name"`
 		ParentID string `json:"parent_id"`
@@ -46,7 +84,16 @@ func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	folder, err := s.db.CreateFolder(r.Context(), body.Name, body.ParentID)
+	ownerID := u.ID
+	if parentID := strings.TrimSpace(body.ParentID); parentID != "" {
+		parent, _, can := s.canAccessFolder(r.Context(), u.ID, parentID, true)
+		if !can || parent.DeletedAt != nil {
+			jsonError(w, http.StatusNotFound, "Parent folder not found")
+			return
+		}
+		ownerID = normalizeOwnerID(parent.OwnerID)
+	}
+	folder, err := s.db.CreateFolderForOwner(r.Context(), ownerID, body.Name, body.ParentID)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrInvalidName):
@@ -62,7 +109,17 @@ func (s *Server) handleAdminCreateFolder(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	curFolder, perm, can := s.canAccessFolder(r.Context(), u.ID, id, true)
+	if !can || curFolder.DeletedAt != nil {
+		jsonError(w, http.StatusNotFound, "Folder not found")
+		return
+	}
 	var body struct {
 		Name       *string `json:"name"`
 		ParentID   *string `json:"parent_id"`
@@ -71,6 +128,18 @@ func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request)
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+	// Only the folder owner may change visibility or move to a different parent.
+	if perm != "owner" && (body.Visibility != nil || body.ParentID != nil) {
+		jsonError(w, http.StatusForbidden, "Only the folder owner can move or change visibility")
+		return
+	}
+	if body.ParentID != nil && strings.TrimSpace(*body.ParentID) != "" {
+		dest, err := s.db.GetActiveFolder(r.Context(), strings.TrimSpace(*body.ParentID))
+		if err != nil || normalizeOwnerID(dest.OwnerID) != u.ID {
+			jsonError(w, http.StatusNotFound, "Destination folder not found")
+			return
+		}
 	}
 
 	if body.Name == nil && body.ParentID == nil && body.Visibility == nil {
@@ -101,6 +170,11 @@ func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
 	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
 
@@ -111,6 +185,10 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	if normalizeOwnerID(folder.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "Folder not found")
 		return
 	}
 
@@ -172,7 +250,17 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminRestoreFolder(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	folder, err := s.db.GetFolder(r.Context(), id)
+	if err != nil || normalizeOwnerID(folder.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "Folder not found")
+		return
+	}
 	fileIDs, err := s.db.RestoreFolder(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, db.ErrFolderNotFound) {
@@ -195,7 +283,12 @@ func (s *Server) handleAdminRestoreFolder(w http.ResponseWriter, r *http.Request
 // --- Tags ---
 
 func (s *Server) handleAdminListTags(w http.ResponseWriter, r *http.Request) {
-	tags, err := s.db.ListTags(r.Context(), r.URL.Query().Get("q"))
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	tags, err := s.db.ListTagsForOwner(r.Context(), u.ID, r.URL.Query().Get("q"))
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to list tags")
 		return
@@ -204,6 +297,11 @@ func (s *Server) handleAdminListTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminCreateTag(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	var body struct {
 		Name  string `json:"name"`
 		Color string `json:"color"`
@@ -212,7 +310,7 @@ func (s *Server) handleAdminCreateTag(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	tag, err := s.db.CreateTag(r.Context(), body.Name, body.Color)
+	tag, err := s.db.CreateTagForOwner(r.Context(), u.ID, body.Name, body.Color)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrInvalidName), errors.Is(err, db.ErrInvalidColor):
@@ -228,7 +326,17 @@ func (s *Server) handleAdminCreateTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminUpdateTag(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	existing, err := s.db.GetTag(r.Context(), id)
+	if err != nil || normalizeOwnerID(existing.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "Tag not found")
+		return
+	}
 	var body struct {
 		Name  *string `json:"name"`
 		Color *string `json:"color"`
@@ -255,7 +363,17 @@ func (s *Server) handleAdminUpdateTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminDeleteTag(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	existing, err := s.db.GetTag(r.Context(), id)
+	if err != nil || normalizeOwnerID(existing.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "Tag not found")
+		return
+	}
 	if err := s.db.DeleteTag(r.Context(), id); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			jsonError(w, http.StatusNotFound, "Tag not found")
@@ -290,7 +408,17 @@ func (s *Server) handleAdminUpdateTrashSettings(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleAdminRestoreFile(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	existing, err := s.db.GetByID(r.Context(), id)
+	if err != nil || normalizeOwnerID(existing.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "File not found in trash")
+		return
+	}
 	n, err := s.db.RestoreFiles(r.Context(), []string{id})
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to restore file")
@@ -314,7 +442,12 @@ func (s *Server) handleAdminRestoreFile(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.db.ListAllTrashedFileIDs(r.Context())
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	ids, err := s.db.ListTrashedFileIDsByOwner(r.Context(), u.ID)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to list trashed files")
 		return
@@ -328,7 +461,7 @@ func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, rec := range recs {
-			if rec.DeletedAt == nil {
+			if rec.DeletedAt == nil || normalizeOwnerID(rec.OwnerID) != u.ID {
 				continue
 			}
 			if err := s.deleteFileRecordAndBlob(r, rec); err == nil {
@@ -336,6 +469,6 @@ func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	_ = s.db.DeleteAllTrashedFolders(r.Context())
+	_ = s.db.DeleteTrashedFoldersByOwner(r.Context(), u.ID)
 	jsonReply(w, http.StatusOK, map[string]any{"purged": purged})
 }

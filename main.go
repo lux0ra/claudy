@@ -432,6 +432,12 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	} else if cfg.AdminPasswordHash == "" && settings["admin_password_hash"] != "" {
 		cfg.AdminPasswordHash = settings["admin_password_hash"]
 	}
+	if err := database.EnsureDefaultAdmin(ctx, cfg.AdminPasswordHash); err != nil {
+		return fmt.Errorf("ensure default admin: %w", err)
+	}
+	if desired != "" && desired != previous {
+		_ = database.SyncDefaultAdminPasswordHash(ctx, desired)
+	}
 	// Persisted UI settings take precedence over template defaults in .env (unless OCI_DISABLED explicitly locks local mode).
 	if os.Getenv("OCI_DISABLED") == "" && settings["storage_mode"] != "" {
 		cfg.StorageMode = settings["storage_mode"]

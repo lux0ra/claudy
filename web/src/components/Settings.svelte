@@ -1,16 +1,25 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { Check, Cloud, Copy, Database, Download, ExternalLink, HardDrive, KeyRound, LogOut, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-svelte';
-  import { api, type APIToken, type BackupInfo, type StorageSettings, type TrashSettings, type UpdateMode, type UpdateStatus } from '../lib/api';
+  import { api, type APIToken, type BackupInfo, type StorageSettings, type TrashSettings, type UpdateMode, type UpdateStatus, type UserProfile } from '../lib/api';
   import { copyToClipboard, formatBytes, formatDate } from '../lib/utils';
+  import UsersSettings from './UsersSettings.svelte';
 
   let {
+    currentUser = null,
+    quotaUsedBytes = 0,
     onToast,
     onLogoutAll,
+    onMultiUserChanged,
   }: {
+    currentUser?: UserProfile | null;
+    quotaUsedBytes?: number;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
     onLogoutAll?: () => void;
+    onMultiUserChanged?: (enabled: boolean, mode: 'closed' | 'invite' | 'open') => void;
   } = $props();
+
+  const isAdmin = $derived(!currentUser || currentUser.role === 'admin');
 
   const UPDATE_MODES: Array<{ value: UpdateMode; label: string; desc: string }> = [
     { value: 'manual', label: 'Manual', desc: 'Check and install updates manually' },
@@ -57,6 +66,11 @@
 
   async function load() {
     try {
+      if (!isAdmin) {
+        const tRes = await api.listTokens();
+        tokens = tRes.tokens;
+        return;
+      }
       const [tRes, bRes, sRes, uRes, trRes] = await Promise.all([
         api.listTokens(),
         api.listBackups(),
@@ -287,10 +301,16 @@
 <div class="space-y-6">
   <div>
     <h1 class="text-sm font-semibold">Settings</h1>
-    <p class="text-xs text-muted-foreground">Updates, storage, access tokens, backups, and session security</p>
+    <p class="text-xs text-muted-foreground">
+      {isAdmin ? 'Updates, storage, accounts, access tokens, backups, and session security' : 'Account, personal upload tokens, and session security'}
+    </p>
   </div>
 
-  <!-- Group 1: System & Updates -->
+  <!-- Account & Multi-user -->
+  <UsersSettings {currentUser} {quotaUsedBytes} {onToast} {onMultiUserChanged} />
+
+  <!-- Group 1: System & Updates (Admin only) -->
+  {#if isAdmin}
   <div class="space-y-2.5">
     <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">System &amp; Updates</h2>
   <!-- Software Update -->
@@ -693,6 +713,7 @@
   </div>
 
   <!-- Group 3: Access & Integrations -->
+  {/if}
   <div class="space-y-3">
     <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">Access &amp; Integrations</h2>
   <!-- API Tokens -->
@@ -756,12 +777,12 @@
       {:else}
         {#each tokens as t (t.id)}
           <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="font-medium">{t.name}</span>
-                <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{t.prefix}...</code>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="font-medium break-all">{t.name}</span>
+                <code class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{t.prefix}...</code>
                 {#if t.revoked}
-                  <span class="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">Revoked</span>
+                  <span class="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">Revoked</span>
                 {/if}
               </div>
               <p class="text-[11px] text-muted-foreground">
@@ -813,8 +834,9 @@
 
   <!-- Group 4: Backups & Security -->
   <div class="space-y-3">
-    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">Backups &amp; Security</h2>
-  <!-- SQLite Backups -->
+    <h2 class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">{isAdmin ? 'Backups & Security' : 'Security'}</h2>
+  <!-- SQLite Backups (Admin only) -->
+  {#if isAdmin}
   <section class="rounded-lg border border-border bg-card p-4 space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 text-xs font-medium">
@@ -851,6 +873,7 @@
       {/if}
     </div>
   </section>
+  {/if}
 
   <!-- Danger Zone / Session Security -->
   {#if onLogoutAll}

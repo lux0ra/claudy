@@ -54,6 +54,7 @@ Claudy gives you a private, self-hosted home for screenshots, screen recordings,
 - **Upload from anywhere** — drag-and-drop in the web dashboard, clipboard paste (`Cmd/Ctrl + V`), resumable chunked uploads for large files, or direct API uploads from MacShot, OBS Studio, ShareX, and CLI tools.
 - **Built-in Markdown & code pastes** — write or upload `.md` notes with a live Split editor, GitHub Flavored Markdown tables and task lists, syntax highlighting, and lazy-loaded Mermaid diagrams and KaTeX math.
 - **Organize and protect your data** — virtual nested folders with drag-and-drop, tags with optional palette colors, Favorites, Trash with configurable soft-delete retention and restore, combined search/filters with backend pagination, pinning against auto-expiry, streaming ZIP downloads, SHA-256 deduplication, and daily verified SQLite backups.
+- **Optional multi-user mode** — enable isolated user accounts (`admin` / `user` roles), invite or open registration, atomic per-user storage quotas, personal API tokens & analytics, and user-to-user folder sharing (`view` / `edit`), while keeping single-user mode unchanged when disabled.
 - **Practical security defaults** — `Argon2id` password hashing (`32 MiB`, `t=3`, `p=1`) with concurrency and rate limits, an independent 32-byte `SessionSecret` stored outside SQLite backups, `HttpOnly` `SameSite=Strict` cookies, CSRF protection, and scoped SHA-256 API tokens.
 
 <details>

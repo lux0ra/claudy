@@ -90,8 +90,7 @@ func (s *Server) requireSameOrigin(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !s.auth.IsAdminRequest(r) {
-			jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		if _, ok := s.mustAdmin(w, r, false); !ok {
 			return
 		}
 		next(w, r)
@@ -101,16 +100,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requireAdminCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !s.isSameOrigin(r) {
-			jsonError(w, http.StatusForbidden, "Cross-origin request rejected")
-			return
-		}
-		if !s.auth.IsAdminRequest(r) {
-			jsonError(w, http.StatusUnauthorized, "Unauthorized")
-			return
-		}
-		if !s.auth.ValidateCSRF(r) {
-			jsonError(w, http.StatusForbidden, "Invalid or missing CSRF token")
+		if _, ok := s.mustAdmin(w, r, true); !ok {
 			return
 		}
 		next(w, r)
@@ -161,17 +151,54 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var body struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	ok, needsRehash, err := s.auth.CheckAdminPasswordContext(r.Context(), body.Password)
+
+	muCfg := s.db.GetMultiUserSettings(r.Context())
+	uname := strings.TrimSpace(body.Username)
+	var user db.UserRecord
+	var ok, needsRehash bool
+	var err error
+
+	if uname == "" || strings.EqualFold(uname, "admin") {
+		if u, uErr := s.db.GetUserByID(r.Context(), db.DefaultAdminID); uErr == nil {
+			user = u
+		} else {
+			user = db.UserRecord{ID: db.DefaultAdminID, Username: "admin", Role: db.RoleAdmin}
+		}
+		if user.Disabled {
+			jsonError(w, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		if user.PasswordHash != "" {
+			ok, needsRehash, err = s.auth.VerifyPasswordHashContext(r.Context(), user.PasswordHash, body.Password)
+		}
+		if !ok && err == nil {
+			ok, needsRehash, err = s.auth.CheckAdminPasswordContext(r.Context(), body.Password)
+		}
+	} else {
+		u, uErr := s.db.GetUserByUsername(r.Context(), uname)
+		if uErr != nil || u.Disabled {
+			jsonError(w, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		if u.Role != db.RoleAdmin && !muCfg.Enabled {
+			jsonError(w, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		user = u
+		ok, needsRehash, err = s.auth.VerifyPasswordHashContext(r.Context(), user.PasswordHash, body.Password)
+	}
+
 	if err != nil {
 		if errors.Is(err, auth.ErrHashBusy) {
 			w.Header().Set("Retry-After", "2")
-			s.logger.Warn("admin login rejected: hashing concurrency limit reached", "ip", ip)
+			s.logger.Warn("login rejected: hashing concurrency limit reached", "ip", ip)
 			jsonError(w, http.StatusTooManyRequests, "Authentication server busy, please retry")
 			return
 		}
@@ -179,45 +206,76 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		s.logger.Warn("admin login failed", "ip", ip)
+		s.logger.Warn("login failed", "ip", ip, "username", uname)
 		jsonError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
 	if needsRehash {
 		if newHash, hashErr := s.auth.HashPassword(r.Context(), body.Password); hashErr == nil {
-			if dbErr := s.db.SetSetting(r.Context(), "admin_password_hash", newHash); dbErr == nil {
-				s.auth.UpdatePasswordHash(newHash)
-				s.logger.Info("admin password hash migrated to argon2id")
+			if user.ID == db.DefaultAdminID {
+				if dbErr := s.db.SetSetting(r.Context(), "admin_password_hash", newHash); dbErr == nil {
+					s.auth.UpdatePasswordHash(newHash)
+					_ = s.db.SyncDefaultAdminPasswordHash(r.Context(), newHash)
+					s.logger.Info("admin password hash migrated to argon2id")
+				}
 			} else {
-				s.logger.Warn("failed persisting migrated argon2id hash", "error", dbErr)
+				if newEp, upErr := s.db.UpdateUserPassword(r.Context(), user.ID, newHash); upErr == nil {
+					user.SessionEpoch = newEp
+				}
 			}
-		} else {
-			s.logger.Warn("failed computing migrated argon2id hash", "error", hashErr)
 		}
 	}
-	csrfToken, err := s.auth.IssueSession(w)
+
+	var csrfToken string
+	if user.ID == db.DefaultAdminID && (!muCfg.Enabled || user.SessionEpoch == "") {
+		csrfToken, err = s.auth.IssueSession(w)
+	} else {
+		csrfToken, err = s.auth.IssueUserSession(w, user.ID, user.SessionEpoch)
+	}
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Could not issue session")
 		return
 	}
-	s.logger.Info("admin login succeeded", "ip", ip)
+	s.logger.Info("login succeeded", "ip", ip, "user_id", user.ID, "role", user.Role)
 	jsonReply(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"csrf_token":    csrfToken,
+		"user": map[string]any{
+			"id":          user.ID,
+			"username":    user.Username,
+			"role":        user.Role,
+			"quota_bytes": user.QuotaBytes,
+		},
+		"multi_user": map[string]any{
+			"enabled":           muCfg.Enabled,
+			"registration_mode": muCfg.RegistrationMode,
+		},
 	})
 }
 
 func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	all := r.URL.Query().Get("everywhere") == "1"
-	active := s.auth.IsAdminRequest(r)
-	if (active || all) && !s.auth.ValidateCSRF(r) {
-		jsonError(w, http.StatusForbidden, "Invalid or missing CSRF token")
-		return
+	u, _, active := s.currentUser(r)
+	if active || all {
+		if _, csrfOK := s.auth.ValidateUserCSRF(r, s.userLookup(r.Context())); !csrfOK {
+			jsonError(w, http.StatusForbidden, "Invalid or missing CSRF token")
+			return
+		}
 	}
 	if active {
-		if err := s.auth.Revoke(r, all, s.db.SetSetting); err != nil {
-			jsonError(w, 500, "Failed to revoke session")
-			return
+		if all {
+			if _, err := s.db.RotateUserSessionEpoch(r.Context(), u.ID); err != nil {
+				jsonError(w, 500, "Failed to revoke sessions")
+				return
+			}
+			if u.ID == db.DefaultAdminID {
+				_ = s.auth.Revoke(r, true, s.db.SetSetting)
+			}
+		} else {
+			if err := s.auth.RevokeCurrentCookie(r, s.db.SetSetting); err != nil {
+				jsonError(w, 500, "Failed to revoke session")
+				return
+			}
 		}
 	}
 	s.auth.ClearSession(w)
@@ -226,14 +284,29 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	csrfToken, ok := s.auth.ValidateSession(r)
+	muCfg := s.db.GetMultiUserSettings(r.Context())
+	muInfo := map[string]any{
+		"enabled":           muCfg.Enabled,
+		"registration_mode": muCfg.RegistrationMode,
+	}
+	u, csrfToken, ok := s.currentUser(r)
 	if !ok {
-		jsonReply(w, http.StatusOK, map[string]any{"authenticated": false})
+		jsonReply(w, http.StatusOK, map[string]any{
+			"authenticated": false,
+			"multi_user":    muInfo,
+		})
 		return
 	}
 	jsonReply(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"csrf_token":    csrfToken,
+		"user": map[string]any{
+			"id":          u.ID,
+			"username":    u.Username,
+			"role":        u.Role,
+			"quota_bytes": u.QuotaBytes,
+		},
+		"multi_user": muInfo,
 	})
 }
 
@@ -300,11 +373,30 @@ func (s *Server) handleAdminRehashPassword(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	minSize, _ := strconv.ParseInt(q.Get("min_size"), 10, 64)
 	maxSize, _ := strconv.ParseInt(q.Get("max_size"), 10, 64)
+	folderID := strings.TrimSpace(q.Get("folder_id"))
+	trashedOnly := q.Get("trashed") == "1" || q.Get("trashed") == "true"
+
+	ownerFilter := u.ID
+	if folderID != "" && folderID != "root" && !trashedOnly {
+		f, perm, can := s.canAccessFolder(r.Context(), u.ID, folderID, false)
+		if !can {
+			jsonError(w, http.StatusNotFound, "Folder not found")
+			return
+		}
+		if perm != "owner" {
+			ownerFilter = normalizeOwnerID(f.OwnerID)
+		}
+	}
 
 	var tagIDs []string
 	if rawTag := strings.TrimSpace(q.Get("tag")); rawTag != "" {
@@ -316,14 +408,15 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	files, total, err := s.db.ListFiles(r.Context(), db.ListFilter{
+		OwnerID:      ownerFilter,
 		Query:        q.Get("q"),
 		Kind:         q.Get("kind"),
 		StorageType:  q.Get("storage"),
-		FolderID:     strings.TrimSpace(q.Get("folder_id")),
+		FolderID:     folderID,
 		TagIDs:       tagIDs,
 		FavoriteOnly: q.Get("favorite") == "1" || q.Get("favorite") == "true",
 		PinnedOnly:   q.Get("pinned") == "1" || q.Get("pinned") == "true",
-		TrashedOnly:  q.Get("trashed") == "1" || q.Get("trashed") == "true",
+		TrashedOnly:  trashedOnly,
 		DateFrom:     q.Get("date_from"),
 		DateTo:       q.Get("date_to"),
 		MinSize:      minSize,
@@ -372,16 +465,32 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminUpload(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
 	if !s.uploadLimit.Allow(ip) {
 		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 		return
 	}
-	s.processUpload(w, r)
+	s.processUpload(w, r, u.ID)
 }
 
 func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
+	existingRec, err := s.db.GetByID(r.Context(), id)
+	if err != nil || !s.canAccessFile(r.Context(), u.ID, existingRec, true) {
+		jsonError(w, http.StatusNotFound, "File not found")
+		return
+	}
+	isOwner := normalizeOwnerID(existingRec.OwnerID) == u.ID
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	var body struct {
 		OriginalName  *string  `json:"original_name"`
@@ -396,6 +505,24 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+	if !isOwner && (body.Visibility != nil || body.FolderID != nil || body.TagIDs != nil) {
+		jsonError(w, http.StatusForbidden, "Only the file owner can change visibility, folder, or tags")
+		return
+	}
+	if body.FolderID != nil && strings.TrimSpace(*body.FolderID) != "" {
+		dest, err := s.db.GetActiveFolder(r.Context(), strings.TrimSpace(*body.FolderID))
+		if err != nil || normalizeOwnerID(dest.OwnerID) != u.ID {
+			jsonError(w, http.StatusNotFound, "Target folder not found")
+			return
+		}
+	}
+	for _, tid := range body.TagIDs {
+		t, err := s.db.GetTag(r.Context(), tid)
+		if err != nil || normalizeOwnerID(t.OwnerID) != u.ID {
+			jsonError(w, http.StatusNotFound, "Tag not found")
+			return
+		}
 	}
 
 	var cleanName *string
@@ -511,6 +638,11 @@ func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) err
 	return cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec)
 }
 func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
 	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
 	rec, err := s.db.GetByID(r.Context(), id)
@@ -520,6 +652,14 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	if !s.canAccessFile(r.Context(), u.ID, rec, true) {
+		jsonError(w, http.StatusNotFound, "File not found")
+		return
+	}
+	if permanent && normalizeOwnerID(rec.OwnerID) != u.ID {
+		jsonError(w, http.StatusForbidden, "Only the file owner can permanently delete files")
 		return
 	}
 	ts := s.db.GetTrashSettings(r.Context())
@@ -601,6 +741,10 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	if u, _, ok := s.currentUser(r); !ok || normalizeOwnerID(rec.OwnerID) != u.ID {
+		jsonError(w, http.StatusNotFound, "File not found")
 		return
 	}
 	defer s.db.LockRecord(rec)()
@@ -765,6 +909,11 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/admin/files/bulk — Bulk delete, permanent_delete, restore, move_folder, favorite, tags, pin, unpin, or retention.
 func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var body struct {
 		Action        string   `json:"action"`
@@ -781,6 +930,40 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 	if len(body.IDs) > 200 {
 		jsonError(w, http.StatusBadRequest, "Maximum 200 items per bulk action")
 		return
+	}
+
+	allRecs, err := s.db.GetByIDs(r.Context(), body.IDs)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Database error")
+		return
+	}
+	ownedIDs := make([]string, 0, len(allRecs))
+	recs := make([]db.FileRecord, 0, len(allRecs))
+	for _, rec := range allRecs {
+		if normalizeOwnerID(rec.OwnerID) == u.ID {
+			ownedIDs = append(ownedIDs, rec.ID)
+			recs = append(recs, rec)
+		}
+	}
+	if len(ownedIDs) == 0 {
+		jsonError(w, http.StatusNotFound, "No matching files found")
+		return
+	}
+	body.IDs = ownedIDs
+
+	if body.Action == "move_folder" && strings.TrimSpace(body.FolderID) != "" {
+		dest, err := s.db.GetActiveFolder(r.Context(), strings.TrimSpace(body.FolderID))
+		if err != nil || normalizeOwnerID(dest.OwnerID) != u.ID {
+			jsonError(w, http.StatusNotFound, "Target folder not found")
+			return
+		}
+	}
+	if (body.Action == "add_tag" || body.Action == "remove_tag") && body.TagID != "" {
+		t, err := s.db.GetTag(r.Context(), body.TagID)
+		if err != nil || normalizeOwnerID(t.OwnerID) != u.ID {
+			jsonError(w, http.StatusNotFound, "Tag not found")
+			return
+		}
 	}
 
 	switch body.Action {
@@ -858,12 +1041,6 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recs, err := s.db.GetByIDs(r.Context(), body.IDs)
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "Database error")
-		return
-	}
-
 	ts := s.db.GetTrashSettings(r.Context())
 	affected := 0
 	for _, rec := range recs {
@@ -934,10 +1111,15 @@ func (s *Server) zipDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Header.Set(auth.CSRFHeaderName, r.PostForm.Get("csrf"))
 	}
-	s.requireAdminCSRF(s.handleAdminZipFiles)(w, r)
+	s.requireUserCSRF(s.handleAdminZipFiles)(w, r)
 }
 
 func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 	var body struct {
 		IDs []string `json:"ids"`
@@ -972,8 +1154,8 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, rec := range recs {
-		if rec.DeletedAt != nil {
-			jsonError(w, http.StatusNotFound, "Some selected files are in trash")
+		if rec.DeletedAt != nil || !s.canAccessFile(r.Context(), u.ID, rec, false) {
+			jsonError(w, http.StatusNotFound, "Some selected files are unavailable")
 			return
 		}
 	}
@@ -1146,6 +1328,23 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	releaseQuota, qErr := s.reserveUserQuota(r.Context(), u.ID, int64(len(raw)))
+	if qErr != nil {
+		s.local.RemoveTempFile(tmpPath)
+		if errors.Is(qErr, errQuotaExceeded) {
+			jsonError(w, http.StatusRequestEntityTooLarge, "Storage quota exceeded")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, "Quota check failed")
+		return
+	}
+	defer releaseQuota()
+
 	kind := "text"
 	if lang != "plaintext" {
 		kind = "code"
@@ -1165,6 +1364,7 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 		UseLocal:      true,
 		RetentionDays: retDays,
 		Pinned:        body.Pinned,
+		OwnerID:       u.ID,
 		Language:      lang,
 		IsNote:        true,
 	})
@@ -1226,7 +1426,12 @@ func langToExt(lang string) string {
 // --- API Tokens Management ---
 
 func (s *Server) handleAdminListTokens(w http.ResponseWriter, r *http.Request) {
-	tokens, err := s.db.ListAPITokens(r.Context())
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	tokens, err := s.db.ListAPITokensByOwner(r.Context(), u.ID)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to list tokens")
 		return
@@ -1235,6 +1440,11 @@ func (s *Server) handleAdminListTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminCreateToken(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var body struct {
 		Name       string `json:"name"`
@@ -1273,6 +1483,7 @@ func (s *Server) handleAdminCreateToken(w http.ResponseWriter, r *http.Request) 
 	}
 	tok := db.APIToken{
 		ID:        id,
+		OwnerID:   u.ID,
 		Name:      name,
 		TokenHash: hash,
 		Prefix:    prefix,
@@ -1292,6 +1503,11 @@ func (s *Server) handleAdminCreateToken(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminRenameToken(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var body struct {
@@ -1301,7 +1517,7 @@ func (s *Server) handleAdminRenameToken(w http.ResponseWriter, r *http.Request) 
 		jsonError(w, http.StatusBadRequest, "Name required")
 		return
 	}
-	if err := s.db.RenameAPIToken(r.Context(), id, strings.TrimSpace(body.Name)); err != nil {
+	if err := s.db.RenameAPITokenForOwner(r.Context(), id, u.ID, strings.TrimSpace(body.Name)); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			jsonError(w, http.StatusNotFound, "Token not found")
 			return
@@ -1313,8 +1529,13 @@ func (s *Server) handleAdminRenameToken(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminRevokeToken(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 	id := r.PathValue("id")
-	if err := s.db.RevokeAPIToken(r.Context(), id); err != nil {
+	if err := s.db.RevokeAPITokenForOwner(r.Context(), id, u.ID); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			jsonError(w, http.StatusNotFound, "Token not found")
 			return
@@ -1328,11 +1549,72 @@ func (s *Server) handleAdminRevokeToken(w http.ResponseWriter, r *http.Request) 
 // --- Stats, Analytics & Backups ---
 
 func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
-	usage, err := s.db.StorageUsage(r.Context())
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	isAdmin := u.Role == db.RoleAdmin
+
+	var usage db.StorageUsage
+	var err error
+	if isAdmin {
+		usage, err = s.db.StorageUsage(r.Context())
+	} else {
+		usage, err = s.db.GetUserStorageUsage(r.Context(), u.ID)
+	}
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to read storage usage")
 		return
 	}
+
+	quotaUsed, _ := s.db.GetUserQuotaUsedBytes(r.Context(), u.ID)
+	storageMap := map[string]any{
+		"local_bytes":          usage.LocalBytes,
+		"local_physical_bytes": usage.LocalPhysicalBytes,
+		"local_count":          usage.LocalCount,
+		"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
+		"min_free_disk":        s.cfg.MinFreeDiskBytes,
+		"oci_bytes":            usage.OCIBytes,
+		"oci_physical_bytes":   usage.OCIPhysicalBytes,
+		"oci_count":            usage.OCICount,
+		"oci_enabled":          s.getObject() != nil,
+		"oci_lifecycle_warn":   isAdmin && s.ociLifecycleWarn.Load(),
+		"total_bytes":          usage.TotalBytes,
+		"total_physical_bytes": usage.TotalPhysicalBytes,
+		"total_count":          usage.TotalCount,
+		"thumb_bytes":          usage.ThumbBytes,
+		"pinned_bytes":         usage.PinnedBytes,
+		"pinned_count":         usage.PinnedCount,
+		"expiring_soon_bytes":  usage.ExpiringSoonBytes,
+		"expiring_soon_count":  usage.ExpiringSoonCount,
+		"trash_bytes":          usage.TrashBytes,
+		"trash_count":          usage.TrashCount,
+		"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
+		"favorites_count":      usage.FavoritesCount,
+		"temp_upload_bytes":    usage.TempUploadBytes,
+		"by_kind":              usage.ByKind,
+		"by_kind_bytes":        usage.ByKindBytes,
+		"retention_days":       s.configSnapshot().RetentionDays,
+		"max_image_bytes":      s.cfg.MaxImageSizeBytes,
+		"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
+		"max_file_bytes":       s.cfg.MaxFileSizeBytes,
+		"chunk_size_bytes":     s.cfg.UploadChunkSizeBytes,
+		"quota_bytes":          u.QuotaBytes,
+		"quota_used_bytes":     quotaUsed,
+	}
+
+	if !isAdmin {
+		jsonReply(w, http.StatusOK, map[string]any{
+			"scope":          "personal",
+			"storage":        storageMap,
+			"system":         map[string]any{},
+			"alert":          nil,
+			"active_uploads": 0,
+		})
+		return
+	}
+
 	sys := s.stats.Snapshot()
 	var alert any
 	var activeUploads int64
@@ -1342,38 +1624,8 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonReply(w, http.StatusOK, map[string]any{
-		"storage": map[string]any{
-			"local_bytes":          usage.LocalBytes,
-			"local_physical_bytes": usage.LocalPhysicalBytes,
-			"local_count":          usage.LocalCount,
-			"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
-			"min_free_disk":        s.cfg.MinFreeDiskBytes,
-			"oci_bytes":            usage.OCIBytes,
-			"oci_physical_bytes":   usage.OCIPhysicalBytes,
-			"oci_count":            usage.OCICount,
-			"oci_enabled":          s.getObject() != nil,
-			"oci_lifecycle_warn":   s.ociLifecycleWarn.Load(),
-			"total_bytes":          usage.TotalBytes,
-			"total_physical_bytes": usage.TotalPhysicalBytes,
-			"total_count":          usage.TotalCount,
-			"thumb_bytes":          usage.ThumbBytes,
-			"pinned_bytes":         usage.PinnedBytes,
-			"pinned_count":         usage.PinnedCount,
-			"expiring_soon_bytes":  usage.ExpiringSoonBytes,
-			"expiring_soon_count":  usage.ExpiringSoonCount,
-			"trash_bytes":          usage.TrashBytes,
-			"trash_count":          usage.TrashCount,
-			"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
-			"favorites_count":      usage.FavoritesCount,
-			"temp_upload_bytes":    usage.TempUploadBytes,
-			"by_kind":              usage.ByKind,
-			"by_kind_bytes":        usage.ByKindBytes,
-			"retention_days":       s.configSnapshot().RetentionDays,
-			"max_image_bytes":      s.cfg.MaxImageSizeBytes,
-			"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
-			"max_file_bytes":       s.cfg.MaxFileSizeBytes,
-			"chunk_size_bytes":     s.cfg.UploadChunkSizeBytes,
-		},
+		"scope":          "global",
+		"storage":        storageMap,
 		"system":         sys,
 		"alert":          alert,
 		"active_uploads": activeUploads,
@@ -1381,10 +1633,39 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	rng := r.URL.Query().Get("range")
+	if u.Role != db.RoleAdmin {
+		topRecs, _ := s.db.GetUserTopFiles(r.Context(), u.ID, 10)
+		topDTOs := make([]fileDTO, 0, len(topRecs))
+		for _, f := range topRecs {
+			topDTOs = append(topDTOs, s.toDTO(f))
+		}
+		usage, _ := s.db.GetUserStorageUsage(r.Context(), u.ID)
+		views, downloads, uploads, _ := s.db.GetUserAnalyticsTotals(r.Context(), u.ID)
+		jsonReply(w, http.StatusOK, map[string]any{
+			"scope":   "personal",
+			"range":   rng,
+			"series":  []db.TrafficBucket{},
+			"top":     topDTOs,
+			"storage": usage,
+			"totals": map[string]any{
+				"views":     views,
+				"downloads": downloads,
+				"uploads":   uploads,
+			},
+			"note": "Personal file statistics for your account.",
+		})
+		return
+	}
+
 	if s.analytics != nil {
 		s.analytics.FlushIfDue(r.Context())
 	}
-	rng := r.URL.Query().Get("range")
 	dur := 24 * time.Hour
 	switch rng {
 	case "7d":
@@ -1405,6 +1686,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 	usage, _ := s.db.StorageUsage(r.Context())
 	jsonReply(w, http.StatusOK, map[string]any{
+		"scope":   "global",
 		"range":   rng,
 		"series":  series,
 		"top":     topDTOs,
