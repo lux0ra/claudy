@@ -310,6 +310,16 @@ func TestR7AbortAfterHeaders(t *testing.T) {
 type listingBackend struct{ storage.ObjectBackend }
 
 func (b listingBackend) Destination(bucket string) string { return bucket }
+func (b listingBackend) ListPages(ctx context.Context, bucket string, fn func([]storage.OCIObjectInfo) error) error {
+	items, err := b.ListAll(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	if len(items) > 0 {
+		return fn(items)
+	}
+	return nil
+}
 func (b listingBackend) ListAll(ctx context.Context, bucket string) ([]storage.OCIObjectInfo, error) {
 	if bucket == "videos" {
 		return nil, io.ErrUnexpectedEOF

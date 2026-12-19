@@ -579,6 +579,14 @@ func (d *DB) Backup(ctx context.Context, destPath string) error {
 		return err
 	}
 	// Verify integrity of the backup file
+	if err := VerifyBackupFile(ctx, path); err != nil {
+		return err
+	}
+	return os.Link(path, destPath)
+}
+
+// VerifyBackupFile opens a SQLite snapshot read-only and verifies PRAGMA integrity_check.
+func VerifyBackupFile(ctx context.Context, path string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -596,10 +604,7 @@ func (d *DB) Backup(ctx context.Context, destPath string) error {
 	if strings.ToLower(res) != "ok" {
 		return fmt.Errorf("backup integrity check failed: %s", res)
 	}
-	if err = verifyDB.Close(); err != nil {
-		return err
-	}
-	return os.Link(path, destPath)
+	return verifyDB.Close()
 }
 
 const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads`
@@ -1397,6 +1402,26 @@ FROM upload_sessions WHERE expires_at <= ? ORDER BY expires_at LIMIT 100`, now.U
 		s.CreatedAt, _ = parseRFC3339Fast(created)
 		s.ExpiresAt, _ = parseRFC3339Fast(expires)
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ActiveUploadTempNames returns the basenames of temp files currently referenced by upload_sessions.
+func (d *DB) ActiveUploadTempNames(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := d.readSQL.QueryContext(ctx, `SELECT temp_path FROM upload_sessions WHERE temp_path != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]struct{})
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if base := filepath.Base(p); base != "" && base != "." {
+			out[base] = struct{}{}
+		}
 	}
 	return out, rows.Err()
 }

@@ -38,8 +38,15 @@ go mod tidy
 go vet ./...
 go test -race ./...
 
-echo "==> Cross-compiling Claudy binary for linux/${ARCH} (CGO_ENABLED=0)..."
-CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "$BIN_NAME" .
+VERSION="${DEPLOY_VERSION:-$(git describe --tags --exact-match 2>/dev/null | sed 's/^v//' || tr -d '[:space:]' < VERSION)}"
+COMMIT="${DEPLOY_COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || echo dev)}"
+LDFLAGS="-s -w -X macshot-go/internal/config.Version=${VERSION} -X macshot-go/internal/config.Commit=${COMMIT}"
+if [ -n "${CLAUDY_RELEASE_PUBLIC_KEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X macshot-go/internal/updater.ReleasePublicKeyBase64=${CLAUDY_RELEASE_PUBLIC_KEY}"
+fi
+
+echo "==> Cross-compiling Claudy v${VERSION} (${COMMIT}) binary for linux/${ARCH} (CGO_ENABLED=0)..."
+CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -ldflags="${LDFLAGS}" -o "$BIN_NAME" .
 
 echo "==> Uploading binary to ${SSH_USER}@${HOST}:${REMOTE_DIR}..."
 ssh -i "$KEY" "${SSH_USER}@${HOST}" "mkdir -p ${REMOTE_DIR}/data/files ${REMOTE_DIR}/data/backups ${REMOTE_DIR}/backups && chmod 700 ${REMOTE_DIR} ${REMOTE_DIR}/data ${REMOTE_DIR}/backups"
@@ -68,6 +75,10 @@ fi
 chmod 700 "${BIN_NAME}.new"
 if [ -f "$DB_FILE" ]; then
   DB_PATH="$DB_FILE" "./${BIN_NAME}.new" --backup "backups/db.${TS}.db"
+  if [ ! -s "backups/db.${TS}.db" ]; then
+    echo "ERROR: Pre-deploy SQLite backup missing or empty; aborting update"
+    exit 1
+  fi
 fi
 
 mv -f "${BIN_NAME}.new" "$BIN_NAME"
@@ -92,8 +103,13 @@ sudo journalctl -u "$SERVICE_NAME" -n 30 --no-pager || true
 sudo systemctl stop "$SERVICE_NAME" || { echo "Cannot safely restore a live database"; exit 1; }
 if [ -f "backups/db.${TS}.db" ]; then
   staged=$(mktemp "${DB_FILE}.restore.XXXXXXXX")
-  cp "backups/db.${TS}.db" "$staged"
-  if [ -f "$DB_FILE" ]; then ln "$DB_FILE" "${staged}.failed"; fi
+  cp -p "backups/db.${TS}.db" "$staged"
+  if [ -f "$DB_FILE" ]; then
+    chmod --reference="$DB_FILE" "$staged" 2>/dev/null || chmod 600 "$staged"
+    ln "$DB_FILE" "${staged}.failed"
+  else
+    chmod 600 "$staged"
+  fi
   for suffix in -wal -shm; do
     if [ -f "${DB_FILE}${suffix}" ]; then
       mv "${DB_FILE}${suffix}" "${staged}.failed${suffix}"

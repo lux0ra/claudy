@@ -212,7 +212,9 @@ func (s *S3Storage) ProviderPreset() string                                   { 
 func (s *S3Storage) Region() string                                           { return s.cfg.Region }
 func (s *S3Storage) Endpoint() string                                         { return s.baseEndpoint }
 func (s *S3Storage) Namespace() string                                        { return "" }
-func (s *S3Storage) HasLifecycleDeleteRules(_ context.Context, _ string) bool { return false }
+func (s *S3Storage) HasLifecycleDeleteRules(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
 
 func (s *S3Storage) Destination(bucket string) string {
 	return "s3/" + s.baseEndpoint + "/" + s.cfg.Region + "/" + s.resolveBucket(bucket)
@@ -751,11 +753,19 @@ func (s *S3Storage) ListBuckets(ctx context.Context) ([]OCIBucketInfo, error) {
 }
 
 func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo, error) {
+	var items []OCIObjectInfo
+	err := s.ListPages(ctx, bucket, func(page []OCIObjectInfo) error {
+		items = append(items, page...)
+		return nil
+	})
+	return items, err
+}
+
+func (s *S3Storage) ListPages(ctx context.Context, bucket string, fn func([]OCIObjectInfo) error) error {
 	rawBucket := s.resolveBucket(bucket)
 	if rawBucket == "" {
-		return nil, ErrInvalidPath
+		return ErrInvalidPath
 	}
-	var items []OCIObjectInfo
 	token := ""
 	seen := map[string]bool{}
 	for {
@@ -765,15 +775,15 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 		}
 		resp, err := s.doSignedRequest(ctx, http.MethodGet, rawBucket, "", q, sha256Hex(nil), nil, nil, 0)
 		if err != nil {
-			return items, fmt.Errorf("s3 list objects failed: %w", err)
+			return fmt.Errorf("s3 list objects failed: %w", err)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
 		_ = resp.Body.Close()
 		if readErr != nil || len(body) > 8<<20 {
-			return nil, errors.New("incomplete or oversized S3 listing")
+			return errors.New("incomplete or oversized S3 listing")
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return items, fmt.Errorf("s3 list objects HTTP %d", resp.StatusCode)
+			return fmt.Errorf("s3 list objects HTTP %d", resp.StatusCode)
 		}
 		var parsed struct {
 			XMLName               xml.Name `xml:"ListBucketResult"`
@@ -787,8 +797,9 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 			} `xml:"Contents"`
 		}
 		if err := xml.Unmarshal(body, &parsed); err != nil {
-			return items, err
+			return err
 		}
+		page := make([]OCIObjectInfo, 0, len(parsed.Contents))
 		for _, c := range parsed.Contents {
 			if !IsValidStorageName(c.Key) {
 				continue
@@ -799,7 +810,7 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 					lm = t.UTC()
 				}
 			}
-			items = append(items, OCIObjectInfo{
+			page = append(page, OCIObjectInfo{
 				Bucket:       bucket,
 				Name:         c.Key,
 				Size:         c.Size,
@@ -807,16 +818,21 @@ func (s *S3Storage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo
 				LastModified: lm,
 			})
 		}
+		if len(page) > 0 {
+			if err := fn(page); err != nil {
+				return err
+			}
+		}
 		if !parsed.IsTruncated {
 			break
 		}
 		token = parsed.NextContinuationToken
 		if token == "" || seen[token] {
-			return nil, errors.New("invalid S3 pagination")
+			return errors.New("invalid S3 pagination")
 		}
 		seen[token] = true
 	}
-	return items, nil
+	return nil
 }
 
 func (s *S3Storage) TestBucketAccess(ctx context.Context, bucketName string) OCITestResult {

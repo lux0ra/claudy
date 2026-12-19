@@ -1204,7 +1204,15 @@ func (s *Server) handleAdminListBackups(w http.ResponseWriter, r *http.Request) 
 		jsonError(w, http.StatusInternalServerError, "Failed to list backups")
 		return
 	}
-	jsonReply(w, http.StatusOK, map[string]any{"backups": list})
+	localAt, cloudAt := s.backups.LastTimestamps(r.Context())
+	resp := map[string]any{"backups": list}
+	if !localAt.IsZero() {
+		resp["last_local_at"] = localAt.Format(time.RFC3339)
+	}
+	if !cloudAt.IsZero() {
+		resp["last_cloud_at"] = cloudAt.Format(time.RFC3339)
+	}
+	jsonReply(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminCreateBackup(w http.ResponseWriter, r *http.Request) {

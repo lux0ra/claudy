@@ -24,7 +24,8 @@ func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=60")
 	jsonReply(w, http.StatusOK, map[string]any{
 		"app":            "claudy",
-		"version":        config.Version,
+		"version":        config.CurrentVersion(),
+		"commit":         config.CurrentCommit(),
 		"api_version":    config.APIVersion,
 		"license":        "AGPL-3.0-only",
 		"source_url":     s.cfg.SourceURL,
@@ -508,6 +509,8 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		"routing_videos":         defaultRoute(body.RoutingVideos),
 		"routing_files":          defaultRoute(body.RoutingFiles),
 		"oci_auth_mode":          body.OCI.AuthMode,
+		"oci_config_path":        body.OCI.ConfigPath,
+		"oci_profile":            body.OCI.Profile,
 		"oci_region":             body.OCI.Region,
 		"oci_compartment_ocid":   body.OCI.CompartmentOCID,
 		"oci_screenshots_bucket": body.OCI.ScreenshotsBucket,

@@ -172,7 +172,8 @@ type ObjectBackend interface {
 	Region() string
 	Namespace() string
 	ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo, error)
-	HasLifecycleDeleteRules(ctx context.Context, bucket string) bool
+	ListPages(ctx context.Context, bucket string, fn func([]OCIObjectInfo) error) error
+	HasLifecycleDeleteRules(ctx context.Context, bucket string) (bool, error)
 	TestBucketAccess(ctx context.Context, bucketName string) OCITestResult
 }
 

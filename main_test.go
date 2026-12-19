@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"macshot-go/internal/auth"
@@ -245,5 +247,95 @@ func TestPasswordRotationBeforeServing(t *testing.T) {
 	}
 	if !bytes.Equal(boot("second-password-abc").SessionSecret, current.SessionSecret) {
 		t.Fatal("unexpected session change on restart")
+	}
+}
+
+func TestVersionSingleSourceOfTruth(t *testing.T) {
+	rawVer, err := os.ReadFile("VERSION")
+	if err != nil {
+		t.Fatalf("read VERSION: %v", err)
+	}
+	fileVer := strings.TrimSpace(string(rawVer))
+	if fileVer == "" {
+		t.Fatal("VERSION file is empty")
+	}
+	if config.CurrentVersion() != fileVer {
+		t.Fatalf("config.CurrentVersion() = %q, VERSION file = %q", config.CurrentVersion(), fileVer)
+	}
+	pkgBytes, err := os.ReadFile(filepath.Join("web", "package.json"))
+	if err != nil {
+		t.Fatalf("read web/package.json: %v", err)
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(pkgBytes, &pkg); err != nil {
+		t.Fatalf("parse web/package.json: %v", err)
+	}
+	if pkg.Version != fileVer {
+		t.Fatalf("web/package.json version = %q, VERSION file = %q", pkg.Version, fileVer)
+	}
+}
+
+func TestOCISettingsPersistenceAcrossRestart(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "oci-persist.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	err = d.SaveSettings(t.Context(), map[string]string{
+		"storage_mode":    config.ModeHybrid,
+		"oci_auth_mode":   config.OCIAuthConfig,
+		"oci_config_path": "/var/lib/claudy/oci/config",
+		"oci_profile":     "PROD",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure env vars are unset so persisted values load.
+	t.Setenv("STORAGE_MODE", "")
+	t.Setenv("OCI_DISABLED", "")
+	t.Setenv("OCI_AUTH_MODE", "")
+	t.Setenv("OCI_CONFIG_FILE", "")
+	t.Setenv("OCI_CONFIG_PROFILE", "")
+
+	cfg := config.Config{SessionSecretFromEnv: true, SessionSecret: bytes.Repeat([]byte{9}, 32)}
+	if err := applyPersistedSettings(t.Context(), d, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StorageMode != config.ModeHybrid || cfg.OCIDisabled {
+		t.Fatalf("storage_mode not restored: mode=%q disabled=%v", cfg.StorageMode, cfg.OCIDisabled)
+	}
+	if cfg.OCIAuthMode != config.OCIAuthConfig || cfg.OCIConfigPath != "/var/lib/claudy/oci/config" || cfg.OCIProfile != "PROD" {
+		t.Fatalf("OCI config not restored: auth=%q path=%q profile=%q", cfg.OCIAuthMode, cfg.OCIConfigPath, cfg.OCIProfile)
+	}
+
+	// Explicit env vars must still take precedence.
+	t.Setenv("OCI_CONFIG_FILE", "/etc/oci/override")
+	t.Setenv("OCI_CONFIG_PROFILE", "ENV_PROF")
+	cfgEnv := config.Config{
+		SessionSecretFromEnv: true,
+		SessionSecret:        bytes.Repeat([]byte{9}, 32),
+		OCIConfigPath:        "/etc/oci/override",
+		OCIProfile:           "ENV_PROF",
+	}
+	if err := applyPersistedSettings(t.Context(), d, &cfgEnv); err != nil {
+		t.Fatal(err)
+	}
+	if cfgEnv.OCIConfigPath != "/etc/oci/override" || cfgEnv.OCIProfile != "ENV_PROF" {
+		t.Fatalf("env override lost: path=%q profile=%q", cfgEnv.OCIConfigPath, cfgEnv.OCIProfile)
+	}
+}
+
+func TestSessionSecretValidation(t *testing.T) {
+	t.Setenv("UPLOAD_TOKEN", "")
+	t.Setenv("ADMIN_PASSWORD", "")
+	t.Setenv("ADMIN_PASSWORD_HASH", "")
+	t.Setenv("BASE_URL", "")
+	t.Setenv("SESSION_SECRET", "too-short")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") {
+		t.Fatalf("expected SESSION_SECRET min-length error, got %v", err)
 	}
 }

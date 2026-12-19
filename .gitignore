@@ -26,3 +26,6 @@ web/dist/
 
 # OS files
 .DS_Store
+
+# Local knowledge graph (regenerate with `graphify update .`)
+graphify-out/

@@ -2,6 +2,23 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.2.2] — 2026-12-19
+
+### Added
+- **In-App Software Update System**: Added **Software Update** in Settings with `Manual`, `Notify` (default, 24h check), `Auto Patch`, and `Auto All` modes, release changelog preview, progress bar, and status/error reporting.
+- **Cryptographic Release Verification & Trusted Release Workflow**: Embedded permanent Ed25519 public key, re-verifying `checksums.txt.sig` + SHA-256 + ELF (`linux/amd64`, `linux/arm64`) + `--version` + SQLite backup integrity directly before install. Separated tag-only `.github/workflows/release.yml` (binds binaries, `install.sh`, checksums, and signature to one tag; fails closed if unsigned or key mismatched).
+- **Root-Isolated Systemd Helper & Readiness Gating**: `install.sh` installs a root-only-writable updater helper in `/usr/local/libexec/claudy-updater-<service>` with pinned CLI target paths, exclusive flock, symlink rejection, and ownership/permission preservation on install & rollback. Added `/api/ready` readiness probe and startup gating that pauses mutating requests and background cleanup until post-update verification completes.
+- **Single-Source Versioning & Commit SHA**: Added root `VERSION` file, `--version` flag, `/api/info` `commit` SHA, and SemVer comparison supporting standard releases while keeping compatibility with historical `-hotfix.N` tags.
+
+### Fixed
+- Fixed `/api/info` returning hardcoded `2.2.1` instead of the installed release/hotfix tag.
+- Fixed OCI config persistence (`oci_config_path`, `oci_profile`, `storage_mode`) across restarts while keeping Instance Principal and explicit env precedence.
+- Fixed OCI lifecycle rule checks across all distinct configured buckets (`screenshots`, `videos`, `files`), distinguishing HTTP 404 (no policy) from API/permission errors.
+- Switched OCI/S3 backfill listing to page-by-page streaming (`ListPages`) instead of buffering entire buckets in RAM.
+- Capped stalled `409 Conflict` retries in resumable uploads and enabled safe cleanup of orphaned `resumable-*` temp files not referenced by active DB sessions.
+- Fixed scheduled SQLite backups across frequent restarts using persisted timestamps, and displayed last local vs. cloud backup times separately in Settings.
+- Hardened OBS Lua helper script creation (`umask 077` + `install -m 700` before writing token), enforced 32-byte minimum for `SESSION_SECRET`, and aligned `Caddyfile.example` (`2060MiB`) with backend `2 GiB` multipart uploads.
+
 ## [2.2.1-hotfix.1] — 2026-12-18
 
 - Moved S3 credentials to a mode-0600 file beside SQLite, with migration, WAL cleanup and documented backup and restore.

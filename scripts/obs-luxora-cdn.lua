@@ -56,6 +56,8 @@ local function upload_replay_async(filepath)
     local del_flag = cfg_delete_local and "1" or "0"
 
     local tmp_script = string.format("/tmp/claudy_obs_%d_%d.sh", os.time(), math.random(100000, 999999))
+    -- Pre-create with 0700 under umask 077 so the file is never world-readable when UPLOAD_TOKEN is written.
+    os.execute(string.format("umask 077 && install -m 700 /dev/null %s", shell_quote(tmp_script)))
     local f, err = io.open(tmp_script, "w")
     if not f then
         obs.script_log(obs.LOG_ERROR, "[Claudy] Failed to create helper script: " .. tostring(err))

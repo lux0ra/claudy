@@ -1,11 +1,13 @@
-name: CI & Release Build
+name: CI
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test-and-build:
@@ -38,14 +40,18 @@ jobs:
 
       - name: Build Linux AMD64 & ARM64 static binaries
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o claudy-linux-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o claudy-linux-arm64 .
-          sha256sum claudy-linux-amd64 claudy-linux-arm64 > checksums.txt
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          COMMIT="${GITHUB_SHA::12}"
+          LDFLAGS="-s -w -X macshot-go/internal/config.Version=${VERSION} -X macshot-go/internal/config.Commit=${COMMIT}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-arm64 .
+          sha256sum claudy-linux-amd64 claudy-linux-arm64 install.sh > checksums.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: claudy-binaries
+          name: claudy-ci-binaries
           path: |
             claudy-linux-amd64
             claudy-linux-arm64
+            install.sh
             checksums.txt

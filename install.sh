@@ -6,12 +6,82 @@ set -euo pipefail
 CLAUDY_USER="${CLAUDY_USER:-claudy}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/claudy}"
 DATA_DIR="${DATA_DIR:-/var/lib/claudy}"
+DB_PATH="${DB_PATH:-${DATA_DIR}/claudy.db}"
+BACKUP_DIR="${BACKUP_DIR:-${DATA_DIR}/backups}"
 SERVICE_NAME="${SERVICE_NAME:-claudy}"
-BINARY_SRC="${1:-}"
+BIN_NAME="${BIN_NAME:-claudy}"
+HELPER_DIR="/usr/local/libexec"
+HELPER_BIN="${HELPER_DIR}/claudy-updater-${SERVICE_NAME}"
+SETUP_UPDATER_ONLY=0
+BINARY_SRC=""
+
+for arg in "$@"; do
+  case "$arg" in
+    --setup-updater) SETUP_UPDATER_ONLY=1 ;;
+    *) BINARY_SRC="$arg" ;;
+  esac
+done
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Please run as root (e.g. sudo bash install.sh [path-to-claudy-binary])"
+  echo "Please run as root (e.g. sudo bash install.sh [path-to-claudy-binary] | --setup-updater)"
   exit 1
+fi
+
+install_updater_units() {
+  local state_file="${DATA_DIR}/update-state.json"
+  local trigger_file="${DATA_DIR}/.update-trigger"
+  local src_bin="${INSTALL_DIR}/${BIN_NAME}"
+
+  if [ ! -f "$src_bin" ] || [ -L "$src_bin" ]; then
+    echo "ERROR: ${src_bin} must be a regular binary file before enabling the updater"
+    exit 1
+  fi
+
+  # Install a root-only-writable copy of the helper binary outside any web-user-writable directory.
+  install -d -o root -g root -m 755 "$HELPER_DIR"
+  install -o root -g root -m 755 "$src_bin" "$HELPER_BIN"
+
+  cat > "/etc/systemd/system/${SERVICE_NAME}-update.path" <<PATHUNIT
+[Unit]
+Description=Watch for verified Claudy update trigger (${SERVICE_NAME})
+
+[Path]
+PathExists=${trigger_file}
+Unit=${SERVICE_NAME}-update.service
+
+[Install]
+WantedBy=multi-user.target
+PATHUNIT
+
+  cat > "/etc/systemd/system/${SERVICE_NAME}-update.service" <<UPDUNIT
+[Unit]
+Description=Apply verified Claudy software update (${SERVICE_NAME})
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${HELPER_BIN} --apply-update ${state_file} --apply-service ${SERVICE_NAME} --apply-binary ${INSTALL_DIR}/${BIN_NAME} --apply-db ${DB_PATH} --apply-backup-dir ${BACKUP_DIR} --apply-helper ${HELPER_BIN}
+TimeoutStartSec=120
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UPDUNIT
+
+  systemctl daemon-reload
+  systemctl enable --now "${SERVICE_NAME}-update.path"
+  echo "==> Installed root-isolated systemd update helper: ${HELPER_BIN}"
+  echo "    Unit: ${SERVICE_NAME}-update.path -> ${SERVICE_NAME}-update.service"
+  echo "    Ensure your .env includes:"
+  echo "      UPDATE_SERVICE_NAME=${SERVICE_NAME}"
+  echo "      UPDATE_TRIGGER_FILE=${trigger_file}"
+}
+
+if [ "$SETUP_UPDATER_ONLY" -eq 1 ]; then
+  install_updater_units
+  exit 0
 fi
 
 ARCH="$(uname -m)"
@@ -56,11 +126,16 @@ BACKUP_DIR=${DATA_DIR}/backups
 LOCAL_STORAGE_LIMIT=30GB
 MIN_FREE_DISK=5GB
 RETENTION_DAYS=30
+UPDATE_SERVICE_NAME=${SERVICE_NAME}
+UPDATE_TRIGGER_FILE=${DATA_DIR}/.update-trigger
 EOF
   chmod 600 "${DATA_DIR}/.env"
 fi
 
-chown -R "${CLAUDY_USER}:${CLAUDY_USER}" "$INSTALL_DIR" "$DATA_DIR"
+# Keep INSTALL_DIR and binary root-owned (0755) so the unprivileged web user cannot overwrite it.
+chown -R root:root "$INSTALL_DIR"
+chmod 755 "$INSTALL_DIR" "${INSTALL_DIR}/${BIN_NAME}"
+chown -R "${CLAUDY_USER}:${CLAUDY_USER}" "$DATA_DIR"
 
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT
 [Unit]
@@ -100,6 +175,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
+install_updater_units
 
 echo "==> Waiting for health check..."
 for i in $(seq 1 15); do

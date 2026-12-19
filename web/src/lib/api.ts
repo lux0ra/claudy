@@ -116,9 +116,33 @@ export interface BackupInfo {
   created_at: string;
 }
 
+export type UpdateMode = 'manual' | 'notify' | 'auto_patch' | 'auto_all';
+
+export interface UpdateStatus {
+  current_version: string;
+  available_version?: string;
+  update_available: boolean;
+  mode: UpdateMode;
+  last_check?: string;
+  last_result?: string;
+  last_error?: string;
+  release_notes?: string;
+  release_url?: string;
+  published_at?: string;
+  state: string;
+  progress: number;
+  message?: string;
+  os: string;
+  arch: string;
+  supported: boolean;
+  helper_ready: boolean;
+  signing_key_configured: boolean;
+}
+
 export interface ServerInfo {
   app: string;
   version: string;
+  commit?: string;
   api_version: string;
   license?: string;
   source_url?: string;
@@ -425,7 +449,7 @@ export const api = {
     });
   },
   listBackups() {
-    return request<{ backups: BackupInfo[] }>('/api/admin/backups');
+    return request<{ backups: BackupInfo[]; last_local_at?: string; last_cloud_at?: string }>('/api/admin/backups');
   },
   createBackup() {
     return request<BackupInfo>('/api/admin/backups', { method: 'POST' });
@@ -507,6 +531,26 @@ export const api = {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+  },
+  getUpdateStatus() {
+    return request<UpdateStatus>('/api/admin/update');
+  },
+  setUpdateMode(mode: UpdateMode) {
+    return request<UpdateStatus>('/api/admin/update/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+  },
+  checkForUpdates() {
+    return request<UpdateStatus>('/api/admin/update/check', {
+      method: 'POST',
+    });
+  },
+  installUpdate() {
+    return request<UpdateStatus>('/api/admin/update/install', {
+      method: 'POST',
     });
   },
 
@@ -602,6 +646,7 @@ export const api = {
       sessionId = initRes.id;
       const chunkSize = initRes.chunk_size || 8 * 1024 * 1024;
       let offset = initRes.offset || 0;
+      let stalledConflicts = 0;
 
       while (offset < file.size) {
         if (cancelled) throw new Error('Upload cancelled');
@@ -626,6 +671,14 @@ export const api = {
             });
             if (res.status === 409) {
               const serverOff = Number(res.headers.get('Upload-Offset') || offset);
+              if (serverOff <= offset) {
+                stalledConflicts++;
+                if (stalledConflicts >= 5) {
+                  throw new Error('Upload stalled: server offset did not advance');
+                }
+              } else {
+                stalledConflicts = 0;
+              }
               offset = serverOff;
               break;
             }
@@ -633,11 +686,12 @@ export const api = {
               const err = await res.json().catch(() => ({}));
               throw new Error(err.error || `Chunk failed (${res.status})`);
             }
+            stalledConflicts = 0;
             offset = end;
             emit(offset, file.size);
             break;
           } catch (err) {
-            if (cancelled || attempts >= 3) throw err;
+            if (cancelled || attempts >= 3 || stalledConflicts >= 5) throw err;
             await new Promise((r) => setTimeout(r, 800 * attempts));
           }
         }

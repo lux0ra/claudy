@@ -343,10 +343,19 @@ func (o *OCIStorage) Delete(ctx context.Context, bucket, name string) error {
 }
 
 func (o *OCIStorage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInfo, error) {
-	if o == nil {
-		return nil, errors.New("oci storage not configured")
-	}
 	var items []OCIObjectInfo
+	err := o.ListPages(ctx, bucket, func(page []OCIObjectInfo) error {
+		items = append(items, page...)
+		return nil
+	})
+	return items, err
+}
+
+// ListPages streams object listings page-by-page without buffering the entire bucket in memory.
+func (o *OCIStorage) ListPages(ctx context.Context, bucket string, fn func([]OCIObjectInfo) error) error {
+	if o == nil {
+		return errors.New("oci storage not configured")
+	}
 	var start *string
 	fields := "size,etag,timeCreated"
 
@@ -359,8 +368,9 @@ func (o *OCIStorage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInf
 			Limit:         common.Int(500),
 		})
 		if err != nil {
-			return items, err
+			return err
 		}
+		page := make([]OCIObjectInfo, 0, len(res.Objects))
 		for _, obj := range res.Objects {
 			if obj.Name == nil || !IsValidStorageName(*obj.Name) {
 				continue
@@ -380,19 +390,35 @@ func (o *OCIStorage) ListAll(ctx context.Context, bucket string) ([]OCIObjectInf
 			} else {
 				info.LastModified = time.Now().UTC()
 			}
-			items = append(items, info)
+			page = append(page, info)
+		}
+		if len(page) > 0 {
+			if err := fn(page); err != nil {
+				return err
+			}
 		}
 		if res.NextStartWith == nil || *res.NextStartWith == "" {
 			break
 		}
 		start = res.NextStartWith
 	}
-	return items, nil
+	return nil
 }
 
-func (o *OCIStorage) HasLifecycleDeleteRules(ctx context.Context, bucket string) bool {
+// isLifecyclePolicyNotFound distinguishes a genuinely absent lifecycle policy
+// (HTTP 404 + LifecyclePolicyNotFound) from OCI permission/bucket 404 errors
+// such as NotAuthorizedOrNotFound or BucketNotFound.
+func isLifecyclePolicyNotFound(err error) bool {
+	se, ok := common.IsServiceError(err)
+	return ok && se.GetHTTPStatusCode() == 404 && strings.EqualFold(se.GetCode(), "LifecyclePolicyNotFound")
+}
+
+// HasLifecycleDeleteRules checks whether the bucket has any enabled DELETE lifecycle rule.
+// Returns (false, nil) ONLY when OCI returns 404 LifecyclePolicyNotFound, and (false, err) on
+// permission errors (including 404 NotAuthorizedOrNotFound / BucketNotFound) or network failures.
+func (o *OCIStorage) HasLifecycleDeleteRules(ctx context.Context, bucket string) (bool, error) {
 	if o == nil {
-		return false
+		return false, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -401,14 +427,17 @@ func (o *OCIStorage) HasLifecycleDeleteRules(ctx context.Context, bucket string)
 		BucketName:    common.String(o.mapBucket(bucket)),
 	})
 	if err != nil {
-		return false
+		if isLifecyclePolicyNotFound(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	for _, rule := range res.Items {
 		if rule.IsEnabled != nil && *rule.IsEnabled && rule.Action != nil && strings.EqualFold(*rule.Action, "DELETE") {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // ListCompartments discovers compartments if IAM permits (read-only).

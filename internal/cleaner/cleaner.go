@@ -55,7 +55,7 @@ func (c *Cleaner) getObject() storage.ObjectBackend {
 }
 
 func (c *Cleaner) Run(ctx context.Context) {
-	c.cleanTempFiles(2 * time.Hour)
+	c.cleanTempFiles(ctx, 2*time.Hour)
 	c.cleanExpiredSessions(ctx)
 	c.cleanExpired(ctx)
 
@@ -67,15 +67,24 @@ func (c *Cleaner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			c.cleanTempFiles(2 * time.Hour)
+			c.cleanTempFiles(ctx, 2*time.Hour)
 			c.cleanExpiredSessions(ctx)
 			c.cleanExpired(ctx)
 		}
 	}
 }
 
-func (c *Cleaner) cleanTempFiles(maxAge time.Duration) {
-	removed, err := c.local.CleanupOrphanedTemp(maxAge)
+func (c *Cleaner) cleanTempFiles(ctx context.Context, maxAge time.Duration) {
+	var isActive func(string) bool
+	if active, err := c.db.ActiveUploadTempNames(ctx); err == nil {
+		isActive = func(name string) bool {
+			_, ok := active[name]
+			return ok
+		}
+	} else {
+		c.logger.Warn("cannot list active upload sessions for temp cleanup", "error", err)
+	}
+	removed, err := c.local.CleanupOrphanedTemp(maxAge, isActive)
 	if err != nil {
 		c.logger.Warn("temp cleanup failed", "error", err)
 		return
@@ -251,40 +260,45 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 				continue
 			}
 			seen[dest] = true
-			objs, err := obj.ListAll(ctx, bucket)
+			err := obj.ListPages(ctx, bucket, func(page []storage.OCIObjectInfo) error {
+				for _, item := range page {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if _, err := c.db.GetByBucketAndName(ctx, bucket, item.Name); err == nil {
+						continue
+					}
+					fmtInfo, ok := storage.FormatFromHint("", item.Name)
+					if !ok {
+						continue
+					}
+					uploaded := item.LastModified.UTC()
+					id := strings.TrimSuffix(item.Name, filepath.Ext(item.Name))
+					rec := db.FileRecord{
+						ID:           id,
+						Bucket:       bucket,
+						Filename:     item.Name,
+						Ext:          fmtInfo.Ext,
+						Kind:         fmtInfo.Kind,
+						OriginalName: item.Name,
+						MIMEType:     fmtInfo.MIME,
+						Size:         item.Size,
+						UploadedAt:   uploaded,
+						ExpiresAt:    nil, // Never auto-expire legacy imported files
+						StorageType:  storage.TypeOCI,
+						StoragePath:  bucket + "/" + item.Name,
+						ETag:         item.ETag,
+					}
+					if c.importExisting(ctx, rec, obj) {
+						added++
+					}
+				}
+				return nil
+			})
 			if err != nil {
 				record(err)
 				c.logger.Warn("object backfill list failed", "bucket", bucket, "error", err)
 				continue
-			}
-			for _, item := range objs {
-				if _, err := c.db.GetByBucketAndName(ctx, bucket, item.Name); err == nil {
-					continue
-				}
-				fmtInfo, ok := storage.FormatFromHint("", item.Name)
-				if !ok {
-					continue
-				}
-				uploaded := item.LastModified.UTC()
-				id := strings.TrimSuffix(item.Name, filepath.Ext(item.Name))
-				rec := db.FileRecord{
-					ID:           id,
-					Bucket:       bucket,
-					Filename:     item.Name,
-					Ext:          fmtInfo.Ext,
-					Kind:         fmtInfo.Kind,
-					OriginalName: item.Name,
-					MIMEType:     fmtInfo.MIME,
-					Size:         item.Size,
-					UploadedAt:   uploaded,
-					ExpiresAt:    nil, // Never auto-expire legacy imported files
-					StorageType:  storage.TypeOCI,
-					StoragePath:  bucket + "/" + item.Name,
-					ETag:         item.ETag,
-				}
-				if c.importExisting(ctx, rec, obj) {
-					added++
-				}
 			}
 		}
 	}

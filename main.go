@@ -29,6 +29,7 @@ import (
 	"macshot-go/internal/server"
 	"macshot-go/internal/storage"
 	"macshot-go/internal/sysstats"
+	"macshot-go/internal/updater"
 )
 
 func main() {
@@ -39,8 +40,38 @@ func main() {
 		debug.SetMemoryLimit(64 << 20)
 	}
 
+	showVersion := flag.Bool("version", false, "Print Claudy version and exit")
 	backupOut := flag.String("backup", "", "Create a consistent SQLite VACUUM INTO backup at the given path and exit")
+	applyUpdate := flag.String("apply-update", "", "Apply a staged, verified update manifest and exit")
+	applyService := flag.String("apply-service", "", "Pinned systemd service name for --apply-update")
+	applyBinary := flag.String("apply-binary", "", "Pinned target binary path for --apply-update")
+	applyDB := flag.String("apply-db", "", "Pinned SQLite database path for --apply-update")
+	applyBackupDir := flag.String("apply-backup-dir", "", "Pinned backup directory for --apply-update")
+	applyHelper := flag.String("apply-helper", "", "Pinned root-owned updater helper path to sync after --apply-update")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(config.CurrentVersion())
+		return
+	}
+
+	if *applyUpdate != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		opts := updater.ApplyOptions{
+			ServiceName: *applyService,
+			BinaryPath:  *applyBinary,
+			DBPath:      *applyDB,
+			BackupDir:   *applyBackupDir,
+			HelperPath:  *applyHelper,
+		}
+		if err := updater.ApplyUpdate(ctx, *applyUpdate, opts); err != nil {
+			fmt.Fprintf(os.Stderr, "update apply failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("update applied and verified")
+		return
+	}
 
 	if *backupOut != "" {
 		dbPath := config.DatabasePath()
@@ -141,9 +172,19 @@ func main() {
 				logger.Error("oci storage init failed", "mode", cfg.StorageMode, "error", ociErr)
 				os.Exit(1)
 			}
-			if ociStore.HasLifecycleDeleteRules(rootCtx, cfg.OCIScreenshotsBucket) || ociStore.HasLifecycleDeleteRules(rootCtx, cfg.OCIVideosBucket) {
-				ociLifecycleWarn = true
-				logger.Warn("oci bucket has active lifecycle delete rules that may conflict with pinned files")
+			checkedBuckets := map[string]bool{}
+			for _, b := range []string{cfg.OCIScreenshotsBucket, cfg.OCIVideosBucket, cfg.OCIFilesBucket} {
+				if b == "" || checkedBuckets[b] {
+					continue
+				}
+				checkedBuckets[b] = true
+				hasDel, lcErr := ociStore.HasLifecycleDeleteRules(rootCtx, b)
+				if lcErr != nil {
+					logger.Warn("oci lifecycle policy check failed", "bucket", b, "error", lcErr)
+				} else if hasDel {
+					ociLifecycleWarn = true
+					logger.Warn("oci bucket has active lifecycle delete rules that may conflict with pinned files", "bucket", b)
+				}
 			}
 			objStore = ociStore
 			logger.Info("oci object storage connected",
@@ -173,9 +214,24 @@ func main() {
 	mediaProc := media.NewProcessor(database, localStore, objStore, logger)
 	tracker := analytics.NewTracker(database, logger, cfg.LocalStorageLimitBytes, cfg.AlertWarnPct, cfg.AlertHighPct, cfg.AlertCritPct, cfg.AlertWebhookURL)
 	backupMgr := backup.NewManager(database, cfg.BackupDir, cfg.BackupKeepCount, cfg.MinFreeDiskBytes, cfg.BackupInterval, objStore, cfg.BackupOCIBucket, logger)
+	updateMgr := updater.NewManager(database, cfg, logger)
+	verifyingUpdate := updater.IsVerifyingState(updateMgr.StatePath())
+	if !verifyingUpdate {
+		updater.RecoverStartup(rootCtx, updateMgr.StatePath(), database, config.CurrentVersion(), logger)
+	}
+
+	readyGate := make(chan struct{})
+	if !verifyingUpdate {
+		close(readyGate)
+	}
 
 	if !cfg.SetupMode {
 		workers.Go(func() {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-readyGate:
+			}
 			syncCtx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
 			defer cancel()
 			if _, err := bgCleaner.SyncExistingFiles(syncCtx); err != nil {
@@ -199,17 +255,57 @@ func main() {
 		Media:            mediaProc,
 		Analytics:        tracker,
 		Backups:          backupMgr,
+		Updater:          updateMgr,
 		Logger:           logger,
 		WebFS:            webDistFS(),
 		OCILifecycleWarn: ociLifecycleWarn,
 	})
+	updateMgr.SetMaintenance(srv)
 
-	workers.Go(func() { bgCleaner.Run(rootCtx) })
+	// During post-update verification, pause mutating requests and background cleanup
+	// until the updater helper finishes readiness verification and marks the update succeeded.
+	if verifyingUpdate {
+		_ = srv.EnterMaintenance(rootCtx)
+		workers.Go(func() {
+			defer func() {
+				srv.ExitMaintenance()
+				close(readyGate)
+			}()
+			deadline := time.NewTimer(45 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(250 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				if !updater.IsVerifyingState(updateMgr.StatePath()) {
+					updater.RecoverStartup(rootCtx, updateMgr.StatePath(), database, config.CurrentVersion(), logger)
+					return
+				}
+				select {
+				case <-rootCtx.Done():
+					return
+				case <-deadline.C:
+					updater.RecoverStartup(rootCtx, updateMgr.StatePath(), database, config.CurrentVersion(), logger)
+					return
+				case <-tick.C:
+				}
+			}
+		})
+	}
+
+	workers.Go(func() {
+		select {
+		case <-rootCtx.Done():
+			return
+		case <-readyGate:
+			bgCleaner.Run(rootCtx)
+		}
+	})
 	workers.Go(func() { mediaProc.Run(rootCtx) })
 	trackerCtx, stopTracker := context.WithCancel(context.Background())
 	defer stopTracker()
 	workers.Go(func() { tracker.Run(trackerCtx) })
 	workers.Go(func() { backupMgr.Run(rootCtx) })
+	workers.Go(func() { updateMgr.Run(rootCtx) })
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -224,7 +320,7 @@ func main() {
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("claudy listening",
-			"version", config.Version,
+			"version", config.CurrentVersion(),
 			"addr", cfg.ListenAddr,
 			"storage_mode", cfg.StorageMode,
 			"setup_mode", cfg.SetupMode,
@@ -336,7 +432,7 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	} else if cfg.AdminPasswordHash == "" && settings["admin_password_hash"] != "" {
 		cfg.AdminPasswordHash = settings["admin_password_hash"]
 	}
-	if os.Getenv("STORAGE_MODE") == "" && settings["storage_mode"] != "" {
+	if os.Getenv("STORAGE_MODE") == "" && os.Getenv("OCI_DISABLED") == "" && settings["storage_mode"] != "" {
 		cfg.StorageMode = settings["storage_mode"]
 		cfg.OCIDisabled = cfg.StorageMode == config.ModeLocal
 	}
@@ -361,6 +457,12 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	}
 	if v := settings["oci_auth_mode"]; v != "" && os.Getenv("OCI_AUTH_MODE") == "" {
 		cfg.OCIAuthMode = v
+	}
+	if v := settings["oci_config_path"]; v != "" && os.Getenv("OCI_CONFIG_FILE") == "" {
+		cfg.OCIConfigPath = v
+	}
+	if v := settings["oci_profile"]; v != "" && os.Getenv("OCI_CONFIG_PROFILE") == "" {
+		cfg.OCIProfile = v
 	}
 	if v := settings["oci_region"]; v != "" && os.Getenv("OCI_REGION") == "" {
 		cfg.OCIRegion = v

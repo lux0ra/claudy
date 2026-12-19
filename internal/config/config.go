@@ -13,8 +13,32 @@ import (
 	"time"
 )
 
+// Version and Commit are overridden at build time via -ldflags.
+var (
+	Version = "2.2.2"
+	Commit  = "dev"
+)
+
+// CurrentVersion returns the normalized application version without a leading "v".
+func CurrentVersion() string {
+	v := strings.TrimSpace(Version)
+	v = strings.TrimPrefix(v, "v")
+	if v == "" {
+		return "0.0.0"
+	}
+	return v
+}
+
+// CurrentCommit returns the build commit SHA (or "dev" for local builds).
+func CurrentCommit() string {
+	c := strings.TrimSpace(Commit)
+	if c == "" {
+		return "dev"
+	}
+	return c
+}
+
 const (
-	Version    = "2.2.1"
 	APIVersion = "2"
 
 	ModeLocal  = "local"
@@ -98,6 +122,8 @@ type Config struct {
 	TrustProxyHeaders bool
 	LogFormat         string
 	SourceURL         string
+	UpdateTriggerFile string
+	UpdateServiceName string
 }
 
 // Load reads configuration from environment variables.
@@ -171,6 +197,8 @@ func Load() (Config, error) {
 		TrustProxyHeaders:      envBool("TRUST_PROXY_HEADERS", true),
 		LogFormat:              strings.ToLower(envStr("LOG_FORMAT", "json")),
 		SourceURL:              strings.TrimSpace(os.Getenv("SOURCE_URL")),
+		UpdateTriggerFile:      strings.TrimSpace(os.Getenv("UPDATE_TRIGGER_FILE")),
+		UpdateServiceName:      strings.TrimSpace(os.Getenv("UPDATE_SERVICE_NAME")),
 	}
 
 	if cfg.OCIFilesBucket == "" {
@@ -302,6 +330,9 @@ func Load() (Config, error) {
 		cfg.StorageMode = normalizeMode(os.Getenv("STORAGE_MODE"), ModeLocal)
 		cfg.OCIDisabled = cfg.StorageMode == ModeLocal
 		if sec := os.Getenv("SESSION_SECRET"); sec != "" {
+			if len(sec) < 32 {
+				return cfg, errors.New("SESSION_SECRET must be at least 32 bytes")
+			}
 			cfg.SessionSecret = []byte(sec)
 			cfg.SessionSecretFromEnv = true
 		} else {
@@ -363,6 +394,9 @@ func Load() (Config, error) {
 
 	// Independent 32-byte cryptographically random SessionSecret (never derived from password or hash).
 	if sec := os.Getenv("SESSION_SECRET"); sec != "" {
+		if len(sec) < 32 {
+			return cfg, errors.New("SESSION_SECRET must be at least 32 bytes")
+		}
 		cfg.SessionSecret = []byte(sec)
 		cfg.SessionSecretFromEnv = true
 	} else {

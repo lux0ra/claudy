@@ -1,14 +1,31 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { Check, Cloud, Copy, Database, HardDrive, KeyRound, Plus, Trash2 } from 'lucide-svelte';
-  import { api, type APIToken, type BackupInfo, type StorageSettings } from '../lib/api';
+  import { onDestroy, onMount } from 'svelte';
+  import { Check, Cloud, Copy, Database, Download, ExternalLink, HardDrive, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
+  import { api, type APIToken, type BackupInfo, type StorageSettings, type UpdateMode, type UpdateStatus } from '../lib/api';
   import { copyToClipboard, formatBytes, formatDate } from '../lib/utils';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
 
+  const UPDATE_MODES: Array<{ value: UpdateMode; label: string; desc: string }> = [
+    { value: 'manual', label: 'Manual', desc: 'Check and install updates manually' },
+    { value: 'notify', label: 'Notify', desc: 'Check automatically every 24 hours' },
+    { value: 'auto_patch', label: 'Auto Patch', desc: 'Automatically install stable patches' },
+    { value: 'auto_all', label: 'Auto All', desc: 'Automatically install all stable releases' },
+  ];
+
+  const ACTIVE_UPDATE_STATES = new Set(['checking', 'downloading', 'verifying', 'backing_up', 'applying', 'restarting']);
+
   let tokens = $state<APIToken[]>([]);
   let backups = $state<BackupInfo[]>([]);
+  let lastLocalBackup = $state('');
+  let lastCloudBackup = $state('');
   let storageCfg = $state<StorageSettings | null>(null);
+  let updateStatus = $state<UpdateStatus | null>(null);
+  let savingUpdateMode = $state(false);
+  let checkingUpdate = $state(false);
+  let installingUpdate = $state(false);
+  let reconnecting = $state(false);
+  let updatePollTimer: ReturnType<typeof setInterval> | null = null;
   let savingStorage = $state(false);
   let showS3Editor = $state(false);
   let s3Preset = $state('aws');
@@ -29,14 +46,21 @@
 
   async function load() {
     try {
-      const [tRes, bRes, sRes] = await Promise.all([
+      const [tRes, bRes, sRes, uRes] = await Promise.all([
         api.listTokens(),
         api.listBackups(),
         api.getStorageSettings(),
+        api.getUpdateStatus().catch(() => null),
       ]);
       tokens = tRes.tokens;
       backups = bRes.backups;
+      lastLocalBackup = bRes.last_local_at || '';
+      lastCloudBackup = bRes.last_cloud_at || '';
       storageCfg = sRes;
+      if (uRes) {
+        updateStatus = uRes;
+        if (ACTIVE_UPDATE_STATES.has(uRes.state)) startUpdatePoll();
+      }
       if (sRes.s3_provider_preset) s3Preset = sRes.s3_provider_preset;
       if (sRes.s3_endpoint) s3Endpoint = sRes.s3_endpoint;
       if (sRes.s3_region) s3Region = sRes.s3_region;
@@ -47,6 +71,78 @@
       onToast(e instanceof Error ? e.message : 'Failed to load settings', 'err');
     }
   }
+
+  function stopUpdatePoll() {
+    if (updatePollTimer) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+    }
+  }
+
+  function startUpdatePoll() {
+    stopUpdatePoll();
+    updatePollTimer = setInterval(async () => {
+      try {
+        const st = await api.getUpdateStatus();
+        reconnecting = false;
+        updateStatus = st;
+        if (!ACTIVE_UPDATE_STATES.has(st.state)) {
+          installingUpdate = false;
+          stopUpdatePoll();
+          if (st.state === 'succeeded' || st.last_result?.startsWith('Updated')) {
+            onToast(st.last_result || 'Update installed');
+          } else if (st.state === 'failed' || st.state === 'rolled_back') {
+            onToast(st.last_error || st.message || 'Update failed', 'err');
+          }
+        }
+      } catch {
+        // Expected briefly while the systemd service restarts.
+        reconnecting = true;
+      }
+    }, 1200);
+  }
+
+  async function setUpdateMode(mode: UpdateMode) {
+    savingUpdateMode = true;
+    try {
+      updateStatus = await api.setUpdateMode(mode);
+      onToast('Update mode saved');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save update mode', 'err');
+    } finally {
+      savingUpdateMode = false;
+    }
+  }
+
+  async function checkUpdates() {
+    checkingUpdate = true;
+    try {
+      const st = await api.checkForUpdates();
+      updateStatus = st;
+      onToast(st.update_available ? `Claudy v${st.available_version} is available` : 'Claudy is up to date');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Update check failed', 'err');
+      try {
+        updateStatus = await api.getUpdateStatus();
+      } catch { /* ignore */ }
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
+  async function downloadAndInstall() {
+    installingUpdate = true;
+    try {
+      updateStatus = await api.installUpdate();
+      startUpdatePoll();
+      onToast('Update started — verifying signature and preparing backup');
+    } catch (err) {
+      installingUpdate = false;
+      onToast(err instanceof Error ? err.message : 'Failed to start update', 'err');
+    }
+  }
+
+  onDestroy(stopUpdatePoll);
 
   async function updateStorage(payload: {
     mode?: string;
@@ -126,8 +222,11 @@
   async function runBackup() {
     creatingBackup = true;
     try {
-      const info = await api.createBackup();
-      backups = [info, ...backups];
+      await api.createBackup();
+      const bRes = await api.listBackups();
+      backups = bRes.backups;
+      lastLocalBackup = bRes.last_local_at || '';
+      lastCloudBackup = bRes.last_cloud_at || '';
       onToast('SQLite backup created & verified');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Backup failed', 'err');
@@ -147,8 +246,170 @@
 <div class="space-y-6">
   <div>
     <h1 class="text-sm font-semibold">Settings</h1>
-    <p class="text-xs text-muted-foreground">Storage modes, API tokens, SQLite backups, and client integrations</p>
+    <p class="text-xs text-muted-foreground">Software updates, storage modes, API tokens, SQLite backups, and client integrations</p>
   </div>
+
+  <!-- Software Update -->
+  {#if updateStatus}
+    {@const isBusy = checkingUpdate || installingUpdate || ACTIVE_UPDATE_STATES.has(updateStatus.state)}
+    {@const canInstall = updateStatus.update_available && updateStatus.supported && updateStatus.helper_ready && updateStatus.signing_key_configured && !isBusy}
+    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 font-medium">
+          <RefreshCw class={`h-4 w-4 text-muted-foreground ${isBusy ? 'animate-spin' : ''}`} />
+          <span>Software Update</span>
+        </div>
+        <div class="inline-flex flex-wrap rounded-md border border-border bg-background p-0.5">
+          {#each UPDATE_MODES as opt}
+            <button
+              type="button"
+              disabled={savingUpdateMode || isBusy}
+              title={opt.desc}
+              onclick={() => setUpdateMode(opt.value)}
+              class={`rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer disabled:opacity-40 ${
+                updateStatus.mode === opt.value
+                  ? 'bg-foreground text-background font-medium'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted-foreground">
+        <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+          <div class="flex items-center justify-between text-foreground font-medium">
+            <span>Current Version</span>
+            <span class="font-mono">v{updateStatus.current_version}</span>
+          </div>
+          <div class="font-mono text-[11px]">
+            {updateStatus.os}/{updateStatus.arch} &middot; github.com/lux0ra/claudy
+          </div>
+        </div>
+
+        <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+          <div class="flex items-center justify-between text-foreground font-medium">
+            <span>Available Version</span>
+            {#if updateStatus.update_available && updateStatus.available_version}
+              <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                v{updateStatus.available_version}
+              </span>
+            {:else}
+              <span class="font-mono text-muted-foreground">Up to date</span>
+            {/if}
+          </div>
+          <div class="font-mono text-[11px]">
+            {#if updateStatus.last_check}
+              Last checked {formatDate(updateStatus.last_check)}
+            {:else}
+              Not checked yet
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-[11px] text-muted-foreground">
+          {UPDATE_MODES.find((m) => m.value === updateStatus?.mode)?.desc || 'Check automatically every 24 hours'}
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onclick={checkUpdates}
+            disabled={isBusy}
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw class={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdate ? 'Checking...' : 'Check for updates'}</span>
+          </button>
+          <button
+            type="button"
+            onclick={downloadAndInstall}
+            disabled={!canInstall}
+            title={!updateStatus.update_available
+              ? 'Already running the latest release'
+              : !updateStatus.supported
+                ? 'Automatic install requires Linux AMD64/ARM64'
+                : !updateStatus.signing_key_configured
+                  ? 'Release signing key not embedded in this build'
+                  : !updateStatus.helper_ready
+                    ? 'Install the systemd update helper first (install.sh --setup-updater)'
+                    : 'Download, verify signature & SHA-256, backup, and install'}
+            class="inline-flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
+          >
+            <Download class="h-3 w-3" />
+            <span>{installingUpdate || ACTIVE_UPDATE_STATES.has(updateStatus.state) ? 'Updating...' : 'Download & Install'}</span>
+          </button>
+        </div>
+      </div>
+
+      {#if ACTIVE_UPDATE_STATES.has(updateStatus.state) || reconnecting}
+        <div class="rounded-md border border-border bg-background p-3 space-y-2">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-medium text-foreground">
+              {reconnecting ? 'Restarting Claudy service...' : updateStatus.message || `Stage: ${updateStatus.state}`}
+            </span>
+            <span class="font-mono text-muted-foreground">{updateStatus.progress}%</span>
+          </div>
+          <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              class="h-full bg-foreground transition-all duration-300"
+              style={`width: ${Math.max(5, Math.min(100, updateStatus.progress))}%`}
+            ></div>
+          </div>
+        </div>
+      {/if}
+
+      {#if updateStatus.last_result && !updateStatus.last_error}
+        <div class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+          {updateStatus.last_result}
+        </div>
+      {/if}
+
+      {#if updateStatus.last_error}
+        <div class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive space-y-0.5">
+          {#if updateStatus.last_result}
+            <p class="font-medium">{updateStatus.last_result}</p>
+          {/if}
+          <p>{updateStatus.last_error}</p>
+        </div>
+      {/if}
+
+      {#if updateStatus.update_available && (!updateStatus.supported || !updateStatus.helper_ready || !updateStatus.signing_key_configured)}
+        <p class="text-[11px] text-muted-foreground">
+          {#if !updateStatus.supported}
+            In-app install is available on Linux AMD64/ARM64 deployments.
+          {:else if !updateStatus.signing_key_configured}
+            This development build has no embedded release signing key. Use an official signed release binary.
+          {:else}
+            Systemd update helper is not enabled yet. Run <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">sudo bash install.sh --setup-updater</code> or deploy via <code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground">deploy.sh</code>.
+          {/if}
+        </p>
+      {/if}
+
+      {#if updateStatus.update_available && updateStatus.release_notes}
+        <div class="rounded-md border border-border bg-background p-3 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-foreground">Release Notes &middot; v{updateStatus.available_version}</span>
+            {#if updateStatus.release_url}
+              <a
+                href={updateStatus.release_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                <span>GitHub Release</span>
+                <ExternalLink class="h-3 w-3" />
+              </a>
+            {/if}
+          </div>
+          <pre class="max-h-48 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-muted-foreground">{updateStatus.release_notes}</pre>
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   <!-- Storage Configuration -->
   {#if storageCfg}
@@ -440,6 +701,10 @@
     <p class="text-[11px] text-muted-foreground">
       Daily consistent snapshots via SQLite VACUUM INTO + integrity check (keeps last 7 copies). Metadata backups do not duplicate media files.
     </p>
+    <div class="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
+      <span>Last local backup: {lastLocalBackup ? formatDate(lastLocalBackup) : 'Never'}</span>
+      <span>Last cloud backup: {lastCloudBackup ? formatDate(lastCloudBackup) : 'Never'}</span>
+    </div>
 
     <div class="divide-y divide-border rounded-md border border-border">
       {#if backups.length === 0}

@@ -1,0 +1,88 @@
+name: Signed Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Verify signing key matches embedded public key
+        id: keycheck
+        env:
+          CLAUDY_RELEASE_SIGNING_KEY: ${{ secrets.CLAUDY_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "${CLAUDY_RELEASE_SIGNING_KEY}" ]; then
+            echo "::error::CLAUDY_RELEASE_SIGNING_KEY secret is required for release builds"
+            exit 1
+          fi
+          DERIVED_PUB="$(go run ./cmd/claudy-sign pubkey)"
+          EMBEDDED_PUB="$(sed -n 's/^var ReleasePublicKeyBase64 = "\([^"]*\)"/\1/p' internal/updater/verify.go)"
+          if [ -z "${EMBEDDED_PUB}" ] || [ "${DERIVED_PUB}" != "${EMBEDDED_PUB}" ]; then
+            echo "::error::Derived public key does not match embedded ReleasePublicKeyBase64 in internal/updater/verify.go"
+            exit 1
+          fi
+          echo "pubkey=${DERIVED_PUB}" >> "$GITHUB_OUTPUT"
+
+      - name: Frontend tests, typecheck & build
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run check
+          npm run build
+
+      - name: Go vet & race tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build, checksum, and sign release artifacts
+        env:
+          CLAUDY_RELEASE_SIGNING_KEY: ${{ secrets.CLAUDY_RELEASE_SIGNING_KEY }}
+          CLAUDY_PUBKEY: ${{ steps.keycheck.outputs.pubkey }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          COMMIT="${GITHUB_SHA::12}"
+          LDFLAGS="-s -w -X macshot-go/internal/config.Version=${VERSION} -X macshot-go/internal/config.Commit=${COMMIT} -X macshot-go/internal/updater.ReleasePublicKeyBase64=${CLAUDY_PUBKEY}"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-arm64 .
+
+          # Bind binaries and installer to the exact release tag in one signed manifest.
+          sha256sum claudy-linux-amd64 claudy-linux-arm64 install.sh > checksums.txt
+          go run ./cmd/claudy-sign sign checksums.txt
+          go run ./cmd/claudy-sign verify checksums.txt checksums.txt.sig "${CLAUDY_PUBKEY}"
+
+      - name: Publish signed GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          test -s checksums.txt.sig
+          gh release create "${TAG}" \
+            claudy-linux-amd64 \
+            claudy-linux-arm64 \
+            install.sh \
+            checksums.txt \
+            checksums.txt.sig \
+            --title "Claudy ${TAG}" \
+            --generate-notes

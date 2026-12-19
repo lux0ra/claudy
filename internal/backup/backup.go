@@ -60,7 +60,15 @@ func (m *Manager) Run(ctx context.Context) {
 	if m.interval <= 0 {
 		return
 	}
-	ticker := time.NewTicker(m.interval)
+	// Check periodically instead of sleeping a full interval so frequent restarts
+	// never starve scheduled backups.
+	poll := 15 * time.Minute
+	if m.interval < poll {
+		poll = m.interval
+	}
+	m.maybeRunScheduled(ctx)
+
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 
 	for {
@@ -68,11 +76,40 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := m.CreateBackup(ctx); err != nil {
-				m.logger.Warn("scheduled sqlite backup failed", "error", err)
+			m.maybeRunScheduled(ctx)
+		}
+	}
+}
+
+func (m *Manager) maybeRunScheduled(ctx context.Context) {
+	lastLocal, _ := m.LastTimestamps(ctx)
+	if !lastLocal.IsZero() && time.Since(lastLocal) < m.interval {
+		return
+	}
+	if _, err := m.CreateBackup(ctx); err != nil {
+		m.logger.Warn("scheduled sqlite backup failed", "error", err)
+	}
+}
+
+// LastTimestamps returns the timestamps of the last successful local and cloud backups.
+func (m *Manager) LastTimestamps(ctx context.Context) (localAt time.Time, cloudAt time.Time) {
+	if m.db != nil {
+		if settings, err := m.db.GetAllSettings(ctx); err == nil {
+			if t, err := time.Parse(time.RFC3339, settings["backup_last_local_at"]); err == nil {
+				localAt = t.UTC()
+			}
+			if t, err := time.Parse(time.RFC3339, settings["backup_last_cloud_at"]); err == nil {
+				cloudAt = t.UTC()
 			}
 		}
 	}
+	// Fall back to newest local backup file on disk if not yet persisted in SQLite.
+	if localAt.IsZero() {
+		if list, err := m.List(); err == nil && len(list) > 0 {
+			localAt = list[0].CreatedAt.UTC()
+		}
+	}
+	return localAt, cloudAt
 }
 
 func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
@@ -97,6 +134,11 @@ func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
 		return BackupInfo{}, err
 	}
 
+	now := info.ModTime().UTC()
+	updates := map[string]string{
+		"backup_last_local_at": now.Format(time.RFC3339),
+	}
+
 	// Optional upload to private OCI/S3 backup bucket if configured
 	if h := m.ociRef.Load(); h != nil && h.Backend != nil && m.ociBucket != "" {
 		if f, err := os.Open(dest); err == nil {
@@ -108,8 +150,14 @@ func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
 			_ = f.Close()
 			if upErr != nil {
 				m.logger.Warn("oci backup upload failed", "name", name, "error", upErr)
+			} else {
+				updates["backup_last_cloud_at"] = time.Now().UTC().Format(time.RFC3339)
 			}
 		}
+	}
+
+	if m.db != nil {
+		_ = m.db.SaveSettings(ctx, updates, nil)
 	}
 
 	m.pruneOld()
@@ -117,7 +165,7 @@ func (m *Manager) CreateBackup(ctx context.Context) (BackupInfo, error) {
 	return BackupInfo{
 		Name:      name,
 		Size:      info.Size(),
-		CreatedAt: info.ModTime().UTC(),
+		CreatedAt: now,
 	}, nil
 }
 

@@ -1,6 +1,7 @@
 files.example.com {
     request_body {
-        max_size 2100MB
+        # Matches backend 2 GiB max upload + multipart overhead
+        max_size 2060MiB
     }
 
     reverse_proxy 127.0.0.1:8081 {

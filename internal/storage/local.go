@@ -313,7 +313,9 @@ func (l *LocalStorage) DeleteThumb(thumbPath string) {
 	}
 }
 
-func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration) (int, error) {
+// CleanupOrphanedTemp removes stale files in .tmp older than maxAge.
+// Resumable temp files (resumable-*) are only removed when isActiveResumable is non-nil and returns false.
+func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration, isActiveResumable func(name string) bool) (int, error) {
 	entries, err := fs.ReadDir(l.root.FS(), ".tmp")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -324,8 +326,13 @@ func (l *LocalStorage) CleanupOrphanedTemp(maxAge time.Duration) (int, error) {
 	cutoff := time.Now().Add(-maxAge)
 	removed := 0
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), "resumable-") {
+		if entry.IsDir() {
 			continue
+		}
+		if strings.HasPrefix(entry.Name(), "resumable-") {
+			if isActiveResumable == nil || isActiveResumable(entry.Name()) {
+				continue
+			}
 		}
 		info, err := entry.Info()
 		if err != nil {

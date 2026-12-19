@@ -33,6 +33,7 @@ import (
 	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
 	"macshot-go/internal/sysstats"
+	"macshot-go/internal/updater"
 )
 
 type Server struct {
@@ -52,7 +53,10 @@ type Server struct {
 	media               *media.Processor
 	analytics           *analytics.Tracker
 	backups             *backup.Manager
+	updater             *updater.Manager
 	logger              *slog.Logger
+	maintenanceMode     atomic.Bool
+	inFlightMutating    atomic.Int64
 	webFS               fs.FS
 	indexHTML           string
 	indexPrefix         string
@@ -81,6 +85,7 @@ type Dependencies struct {
 	Media            *media.Processor
 	Analytics        *analytics.Tracker
 	Backups          *backup.Manager
+	Updater          *updater.Manager
 	Logger           *slog.Logger
 	WebFS            fs.FS
 	OCILifecycleWarn bool
@@ -101,6 +106,7 @@ func New(deps Dependencies) *Server {
 		media:           deps.Media,
 		analytics:       deps.Analytics,
 		backups:         deps.Backups,
+		updater:         deps.Updater,
 		logger:          deps.Logger,
 		webFS:           deps.WebFS,
 		metaCache:       newMetaCache(512, 30*time.Second),
@@ -144,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	// Health, Capabilities & Upload API (only under /api/)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("HEAD /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/ready", s.handleReady)
 	mux.HandleFunc("GET /api/info", s.handlePublicInfo)
 	mux.HandleFunc("POST /api/upload", s.handleUpload)
 
@@ -197,6 +204,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/storage/oci/test", s.requireAdminCSRF(s.handleOCITest))
 	mux.HandleFunc("POST /api/admin/storage/s3/discover", s.requireAdminCSRF(s.handleS3Discover))
 	mux.HandleFunc("POST /api/admin/storage/s3/test", s.requireAdminCSRF(s.handleS3Test))
+	mux.HandleFunc("GET /api/admin/update", s.requireAdmin(s.handleAdminUpdateStatus))
+	mux.HandleFunc("PATCH /api/admin/update/settings", s.requireAdminCSRF(s.handleAdminUpdateSettings))
+	mux.HandleFunc("POST /api/admin/update/check", s.requireAdminCSRF(s.handleAdminUpdateCheck))
+	mux.HandleFunc("POST /api/admin/update/install", s.requireAdminCSRF(s.handleAdminUpdateInstall))
 
 	// Catch-all for unknown /api/* routes: ALWAYS JSON 404, never HTML
 	mux.HandleFunc("/api/", s.handleAPINotFound)
@@ -292,6 +303,19 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		if p == "/api/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			s.handleHealth(w, r)
 			return
+		}
+
+		isMutating := r.Method != http.MethodGet && r.Method != http.MethodHead
+		if isMutating {
+			if s.maintenanceMode.Load() {
+				w.Header().Set("Retry-After", "10")
+				jsonError(w, http.StatusServiceUnavailable, "server is updating, please retry shortly")
+				return
+			}
+			if p != "/api/admin/update/install" {
+				s.inFlightMutating.Add(1)
+				defer s.inFlightMutating.Add(-1)
+			}
 		}
 
 		needLog := s.cfg.LogRequests || (r.Method != http.MethodGet && r.Method != http.MethodHead)

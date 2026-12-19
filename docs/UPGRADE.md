@@ -2,6 +2,32 @@
 
 **English** · [Русский](ru/UPGRADE.md)
 
+## In-App Software Updates (v2.2.2+)
+
+Claudy can check for and apply signed releases from `github.com/lux0ra/claudy` directly in **Settings → Software Update**:
+
+- **Modes**: `Manual`, `Notify` (default — checks every 24 hours), `Auto Patch` (stable patches/hotfixes), and `Auto All` (all stable releases).
+- **Verification**: Downloads `checksums.txt` + `checksums.txt.sig` from official GitHub hosts only, verifies the Ed25519 signature against the compiled-in public key, streams the Linux AMD64/ARM64 binary to disk while verifying SHA-256, validates the ELF architecture, and checks `--version`.
+- **Safe Apply & Rollback**: Enters maintenance mode (blocks new writes with `503` while draining active uploads), snapshots SQLite (`VACUUM INTO`), `.env`, `session.key`, S3 credentials, and the current binary, then triggers a root-only-writable `systemd.path` oneshot helper (`/usr/local/libexec/claudy-updater-<service>`) with pinned paths. The helper re-verifies the Ed25519 signature, SHA-256, ELF architecture, and SQLite backup integrity before swapping, verifies `/api/health`, `/api/ready`, and `/api/info` after restart (while mutating requests and background cleanup stay paused), and rolls back binary and DB (preserving ownership and permissions) on any failure. The web server never runs as root and cannot modify the helper or installed binary.
+
+### Enabling the systemd update helper on existing servers
+
+Fresh installs via `install.sh` enable the helper automatically. For existing installations (including custom service names or directories such as `macshot-go`):
+
+```bash
+SERVICE_NAME=macshot-go \
+INSTALL_DIR=/home/ubuntu/macshot-go \
+DATA_DIR=/home/ubuntu/macshot-go/data \
+BIN_NAME=macshot-api \
+sudo bash install.sh --setup-updater
+```
+
+Add `UPDATE_SERVICE_NAME=macshot-go` and `UPDATE_TRIGGER_FILE=/home/ubuntu/macshot-go/data/.update-trigger` to `.env`, then restart the service.
+
+### Release signing in GitHub Actions
+
+Generate an Ed25519 keypair once (`go run ./cmd/claudy-sign keygen`) and store only the private key in GitHub Actions Secret `CLAUDY_RELEASE_SIGNING_KEY`. Tagged builds derive and embed the public key automatically and attach `checksums.txt.sig`.
+
 ## S3 keys and session recovery
 
 Before first start, save a consistent pre-upgrade snapshot with `--backup`, the binary, configuration and media. Allow disk space for a SQLite rebuild and WAL. The first start moves stored S3 credentials to a private `.claudy-s3-*.json` file beside the database, rebuilds SQLite and truncates its WAL. Restart after resolving disk or reader conflicts. Older backups and WAL copies may contain plaintext keys. Keep them encrypted and rotate the keys when the rollback window closes.
