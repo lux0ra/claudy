@@ -28,6 +28,7 @@
   let installingUpdate = $state(false);
   let reconnecting = $state(false);
   let updatePollTimer: ReturnType<typeof setInterval> | null = null;
+  let versionBeforeUpdate = $state('');
   let savingStorage = $state(false);
   let showS3Editor = $state(false);
   let s3Preset = $state('aws');
@@ -85,6 +86,9 @@
 
   function startUpdatePoll() {
     stopUpdatePoll();
+    if (!versionBeforeUpdate && updateStatus?.current_version) {
+      versionBeforeUpdate = updateStatus.current_version;
+    }
     updatePollTimer = setInterval(async () => {
       try {
         const st = await api.getUpdateStatus();
@@ -93,11 +97,15 @@
         if (!INSTALL_UPDATE_STATES.has(st.state)) {
           installingUpdate = false;
           stopUpdatePoll();
-          if (st.state === 'succeeded' || st.last_result?.startsWith('Updated')) {
+          if (versionBeforeUpdate && st.current_version !== versionBeforeUpdate) {
+            onToast(`Updated to v${st.current_version} — reloading...`);
+            setTimeout(() => window.location.reload(), 1200);
+          } else if (st.state === 'succeeded' || st.last_result?.startsWith('Updated')) {
             onToast(st.last_result || 'Update installed');
           } else if (st.state === 'failed' || st.state === 'rolled_back') {
             onToast(st.last_error || st.message || 'Update failed', 'err');
           }
+          versionBeforeUpdate = '';
         }
       } catch {
         // Expected briefly while the systemd service restarts.
@@ -135,6 +143,7 @@
   }
 
   async function downloadAndInstall() {
+    versionBeforeUpdate = updateStatus?.current_version || '';
     installingUpdate = true;
     try {
       updateStatus = await api.installUpdate();
@@ -142,6 +151,7 @@
       onToast('Update started — verifying signature and preparing backup');
     } catch (err) {
       installingUpdate = false;
+      versionBeforeUpdate = '';
       onToast(err instanceof Error ? err.message : 'Failed to start update', 'err');
     }
   }
@@ -423,7 +433,11 @@
               </a>
             {/if}
           </div>
-          <pre class="max-h-48 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-muted-foreground">{updateStatus.release_notes}</pre>
+          <div class="max-h-48 overflow-y-auto space-y-1 text-[11px] leading-relaxed text-muted-foreground">
+            {#each updateStatus.release_notes.split('\n').filter((l) => l.trim() !== '') as line}
+              <p class="break-words">{line.replace(/\*\*(.*?)\*\*/g, '$1')}</p>
+            {/each}
+          </div>
         </div>
       {/if}
     </section>

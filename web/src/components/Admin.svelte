@@ -431,6 +431,9 @@
       if (window.location.pathname === '/login') {
         window.history.replaceState({}, '', '/');
       }
+      if (activeTab !== 'files') {
+        await switchTab(activeTab, false);
+      }
       await loadAll();
       if (statsInterval) clearInterval(statsInterval);
       statsInterval = setInterval(loadStats, 15000);

@@ -2,6 +2,13 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.3.1] — 2026-12-19
+
+### Fixed
+- Fixed direct login to `/settings` or `/analytics` getting stuck on the loading spinner because the lazy-loaded tab component was not initialized after `handleLogin()`.
+- Added automatic page reload in **Settings → Software Update** once the restarted service reports a new `current_version`, so the updated frontend bundle and footer version appear immediately.
+- Cleaned up release notes rendering in **Settings → Software Update** to wrap lines cleanly and strip raw markdown bold markers.
+
 ## [2.3.0] — 2026-12-19
 
 ### Added
