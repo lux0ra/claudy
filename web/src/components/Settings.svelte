@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { Check, Cloud, Copy, Database, Download, ExternalLink, HardDrive, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
-  import { api, type APIToken, type BackupInfo, type StorageSettings, type UpdateMode, type UpdateStatus } from '../lib/api';
+  import { api, type APIToken, type BackupInfo, type StorageSettings, type TrashSettings, type UpdateMode, type UpdateStatus } from '../lib/api';
   import { copyToClipboard, formatBytes, formatDate } from '../lib/utils';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
@@ -13,13 +13,15 @@
     { value: 'auto_all', label: 'Auto All', desc: 'Automatically install all stable releases' },
   ];
 
-  const ACTIVE_UPDATE_STATES = new Set(['checking', 'downloading', 'verifying', 'backing_up', 'applying', 'restarting']);
+  const INSTALL_UPDATE_STATES = new Set(['downloading', 'verifying', 'backing_up', 'applying', 'restarting']);
 
   let tokens = $state<APIToken[]>([]);
   let backups = $state<BackupInfo[]>([]);
   let lastLocalBackup = $state('');
   let lastCloudBackup = $state('');
   let storageCfg = $state<StorageSettings | null>(null);
+  let trashCfg = $state<TrashSettings | null>(null);
+  let savingTrash = $state(false);
   let updateStatus = $state<UpdateStatus | null>(null);
   let savingUpdateMode = $state(false);
   let checkingUpdate = $state(false);
@@ -46,20 +48,22 @@
 
   async function load() {
     try {
-      const [tRes, bRes, sRes, uRes] = await Promise.all([
+      const [tRes, bRes, sRes, uRes, trRes] = await Promise.all([
         api.listTokens(),
         api.listBackups(),
         api.getStorageSettings(),
         api.getUpdateStatus().catch(() => null),
+        api.getTrashSettings().catch(() => null),
       ]);
       tokens = tRes.tokens;
       backups = bRes.backups;
       lastLocalBackup = bRes.last_local_at || '';
       lastCloudBackup = bRes.last_cloud_at || '';
       storageCfg = sRes;
+      if (trRes) trashCfg = trRes;
       if (uRes) {
         updateStatus = uRes;
-        if (ACTIVE_UPDATE_STATES.has(uRes.state)) startUpdatePoll();
+        if (INSTALL_UPDATE_STATES.has(uRes.state)) startUpdatePoll();
       }
       if (sRes.s3_provider_preset) s3Preset = sRes.s3_provider_preset;
       if (sRes.s3_endpoint) s3Endpoint = sRes.s3_endpoint;
@@ -86,7 +90,7 @@
         const st = await api.getUpdateStatus();
         reconnecting = false;
         updateStatus = st;
-        if (!ACTIVE_UPDATE_STATES.has(st.state)) {
+        if (!INSTALL_UPDATE_STATES.has(st.state)) {
           installingUpdate = false;
           stopUpdatePoll();
           if (st.state === 'succeeded' || st.last_result?.startsWith('Updated')) {
@@ -139,6 +143,18 @@
     } catch (err) {
       installingUpdate = false;
       onToast(err instanceof Error ? err.message : 'Failed to start update', 'err');
+    }
+  }
+
+  async function saveTrashSettings(payload: { enabled?: boolean; retention_days?: number }) {
+    savingTrash = true;
+    try {
+      trashCfg = await api.updateTrashSettings(payload);
+      onToast('Trash settings updated');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save trash settings', 'err');
+    } finally {
+      savingTrash = false;
     }
   }
 
@@ -251,7 +267,9 @@
 
   <!-- Software Update -->
   {#if updateStatus}
-    {@const isBusy = checkingUpdate || installingUpdate || ACTIVE_UPDATE_STATES.has(updateStatus.state)}
+    {@const isChecking = checkingUpdate || !!updateStatus.checking}
+    {@const isInstalling = installingUpdate || INSTALL_UPDATE_STATES.has(updateStatus.state)}
+    {@const isBusy = isChecking || isInstalling}
     {@const canInstall = updateStatus.update_available && updateStatus.supported && updateStatus.helper_ready && updateStatus.signing_key_configured && !isBusy}
     <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -321,8 +339,8 @@
             disabled={isBusy}
             class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw class={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            <span>{checkingUpdate ? 'Checking...' : 'Check for updates'}</span>
+            <RefreshCw class={`h-3 w-3 ${isChecking ? 'animate-spin' : ''}`} />
+            <span>{isChecking ? 'Checking...' : 'Check for updates'}</span>
           </button>
           <button
             type="button"
@@ -340,12 +358,12 @@
             class="inline-flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
           >
             <Download class="h-3 w-3" />
-            <span>{installingUpdate || ACTIVE_UPDATE_STATES.has(updateStatus.state) ? 'Updating...' : 'Download & Install'}</span>
+            <span>{isInstalling ? 'Updating...' : 'Download & Install'}</span>
           </button>
         </div>
       </div>
 
-      {#if ACTIVE_UPDATE_STATES.has(updateStatus.state) || reconnecting}
+      {#if isInstalling || reconnecting}
         <div class="rounded-md border border-border bg-background p-3 space-y-2">
           <div class="flex items-center justify-between text-[11px]">
             <span class="font-medium text-foreground">
@@ -590,6 +608,46 @@
           </div>
         </div>
       {/if}
+    </section>
+  {/if}
+
+  <!-- Trash Settings -->
+  {#if trashCfg}
+    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 font-medium">
+          <Trash2 class="h-4 w-4 text-muted-foreground" />
+          <span>Trash &amp; Soft Delete</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
+            <input
+              type="checkbox"
+              checked={trashCfg.enabled}
+              disabled={savingTrash}
+              onchange={(e) => saveTrashSettings({ enabled: e.currentTarget.checked })}
+              class="accent-foreground"
+            />
+            <span>Enable Trash</span>
+          </label>
+          <select
+            value={String(trashCfg.retention_days)}
+            disabled={savingTrash || !trashCfg.enabled}
+            onchange={(e) => saveTrashSettings({ retention_days: Number(e.currentTarget.value) })}
+            class="h-7 rounded-md border border-border bg-background px-2 text-xs disabled:opacity-40"
+          >
+            <option value="1">Purge after 1 day</option>
+            <option value="3">Purge after 3 days</option>
+            <option value="7">Purge after 7 days</option>
+            <option value="14">Purge after 14 days</option>
+            <option value="30">Purge after 30 days</option>
+          </select>
+        </div>
+      </div>
+      <p class="text-[11px] text-muted-foreground">
+        Deleted files and folders are hidden from all public links and kept in Trash before permanent removal.
+        Current Trash usage: <span class="font-mono text-foreground">{trashCfg.trash_count} files ({formatBytes(trashCfg.trash_bytes)})</span>.
+      </p>
     </section>
   {/if}
 

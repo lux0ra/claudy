@@ -2,6 +2,19 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.3.0] — 2026-12-19
+
+### Added
+- **Virtual Folders**: Nested folders stored in SQLite (`folders` table, migration v6) with create/rename/move/delete, breadcrumbs navigation, drag-and-drop for files and folders, direct upload into the selected folder, and transactional cycle protection — without moving physical objects or changing short URLs.
+- **Tags**: Tag creation, renaming, deletion, optional palette colors, multiple tags per file, autocomplete picker, bulk add/remove tags, and tag-based search & filtering.
+- **Favorites**: Independent Favorites flag (separate from auto-delete pinning), dedicated **Favorites** section, star toggle, and bulk favorite/unfavorite actions.
+- **Trash & Soft Delete**: Soft delete for files and folders with a dedicated **Trash** section, individual and bulk restore, permanent delete, Empty Trash confirmation, configurable retention (default 7 days), ability to disable Trash, and Trash space reporting. Trashed items immediately return `404` on all public, direct, viewer, and legacy routes (with immediate `metaCache` invalidation) and restore back to working URLs. Deduplicated blobs are only physically removed when no references remain.
+- **Advanced Search, Filters & UX**: Search by filename, ID, language, and tag; combined filtering by type, folder, storage, tag, date range, file size, pinned, and favorites; backend sorting and pagination; right-click context menu; keyboard shortcuts (`/`, `Escape`, `Delete`, `Cmd/Ctrl+A`, `Shift+Click`).
+
+### Fixed
+- Fixed Software Update **Check for updates** hanging on `Checking GitHub releases... (0%)` and toggling `Download & Install` to `Updating...` by separating `checking` from installation `state`, clearing `checking` before building the response, and adding a 15-second timeout for GitHub release checks.
+- Blocked trashed files from being exported via bulk ZIP downloads (`POST /api/admin/files/zip`).
+
 ## [2.2.2] — 2026-12-19
 
 ### Added

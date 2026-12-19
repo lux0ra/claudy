@@ -57,6 +57,7 @@ func (c *Cleaner) getObject() storage.ObjectBackend {
 func (c *Cleaner) Run(ctx context.Context) {
 	c.cleanTempFiles(ctx, 2*time.Hour)
 	c.cleanExpiredSessions(ctx)
+	c.cleanExpiredTrash(ctx)
 	c.cleanExpired(ctx)
 
 	ticker := time.NewTicker(c.interval)
@@ -69,8 +70,66 @@ func (c *Cleaner) Run(ctx context.Context) {
 		case <-ticker.C:
 			c.cleanTempFiles(ctx, 2*time.Hour)
 			c.cleanExpiredSessions(ctx)
+			c.cleanExpiredTrash(ctx)
 			c.cleanExpired(ctx)
 		}
+	}
+}
+
+func (c *Cleaner) cleanExpiredTrash(ctx context.Context) {
+	now := time.Now().UTC()
+	tCtx, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+
+	for batch := 0; batch < 10 && tCtx.Err() == nil; batch++ {
+		expired, err := c.db.ListTrashedExpired(tCtx, now, 100)
+		if err != nil {
+			c.logger.Warn("list expired trash failed", "error", err)
+			return
+		}
+		if len(expired) == 0 {
+			break
+		}
+		purged := 0
+		for _, rec := range expired {
+			if tCtx.Err() != nil {
+				return
+			}
+			done := c.db.BeginObject()
+			unlock := c.db.LockRecord(rec)
+			removed, unused, err := c.db.RemoveRecord(tCtx, rec.ID, false)
+			if err != nil {
+				unlock()
+				done()
+				if errors.Is(err, db.ErrNotFound) {
+					continue
+				}
+				c.logger.Warn("failed purging expired trashed file", "id", rec.ID, "error", err)
+				continue
+			}
+			if c.Invalidate != nil {
+				c.Invalidate(removed.ID)
+			}
+			c.local.DeleteThumb(removed.ThumbPath)
+			if unused {
+				if err := DeletePhysical(tCtx, c.db, c.local, c.getObject(), removed); err != nil {
+					c.logger.Warn("trashed object pending physical deletion", "error", err)
+				}
+			}
+			unlock()
+			done()
+			purged++
+		}
+		if purged > 0 {
+			c.logger.Info("purged expired trashed files", "count", purged)
+		}
+		if len(expired) < 100 {
+			break
+		}
+	}
+
+	if n, err := c.db.PurgeExpiredTrashedFolders(tCtx, now); err == nil && n > 0 {
+		c.logger.Info("purged expired trashed folders", "count", n)
 	}
 }
 

@@ -272,7 +272,7 @@ func TestCheckPreventsReofferingInstalledAndHandlesNetworkError(t *testing.T) {
 	mgr.pubKey = pub
 	mgr.skipHostCheck = true
 
-	// 1. Same version installed -> must NOT offer update.
+	// 1. Same version installed -> must NOT offer update, and MUST return idle/checking=false.
 	st, err := mgr.Check(context.Background())
 	if err != nil {
 		t.Fatalf("Check: %v", err)
@@ -280,25 +280,28 @@ func TestCheckPreventsReofferingInstalledAndHandlesNetworkError(t *testing.T) {
 	if st.UpdateAvailable || st.AvailableVersion != "" {
 		t.Fatalf("must not re-offer installed version: %+v", st)
 	}
+	if st.Checking || st.State != StateIdle || st.Message != "" {
+		t.Fatalf("Check() must return idle/checking=false after completion, got checking=%v state=%q msg=%q", st.Checking, st.State, st.Message)
+	}
 	if st.Mode != ModeNotify {
 		t.Fatalf("default mode should be notify, got %q", st.Mode)
 	}
 
-	// 2. Newer stable version -> offered with notes.
+	// 2. Newer stable version -> offered with notes, state still idle.
 	remoteTag.Store("v2.2.2")
 	st, err = mgr.Check(context.Background())
 	if err != nil {
 		t.Fatalf("Check newer: %v", err)
 	}
-	if !st.UpdateAvailable || st.AvailableVersion != "2.2.2" || st.ReleaseNotes != "release notes" {
-		t.Fatalf("expected 2.2.2 available, got %+v", st)
+	if !st.UpdateAvailable || st.AvailableVersion != "2.2.2" || st.ReleaseNotes != "release notes" || st.Checking || st.State != StateIdle {
+		t.Fatalf("expected 2.2.2 available with idle state, got %+v", st)
 	}
 
-	// 3. Network error -> returns error and persists last_error.
+	// 3. Network error -> returns error, persists last_error, and still clears checking=false / state=idle.
 	failMode.Store(true)
 	st, err = mgr.Check(context.Background())
-	if err == nil || st.LastError == "" {
-		t.Fatalf("expected error on upstream 502, got st=%+v err=%v", st, err)
+	if err == nil || st.LastError == "" || st.Checking || st.State != StateIdle {
+		t.Fatalf("expected error with idle/checking=false on upstream 502, got st=%+v err=%v", st, err)
 	}
 }
 

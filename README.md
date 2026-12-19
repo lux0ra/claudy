@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.2.1-18181b?style=flat-square" alt="Version 2.2.1" />
+  <img src="https://img.shields.io/badge/version-2.3.0-18181b?style=flat-square" alt="Version 2.3.0" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="License: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -54,7 +54,7 @@ Claudy gives you a private, self-hosted home for screenshots, screen recordings,
 - **Smooth media playback** — instant video seeking via HTTP Range requests, ETag / `304 Not Modified` caching, and optional background thumbnails (images up to 25 MP and video frames via FFmpeg).
 - **Upload from anywhere** — drag-and-drop in the web dashboard, clipboard paste (`Cmd/Ctrl + V`), resumable chunked uploads for large files, or direct API uploads from MacShot, OBS Studio, ShareX, and CLI tools.
 - **Built-in Markdown & code pastes** — write or upload `.md` notes with a live Split editor, GitHub Flavored Markdown tables and task lists, syntax highlighting, and lazy-loaded Mermaid diagrams and KaTeX math.
-- **Organize and protect your data** — search, filter, pin important files against auto-expiry, set custom retention per file, download multiple files as a streaming ZIP, deduplicate identical uploads by SHA-256, and run daily verified SQLite backups.
+- **Organize and protect your data** — virtual nested folders with drag-and-drop, tags with optional palette colors, Favorites, Trash with configurable soft-delete retention and restore, combined search/filters with backend pagination, pinning against auto-expiry, streaming ZIP downloads, SHA-256 deduplication, and daily verified SQLite backups.
 - **Practical security defaults** — `Argon2id` password hashing (`32 MiB`, `t=3`, `p=1`) with concurrency and rate limits, an independent 32-byte `SessionSecret` stored outside SQLite backups, `HttpOnly` `SameSite=Strict` cookies, CSRF protection, and scoped SHA-256 API tokens.
 
 <details>
@@ -83,7 +83,7 @@ ARCH=amd64
 # 2. Download the latest release binary, checksums, and installer
 curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
 curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
-curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/install.sh"
 
 # 3. Verify SHA-256 checksum
 sha256sum -c checksums.txt --ignore-missing

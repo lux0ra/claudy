@@ -5,6 +5,8 @@
     ArrowLeftRight,
     BarChart3,
     Check,
+    ChevronLeft,
+    ChevronRight,
     Clock,
     Cloud,
     Copy,
@@ -16,6 +18,9 @@
     FileCode2,
     FileText,
     Film,
+    Folder,
+    FolderInput,
+    FolderPlus,
     HardDrive,
     LayoutGrid,
     List,
@@ -30,7 +35,10 @@
     RotateCcw,
     Search,
     Settings as SettingsIcon,
+    SlidersHorizontal,
+    Star,
     StickyNote,
+    Tag,
     Trash2,
     Upload,
     X,
@@ -39,7 +47,7 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
-  import { api, type AdminStats, type FileItem, type ResumableHandle } from '../lib/api';
+  import { api, type AdminStats, type FileItem, type FolderItem, type ResumableHandle, type TagItem } from '../lib/api';
   import {
     copyToClipboard,
     formatBytes,
@@ -70,16 +78,70 @@
   let loadingFiles = $state(false);
   let listAbort: AbortController | null = null;
 
-  // Filters & sorting
+  // Section navigation inside Files: All Files, Folders, Favorites, Trash
+  type FileSection = 'all' | 'folders' | 'favorites' | 'trash';
+  let section = $state<FileSection>('all');
+  let currentFolderId = $state('');
+  let folders = $state<FolderItem[]>([]);
+  let allFolders = $state<FolderItem[]>([]);
+  let breadcrumbs = $state<FolderItem[]>([]);
+  let tags = $state<TagItem[]>([]);
+  let selectedTagId = $state('');
+
+  const TAG_COLORS = ['', 'zinc', 'red', 'amber', 'emerald', 'sky', 'indigo', 'violet', 'rose'] as const;
+  function tagDotClass(color?: string): string {
+    switch (color) {
+      case 'red': return 'bg-red-500';
+      case 'amber': return 'bg-amber-500';
+      case 'emerald': return 'bg-emerald-500';
+      case 'sky': return 'bg-sky-500';
+      case 'indigo': return 'bg-indigo-500';
+      case 'violet': return 'bg-violet-500';
+      case 'rose': return 'bg-rose-500';
+      case 'zinc': return 'bg-zinc-400';
+      default: return 'bg-muted-foreground/50';
+    }
+  }
+
+  // Filters, sorting & pagination
   let searchQuery = $state('');
+  let searchInputEl = $state<HTMLInputElement | null>(null);
   let kindFilter = $state<string>('all');
   let storageFilter = $state<'all' | 'local' | 'oci'>('all');
   let pinnedOnly = $state(false);
-  let sortBy = $state<'date' | 'name' | 'size' | 'expiry'>('date');
+  let showAdvFilters = $state(false);
+  let dateFrom = $state('');
+  let dateTo = $state('');
+  let minSizeMB = $state('');
+  let maxSizeMB = $state('');
+  let sortBy = $state<'date' | 'name' | 'size' | 'expiry' | 'deleted'>('date');
   let sortDir = $state<'desc' | 'asc'>('desc');
+  const PAGE_SIZE = 60;
+  let pageOffset = $state(0);
   let viewMode = $state<'grid' | 'list'>(
     (localStorage.getItem('claudy-view') as 'grid' | 'list') || 'grid'
   );
+
+  // Drag & drop between folders
+  let dragItem = $state<{ kind: 'file' | 'folder'; id: string } | null>(null);
+  let dropTargetFolderId = $state<string | null>(null);
+  let lastSelectedIdx = $state<number>(-1);
+
+  // Folder / Tag / Trash modals
+  let newFolderOpen = $state(false);
+  let newFolderName = $state('');
+  let renameFolderTarget = $state<FolderItem | null>(null);
+  let renameFolderValue = $state('');
+  let moveModalFiles = $state<string[] | null>(null);
+  let moveTargetFolderId = $state('');
+  let tagEditorFile = $state<FileItem | null>(null);
+  let tagEditorSelected = $state<Set<string>>(new Set());
+  let tagInput = $state('');
+  let tagManagerOpen = $state(false);
+  let newTagName = $state('');
+  let newTagColor = $state('');
+  let emptyTrashOpen = $state(false);
+  let deletePermanent = $state(false);
 
   // Pre-upload options & queue
   let uploadStorage = $state<'' | 'local' | 'oci'>('');
@@ -153,7 +215,49 @@
   }
 
   async function loadAll() {
-    await Promise.all([loadFiles(), loadStats()]);
+    await Promise.all([loadFiles(), loadFolders(), loadTags(), loadStats()]);
+  }
+
+  async function loadFolders() {
+    try {
+      const [curRes, allRes] = await Promise.all([
+        api.listFolders(section === 'trash' ? { trashed: true } : { parent_id: currentFolderId }),
+        api.listFolders({ all: true }),
+      ]);
+      folders = curRes.folders;
+      breadcrumbs = section === 'folders' ? curRes.breadcrumbs : [];
+      allFolders = allRes.folders;
+    } catch {
+      // non-critical
+    }
+  }
+
+  async function loadTags() {
+    try {
+      const res = await api.listTags();
+      tags = res.tags;
+    } catch {
+      // non-critical
+    }
+  }
+
+  function switchSection(next: FileSection, folderId = '') {
+    section = next;
+    currentFolderId = next === 'folders' ? folderId : '';
+    pageOffset = 0;
+    selectedIds = new Set();
+    lastSelectedIdx = -1;
+    if (next === 'trash' && sortBy !== 'deleted') sortBy = 'deleted';
+    else if (next !== 'trash' && sortBy === 'deleted') sortBy = 'date';
+    loadAll();
+  }
+
+  function openFolder(id: string) {
+    section = 'folders';
+    currentFolderId = id;
+    pageOffset = 0;
+    selectedIds = new Set();
+    loadAll();
   }
 
   async function loadFiles() {
@@ -161,15 +265,27 @@
     listAbort = new AbortController();
     loadingFiles = true;
     try {
+      const minB = minSizeMB ? Math.round(Number(minSizeMB) * 1024 * 1024) : 0;
+      const maxB = maxSizeMB ? Math.round(Number(maxSizeMB) * 1024 * 1024) : 0;
+      const folderParam = section === 'folders' ? (currentFolderId || 'root') : '';
       const res = await api.listFiles(
         {
           q: searchQuery.trim(),
           kind: kindFilter,
           storage: storageFilter,
+          folder_id: folderParam,
+          tag: selectedTagId,
+          favorite: section === 'favorites',
           pinned: pinnedOnly,
+          trashed: section === 'trash',
+          date_from: dateFrom,
+          date_to: dateTo,
+          min_size: minB > 0 ? minB : undefined,
+          max_size: maxB > 0 ? maxB : undefined,
           sort: sortBy,
           dir: sortDir,
-          limit: 120,
+          limit: PAGE_SIZE,
+          offset: pageOffset,
         },
         listAbort.signal
       );
@@ -270,12 +386,37 @@
       }
     })();
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!authenticated || activeTab !== 'files') return;
+      const el = document.activeElement;
+      const inInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+      if (e.key === 'Escape') {
+        menuFileId = null;
+        if (selectedIds.size > 0) selectedIds = new Set();
+        return;
+      }
+      if (inInput) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputEl?.focus();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        toggleSelectAll();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+        e.preventDefault();
+        deletePermanent = section === 'trash';
+        bulkDeleteOpen = true;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     return () => {
       if (statsInterval) clearInterval(statsInterval);
       window.removeEventListener('popstate', onPop);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('paste', handleGlobalPaste);
       window.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
     };
   });
 
@@ -316,6 +457,7 @@
   }
 
   function onSearchInput() {
+    pageOffset = 0;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(loadFiles, 220);
   }
@@ -359,6 +501,7 @@
         storage: uploadStorage || undefined,
         retentionDays: uploadRetention,
         pinned: uploadPinned,
+        folderId: section === 'folders' ? currentFolderId : undefined,
       },
       (p) => {
         queue = queue.map((q) =>
@@ -405,11 +548,19 @@
     queue = queue.filter((q) => q.status === 'queued' || q.status === 'uploading');
   }
 
-  // Selection helpers
-  function toggleSelect(id: string) {
+  // Selection helpers (with Shift+Click range select)
+  function toggleSelect(id: string, e?: MouseEvent) {
+    const idx = files.findIndex((f) => f.id === id);
     const next = new Set(selectedIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    if (e?.shiftKey && lastSelectedIdx >= 0 && idx >= 0) {
+      const lo = Math.min(lastSelectedIdx, idx);
+      const hi = Math.max(lastSelectedIdx, idx);
+      for (let i = lo; i <= hi; i++) next.add(files[i].id);
+    } else {
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+    }
+    lastSelectedIdx = idx;
     selectedIds = next;
   }
 
@@ -426,16 +577,188 @@
     if (!deleteTarget || deleting) return;
     deleting = true;
     try {
-      await api.deleteFile(deleteTarget.id);
+      const res = await api.deleteFile(deleteTarget.id, deletePermanent || section === 'trash');
       files = files.filter((f) => f.id !== deleteTarget?.id);
       total = Math.max(0, total - 1);
       deleteTarget = null;
-      showToast('File deleted');
+      deletePermanent = false;
+      showToast(res.trashed ? 'Moved to Trash' : 'Permanently deleted');
       await loadStats();
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Delete failed', 'err');
     } finally {
       deleting = false;
+    }
+  }
+
+  async function restoreSingleFile(f: FileItem) {
+    try {
+      await api.restoreFile(f.id);
+      showToast(`Restored ${f.original_name}`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed', 'err');
+    }
+  }
+
+  async function toggleFavorite(f: FileItem) {
+    try {
+      const updated = await api.updateFile(f.id, { favorite: !f.favorite });
+      if (section === 'favorites' && !updated.favorite) {
+        files = files.filter((x) => x.id !== updated.id);
+        total = Math.max(0, total - 1);
+      } else {
+        files = files.map((x) => (x.id === updated.id ? updated : x));
+      }
+      showToast(updated.favorite ? 'Added to Favorites' : 'Removed from Favorites');
+      loadStats();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed', 'err');
+    }
+  }
+
+  // Folder actions
+  async function createNewFolder(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newFolderName.trim()) return;
+    try {
+      await api.createFolder(newFolderName.trim(), section === 'folders' ? currentFolderId : '');
+      newFolderName = '';
+      newFolderOpen = false;
+      showToast('Folder created');
+      await loadFolders();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create folder', 'err');
+    }
+  }
+
+  async function saveFolderRename(e: SubmitEvent) {
+    e.preventDefault();
+    if (!renameFolderTarget || !renameFolderValue.trim()) return;
+    try {
+      await api.updateFolder(renameFolderTarget.id, { name: renameFolderValue.trim() });
+      renameFolderTarget = null;
+      showToast('Folder renamed');
+      await loadFolders();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
+    }
+  }
+
+  async function removeFolder(folder: FolderItem, permanent = false) {
+    try {
+      const res = await api.deleteFolder(folder.id, permanent || section === 'trash');
+      showToast(res.trashed ? 'Folder moved to Trash' : 'Folder deleted');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete folder failed', 'err');
+    }
+  }
+
+  async function restoreFolderItem(folder: FolderItem) {
+    try {
+      await api.restoreFolder(folder.id);
+      showToast(`Restored folder ${folder.name}`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed', 'err');
+    }
+  }
+
+  async function handleDropOnFolder(targetFolderId: string) {
+    dropTargetFolderId = null;
+    if (!dragItem) return;
+    const item = dragItem;
+    dragItem = null;
+    try {
+      if (item.kind === 'file') {
+        const ids = selectedIds.has(item.id) ? Array.from(selectedIds) : [item.id];
+        await api.bulkFiles('move_folder', ids, { folderId: targetFolderId });
+        selectedIds = new Set();
+        showToast(`Moved ${ids.length} file(s)`);
+      } else {
+        if (item.id === targetFolderId) return;
+        await api.updateFolder(item.id, { parent_id: targetFolderId });
+        showToast('Folder moved');
+      }
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+    }
+  }
+
+  async function confirmMoveFiles(e: SubmitEvent) {
+    e.preventDefault();
+    if (!moveModalFiles || moveModalFiles.length === 0) return;
+    try {
+      await api.bulkFiles('move_folder', moveModalFiles, { folderId: moveTargetFolderId });
+      moveModalFiles = null;
+      selectedIds = new Set();
+      showToast('Moved to folder');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+    }
+  }
+
+  // Tag actions
+  function openTagEditor(f: FileItem) {
+    tagEditorFile = f;
+    tagEditorSelected = new Set((f.tags || []).map((t) => t.id));
+    tagInput = '';
+  }
+
+  async function saveFileTags() {
+    if (!tagEditorFile) return;
+    try {
+      const updated = await api.updateFile(tagEditorFile.id, { tag_ids: Array.from(tagEditorSelected) });
+      files = files.map((x) => (x.id === updated.id ? updated : x));
+      tagEditorFile = null;
+      showToast('Tags updated');
+      loadTags();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update tags', 'err');
+    }
+  }
+
+  async function createTagQuick(name: string, color = '') {
+    if (!name.trim()) return;
+    try {
+      const created = await api.createTag(name.trim(), color);
+      tags = [...tags, created].sort((a, b) => a.name.localeCompare(b.name));
+      if (tagEditorFile) {
+        const next = new Set(tagEditorSelected);
+        next.add(created.id);
+        tagEditorSelected = next;
+        tagInput = '';
+      }
+      newTagName = '';
+      newTagColor = '';
+      showToast(`Tag "${created.name}" created`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create tag', 'err');
+    }
+  }
+
+  async function removeTagGlobal(id: string) {
+    try {
+      await api.deleteTag(id);
+      if (selectedTagId === id) selectedTagId = '';
+      showToast('Tag deleted');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete tag', 'err');
+    }
+  }
+
+  async function confirmEmptyTrash() {
+    try {
+      const res = await api.emptyTrash();
+      emptyTrashOpen = false;
+      showToast(`Emptied Trash (${res.purged} file(s) permanently removed)`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Empty Trash failed', 'err');
     }
   }
 
@@ -495,13 +818,17 @@
     }
   }
 
-  async function runBulk(action: 'delete' | 'pin' | 'unpin' | 'retention', days?: number) {
+  async function runBulk(
+    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention',
+    opts?: { retentionDays?: number; folderId?: string; tagId?: string }
+  ) {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     try {
-      const res = await api.bulkFiles(action, ids, days);
+      const res = await api.bulkFiles(action, ids, opts);
       selectedIds = new Set();
       bulkDeleteOpen = false;
+      deletePermanent = false;
       showToast(`Updated ${res.affected} file(s)`);
       await loadAll();
     } catch (err) {
@@ -787,7 +1114,126 @@
           </section>
         {/if}
 
-        <!-- Drag & Drop Upload + Pre-upload Controls -->
+        <!-- Section Switcher: All Files / Folders / Favorites / Trash -->
+        <section class="flex flex-wrap items-center justify-between gap-2">
+          <div class="inline-flex flex-wrap rounded-md border border-border bg-card p-0.5 text-xs">
+            <button
+              type="button"
+              onclick={() => switchSection('all')}
+              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                section === 'all' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <FileIcon class="h-3.5 w-3.5" />
+              <span>All Files</span>
+              {#if stats}<span class="font-mono text-[10px] opacity-75">{stats.storage.total_count}</span>{/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => switchSection('folders')}
+              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                section === 'folders' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Folder class="h-3.5 w-3.5" />
+              <span>Folders</span>
+              {#if allFolders.length > 0}<span class="font-mono text-[10px] opacity-75">{allFolders.length}</span>{/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => switchSection('favorites')}
+              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                section === 'favorites' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Star class="h-3.5 w-3.5" />
+              <span>Favorites</span>
+              {#if stats?.storage.favorites_count}<span class="font-mono text-[10px] opacity-75">{stats.storage.favorites_count}</span>{/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => switchSection('trash')}
+              class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                section === 'trash' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              <span>Trash</span>
+              {#if stats?.storage.trash_count}
+                <span class="font-mono text-[10px] opacity-75">
+                  {stats.storage.trash_count} &middot; {formatBytes(stats.storage.trash_bytes || 0)}
+                </span>
+              {/if}
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onclick={() => (tagManagerOpen = true)}
+              class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <Tag class="h-3.5 w-3.5" />
+              <span>Tags</span>
+            </button>
+            {#if section === 'folders'}
+              <button
+                type="button"
+                onclick={() => { newFolderName = ''; newFolderOpen = true; }}
+                class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
+              >
+                <FolderPlus class="h-3.5 w-3.5" />
+                <span>New Folder</span>
+              </button>
+            {/if}
+            {#if section === 'trash' && ((stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
+              <button
+                type="button"
+                onclick={() => (emptyTrashOpen = true)}
+                class="inline-flex h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>Empty Trash</span>
+              </button>
+            {/if}
+          </div>
+        </section>
+
+        <!-- Breadcrumbs when browsing Folders -->
+        {#if section === 'folders'}
+          <nav class="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            <button
+              type="button"
+              onclick={() => openFolder('')}
+              ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
+              ondragleave={() => (dropTargetFolderId = null)}
+              ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
+              class={`rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground cursor-pointer ${
+                currentFolderId === '' ? 'font-medium text-foreground' : ''
+              } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground bg-accent' : ''}`}
+            >
+              Root
+            </button>
+            {#each breadcrumbs as bc (bc.id)}
+              <ChevronRight class="h-3.5 w-3.5 opacity-50" />
+              <button
+                type="button"
+                onclick={() => openFolder(bc.id)}
+                ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
+                ondragleave={() => (dropTargetFolderId = null)}
+                ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
+                class={`rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground cursor-pointer ${
+                  currentFolderId === bc.id ? 'font-medium text-foreground' : ''
+                } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground bg-accent' : ''}`}
+              >
+                {bc.name}
+              </button>
+            {/each}
+          </nav>
+        {/if}
+
+        <!-- Drag & Drop Upload + Pre-upload Controls (hidden in Trash) -->
+        {#if section !== 'trash'}
         <section class="space-y-2.5">
           <label
             ondragover={(e) => {
@@ -821,6 +1267,9 @@
               Drop any files, click to upload, or press Cmd/Ctrl + V (paste text to create a note)
             </p>
             <p class="text-[11px] text-muted-foreground">
+              {#if section === 'folders' && breadcrumbs.length > 0}
+                Uploading directly into <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span> &middot;
+              {/if}
               Resumable chunked uploads for large files up to 2 GB &middot; SHA-256 deduplication enabled
             </p>
           </label>
@@ -914,6 +1363,65 @@
             </div>
           {/if}
         </section>
+        {/if}
+
+        <!-- Folders Grid (Folders view or trashed folders in Trash) -->
+        {#if (section === 'folders' || section === 'trash') && folders.length > 0}
+          <section class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {#each folders as folder (folder.id)}
+              <div
+                role="button"
+                tabindex="0"
+                draggable={section === 'folders'}
+                ondragstart={() => (dragItem = { kind: 'folder', id: folder.id })}
+                ondragend={() => { dragItem = null; dropTargetFolderId = null; }}
+                ondragover={(e) => {
+                  if (section === 'folders' && dragItem && dragItem.id !== folder.id) {
+                    e.preventDefault();
+                    dropTargetFolderId = folder.id;
+                  }
+                }}
+                ondragleave={() => (dropTargetFolderId = null)}
+                ondrop={(e) => {
+                  e.preventDefault();
+                  if (section === 'folders') handleDropOnFolder(folder.id);
+                }}
+                onclick={() => { if (section === 'folders') openFolder(folder.id); }}
+                onkeydown={(e) => { if (section === 'folders' && e.key === 'Enter') openFolder(folder.id); }}
+                class={`group flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2.5 text-xs transition-colors cursor-pointer ${
+                  dropTargetFolderId === folder.id ? 'border-foreground bg-accent' : 'border-border hover:border-muted-foreground/50'
+                }`}
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div class="min-w-0">
+                    <div class="truncate font-medium text-foreground">{folder.name}</div>
+                    <div class="font-mono text-[10px] text-muted-foreground">
+                      {folder.file_count} files{folder.subfolder_count > 0 ? ` · ${folder.subfolder_count} folders` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-0.5 shrink-0" role="presentation" onclick={(e) => e.stopPropagation()}>
+                  {#if section === 'trash'}
+                    <button type="button" onclick={() => restoreFolderItem(folder)} title="Restore folder" class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+                      <RotateCcw class="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onclick={() => removeFolder(folder, true)} title="Delete permanently" class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </button>
+                  {:else}
+                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                      <Pencil class="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onclick={() => removeFolder(folder, false)} title="Move folder to Trash" class="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </section>
+        {/if}
 
         <!-- Bulk Action Bar -->
         {#if selectedIds.size > 0}
@@ -925,64 +1433,118 @@
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onclick={runBulkZip}
-                class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-              >
-                <Download class="h-3.5 w-3.5" /> Download ZIP
-              </button>
-              <button
-                type="button"
-                onclick={() => runBulk('pin')}
-                class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-              >
-                <Pin class="h-3.5 w-3.5" /> Pin
-              </button>
-              <button
-                type="button"
-                onclick={() => runBulk('unpin')}
-                class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
-              >
-                <PinOff class="h-3.5 w-3.5" /> Unpin
-              </button>
-              <select
-                onchange={(e) => {
-                  const v = e.currentTarget.value;
-                  if (v !== '') {
-                    runBulk('retention', Number(v));
-                    e.currentTarget.value = '';
-                  }
-                }}
-                class="h-7 rounded border border-border bg-background px-2 text-xs"
-              >
-                <option value="">Set expiry...</option>
-                <option value="1">24 hours</option>
-                <option value="7">7 days</option>
-                <option value="30">30 days</option>
-                <option value="90">90 days</option>
-                <option value="0">Never</option>
-              </select>
-              <button
-                type="button"
-                onclick={() => (bulkDeleteOpen = true)}
-                class="inline-flex h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
-              >
-                <Trash2 class="h-3.5 w-3.5" /> Delete
-              </button>
+              {#if section === 'trash'}
+                <button
+                  type="button"
+                  onclick={() => runBulk('restore')}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <RotateCcw class="h-3.5 w-3.5" /> Restore
+                </button>
+                <button
+                  type="button"
+                  onclick={() => { deletePermanent = true; bulkDeleteOpen = true; }}
+                  class="inline-flex h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                >
+                  <Trash2 class="h-3.5 w-3.5" /> Delete permanently
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={runBulkZip}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <Download class="h-3.5 w-3.5" /> ZIP
+                </button>
+                <button
+                  type="button"
+                  onclick={() => { moveModalFiles = Array.from(selectedIds); moveTargetFolderId = currentFolderId; }}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <FolderInput class="h-3.5 w-3.5" /> Move
+                </button>
+                <button
+                  type="button"
+                  onclick={() => runBulk('favorite')}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <Star class="h-3.5 w-3.5" /> Favorite
+                </button>
+                {#if tags.length > 0}
+                  <select
+                    onchange={(e) => {
+                      const v = e.currentTarget.value;
+                      if (v) {
+                        const [op, tid] = v.split(':');
+                        runBulk(op === 'add' ? 'add_tag' : 'remove_tag', { tagId: tid });
+                        e.currentTarget.value = '';
+                      }
+                    }}
+                    class="h-7 rounded border border-border bg-background px-2 text-xs"
+                  >
+                    <option value="">Tag...</option>
+                    {#each tags as t (t.id)}
+                      <option value={`add:${t.id}`}>+ {t.name}</option>
+                    {/each}
+                    {#each tags as t (t.id)}
+                      <option value={`rem:${t.id}`}>− {t.name}</option>
+                    {/each}
+                  </select>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => runBulk('pin')}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <Pin class="h-3.5 w-3.5" /> Pin
+                </button>
+                <button
+                  type="button"
+                  onclick={() => runBulk('unpin')}
+                  class="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
+                >
+                  <PinOff class="h-3.5 w-3.5" /> Unpin
+                </button>
+                <select
+                  onchange={(e) => {
+                    const v = e.currentTarget.value;
+                    if (v !== '') {
+                      runBulk('retention', { retentionDays: Number(v) });
+                      e.currentTarget.value = '';
+                    }
+                  }}
+                  class="h-7 rounded border border-border bg-background px-2 text-xs"
+                >
+                  <option value="">Expiry...</option>
+                  <option value="1">24 hours</option>
+                  <option value="7">7 days</option>
+                  <option value="30">30 days</option>
+                  <option value="90">90 days</option>
+                  <option value="0">Never</option>
+                </select>
+                <button
+                  type="button"
+                  onclick={() => { deletePermanent = false; bulkDeleteOpen = true; }}
+                  class="inline-flex h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                >
+                  <Trash2 class="h-3.5 w-3.5" /> Trash
+                </button>
+              {/if}
             </div>
           </section>
         {/if}
 
         <!-- Filters, Sort & View Toolbar -->
-        <section class="flex flex-wrap items-center justify-between gap-2">
+        <section class="space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="relative flex-1 min-w-[180px] max-w-xs">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
+              bind:this={searchInputEl}
               type="search"
               bind:value={searchQuery}
               oninput={onSearchInput}
-              placeholder="Search filename, ID, language..."
+              placeholder="Search name, ID, tag... (press /)"
               class="h-8 w-full rounded-md border border-border bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
             />
           </div>
@@ -990,7 +1552,7 @@
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
             <select
               bind:value={kindFilter}
-              onchange={loadFiles}
+              onchange={() => { pageOffset = 0; loadFiles(); }}
               class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
             >
               <option value="all">All types</option>
@@ -1007,7 +1569,7 @@
 
             <select
               bind:value={storageFilter}
-              onchange={loadFiles}
+              onchange={() => { pageOffset = 0; loadFiles(); }}
               class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
             >
               <option value="all">All storage</option>
@@ -1015,10 +1577,24 @@
               <option value="oci">OCI</option>
             </select>
 
+            {#if tags.length > 0}
+              <select
+                bind:value={selectedTagId}
+                onchange={() => { pageOffset = 0; loadFiles(); }}
+                class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
+              >
+                <option value="">All tags</option>
+                {#each tags as t (t.id)}
+                  <option value={t.id}>#{t.name}</option>
+                {/each}
+              </select>
+            {/if}
+
             <button
               type="button"
               onclick={() => {
                 pinnedOnly = !pinnedOnly;
+                pageOffset = 0;
                 loadFiles();
               }}
               class={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 transition-colors cursor-pointer ${
@@ -1029,15 +1605,29 @@
               <span>Pinned</span>
             </button>
 
+            <button
+              type="button"
+              onclick={() => (showAdvFilters = !showAdvFilters)}
+              title="Date & size filters"
+              class={`inline-flex h-8 items-center gap-1 rounded-md border px-2 transition-colors cursor-pointer ${
+                showAdvFilters || dateFrom || dateTo || minSizeMB || maxSizeMB
+                  ? 'border-foreground bg-accent text-foreground'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5" />
+            </button>
+
             <select
               bind:value={sortBy}
-              onchange={loadFiles}
+              onchange={() => { pageOffset = 0; loadFiles(); }}
               class="h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
             >
               <option value="date">Sort: Date</option>
               <option value="name">Sort: Name</option>
               <option value="size">Sort: Size</option>
               <option value="expiry">Sort: Expiry</option>
+              {#if section === 'trash'}<option value="deleted">Sort: Deleted</option>{/if}
             </select>
 
             <button
@@ -1067,6 +1657,37 @@
               </button>
             </div>
           </div>
+        </div>
+
+        {#if showAdvFilters}
+          <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <label class="inline-flex items-center gap-1.5">
+              <span>From</span>
+              <input type="date" bind:value={dateFrom} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span>To</span>
+              <input type="date" bind:value={dateTo} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span>Min MB</span>
+              <input type="number" min="0" step="0.5" bind:value={minSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="0" class="h-7 w-18 rounded border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span>Max MB</span>
+              <input type="number" min="0" step="0.5" bind:value={maxSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="∞" class="h-7 w-18 rounded border border-border bg-background px-2 text-xs text-foreground" />
+            </label>
+            {#if dateFrom || dateTo || minSizeMB || maxSizeMB || selectedTagId}
+              <button
+                type="button"
+                onclick={() => { dateFrom = ''; dateTo = ''; minSizeMB = ''; maxSizeMB = ''; selectedTagId = ''; pageOffset = 0; loadFiles(); }}
+                class="ml-auto text-xs text-foreground hover:underline cursor-pointer"
+              >
+                Reset filters
+              </button>
+            {/if}
+          </div>
+        {/if}
         </section>
 
         <!-- Gallery -->
@@ -1082,6 +1703,10 @@
           <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each files as f (f.id)}
               <article
+                draggable={section !== 'trash'}
+                ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
+                ondragend={() => { dragItem = null; dropTargetFolderId = null; }}
+                oncontextmenu={(e) => { e.preventDefault(); menuFileId = f.id; }}
                 class={`group relative rounded-lg border bg-card transition-colors ${
                   selectedIds.has(f.id) ? 'border-foreground' : 'border-border hover:border-muted-foreground/40'
                 }`}
@@ -1116,7 +1741,7 @@
                   <!-- Select checkbox -->
                   <button
                     type="button"
-                    onclick={() => toggleSelect(f.id)}
+                    onclick={(e) => toggleSelect(f.id, e)}
                     aria-label="Select file"
                     class={`absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded border text-[10px] transition-opacity cursor-pointer ${
                       selectedIds.has(f.id)
@@ -1147,32 +1772,74 @@
                     <span class="shrink-0 text-[11px] font-mono text-muted-foreground">{formatBytes(f.size)}</span>
                   </div>
 
+                  {#if f.tags && f.tags.length > 0}
+                    <div class="flex flex-wrap gap-1">
+                      {#each f.tags as t (t.id)}
+                        <button
+                          type="button"
+                          onclick={() => { selectedTagId = selectedTagId === t.id ? '' : t.id; pageOffset = 0; loadFiles(); }}
+                          class="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(t.color)}`}></span>
+                          <span>{t.name}</span>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+
                   <div class="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span class="inline-flex items-center gap-1">
                       <Clock class="h-3 w-3" />
-                      {formatRetention(f.expires_at, f.pinned)}
+                      {section === 'trash' && f.trash_purge_at ? `Purges ${formatDate(f.trash_purge_at)}` : formatRetention(f.expires_at, f.pinned)}
                     </span>
 
                     <div class="relative flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        onclick={() => copy(f.url, 'Direct link copied')}
-                        title="Copy direct URL"
-                        class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
-                      >
-                        <Copy class="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          menuFileId = menuFileId === f.id ? null : f.id;
-                        }}
-                        title="More actions"
-                        class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
-                      >
-                        <MoreHorizontal class="h-3.5 w-3.5" />
-                      </button>
+                      {#if section === 'trash'}
+                        <button
+                          type="button"
+                          onclick={() => restoreSingleFile(f)}
+                          title="Restore file"
+                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                        >
+                          <RotateCcw class="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => { deleteTarget = f; deletePermanent = true; }}
+                          title="Delete permanently"
+                          class="rounded p-1 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                        >
+                          <Trash2 class="h-3.5 w-3.5" />
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          onclick={() => toggleFavorite(f)}
+                          title={f.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                          class={`rounded p-1 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'hover:text-foreground'}`}
+                        >
+                          <Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => copy(f.url, 'Direct link copied')}
+                          title="Copy direct URL"
+                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                        >
+                          <Copy class="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            menuFileId = menuFileId === f.id ? null : f.id;
+                          }}
+                          title="More actions"
+                          class="rounded p-1 hover:bg-accent hover:text-foreground cursor-pointer"
+                        >
+                          <MoreHorizontal class="h-3.5 w-3.5" />
+                        </button>
+                      {/if}
 
                       {#if menuFileId === f.id}
                         <div
@@ -1188,6 +1855,15 @@
                           <button type="button" onclick={() => { renameTarget = f; renameValue = f.original_name; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
                             <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> Rename
                           </button>
+                          <button type="button" onclick={() => { toggleFavorite(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                            <Star class="h-3.5 w-3.5 text-muted-foreground" /> {f.favorite ? 'Unfavorite' : 'Favorite'}
+                          </button>
+                          <button type="button" onclick={() => { openTagEditor(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                            <Tag class="h-3.5 w-3.5 text-muted-foreground" /> Tags
+                          </button>
+                          <button type="button" onclick={() => { moveModalFiles = [f.id]; moveTargetFolderId = f.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                            <FolderInput class="h-3.5 w-3.5 text-muted-foreground" /> Move to folder
+                          </button>
                           <button type="button" onclick={() => { togglePin(f); menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
                             {#if f.pinned}<PinOff class="h-3.5 w-3.5 text-muted-foreground" /> Unpin{:else}<Pin class="h-3.5 w-3.5 text-muted-foreground" /> Pin file{/if}
                           </button>
@@ -1199,8 +1875,8 @@
                               <ArrowLeftRight class="h-3.5 w-3.5 text-muted-foreground" /> Move to {f.storage_type === 'local' ? 'OCI' : 'SSD'}
                             </button>
                           {/if}
-                          <button type="button" onclick={() => { deleteTarget = f; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-destructive hover:bg-destructive/10 cursor-pointer">
-                            <Trash2 class="h-3.5 w-3.5" /> Delete
+                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = false; menuFileId = null; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-destructive hover:bg-destructive/10 cursor-pointer">
+                            <Trash2 class="h-3.5 w-3.5" /> Move to Trash
                           </button>
                         </div>
                       {/if}
@@ -1264,9 +1940,16 @@
                     <td class="hidden sm:table-cell px-3 py-2.5 text-muted-foreground whitespace-nowrap">{formatRetention(f.expires_at, f.pinned)}</td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
                       <div class="inline-flex items-center gap-1">
-                        <button type="button" onclick={() => copy(f.url, 'Direct link copied')} title="Copy direct URL" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
-                        <button type="button" onclick={() => togglePin(f)} title={f.pinned ? 'Unpin' : 'Pin'} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">{#if f.pinned}<PinOff class="h-3.5 w-3.5" />{:else}<Pin class="h-3.5 w-3.5" />{/if}</button>
-                        <button type="button" onclick={() => (deleteTarget = f)} title="Delete" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
+                        {#if section === 'trash'}
+                          <button type="button" onclick={() => restoreSingleFile(f)} title="Restore" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><RotateCcw class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = true; }} title="Delete permanently" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
+                        {:else}
+                          <button type="button" onclick={() => toggleFavorite(f)} title={f.favorite ? 'Unfavorite' : 'Favorite'} class={`rounded p-1.5 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'text-muted-foreground hover:text-foreground'}`}><Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} /></button>
+                          <button type="button" onclick={() => openTagEditor(f)} title="Tags" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Tag class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => copy(f.url, 'Direct link copied')} title="Copy direct URL" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => togglePin(f)} title={f.pinned ? 'Unpin' : 'Pin'} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">{#if f.pinned}<PinOff class="h-3.5 w-3.5" />{:else}<Pin class="h-3.5 w-3.5" />{/if}</button>
+                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = false; }} title="Move to Trash" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
+                        {/if}
                       </div>
                     </td>
                   </tr>
@@ -1274,6 +1957,33 @@
               </tbody>
             </table>
           </section>
+        {/if}
+
+        <!-- Backend Pagination -->
+        {#if total > PAGE_SIZE}
+          <nav class="flex items-center justify-between text-xs text-muted-foreground pt-1">
+            <span class="font-mono text-[11px]">
+              Showing {pageOffset + 1}–{Math.min(pageOffset + PAGE_SIZE, total)} of {total}
+            </span>
+            <div class="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={pageOffset === 0}
+                onclick={() => { pageOffset = Math.max(0, pageOffset - PAGE_SIZE); loadFiles(); }}
+                class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 hover:bg-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft class="h-3.5 w-3.5" /> Prev
+              </button>
+              <button
+                type="button"
+                disabled={pageOffset + PAGE_SIZE >= total}
+                onclick={() => { pageOffset += PAGE_SIZE; loadFiles(); }}
+                class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 hover:bg-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
+              >
+                Next <ChevronRight class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </nav>
         {/if}
       {/if}
     </main>
@@ -1347,21 +2057,189 @@
 
 <!-- Delete Confirmation Modal -->
 {#if deleteTarget || bulkDeleteOpen}
+  {@const isPerm = deletePermanent || section === 'trash'}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
-      <h2 class="text-sm font-semibold">{bulkDeleteOpen ? `Delete ${selectedIds.size} files?` : 'Delete file?'}</h2>
-      <p class="mt-2 text-xs text-muted-foreground">
+      <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
-          This will permanently remove the selected files. Shared deduplicated blobs stay intact if referenced elsewhere.
-        {:else if deleteTarget}
-          Permanently remove <span class="font-mono text-foreground">{deleteTarget.original_name}</span> ({formatBytes(deleteTarget.size)}).
+          {isPerm ? `Permanently delete ${selectedIds.size} files?` : `Move ${selectedIds.size} files to Trash?`}
+        {:else}
+          {isPerm ? 'Permanently delete file?' : 'Move file to Trash?'}
+        {/if}
+      </h2>
+      <p class="mt-2 text-xs text-muted-foreground">
+        {#if isPerm}
+          This action cannot be undone. Shared deduplicated blobs stay intact if referenced elsewhere.
+        {:else}
+          Public links will be disabled immediately. You can restore files from Trash before automatic purge.
         {/if}
       </p>
       <div class="mt-5 flex justify-end gap-2 text-xs">
-        <button type="button" onclick={() => { deleteTarget = null; bulkDeleteOpen = false; }} disabled={deleting} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-        <button type="button" onclick={() => (bulkDeleteOpen ? runBulk('delete') : confirmDelete())} disabled={deleting} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer">
-          {deleting ? 'Deleting...' : 'Delete'}
+        <button type="button" onclick={() => { deleteTarget = null; bulkDeleteOpen = false; deletePermanent = false; }} disabled={deleting} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={() => (bulkDeleteOpen ? runBulk(isPerm ? 'permanent_delete' : 'delete') : confirmDelete())} disabled={deleting} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer">
+          {deleting ? 'Working...' : isPerm ? 'Delete permanently' : 'Move to Trash'}
         </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- New Folder Modal -->
+{#if newFolderOpen}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
+      <h2 class="text-sm font-semibold">New folder</h2>
+      <form onsubmit={createNewFolder} class="space-y-3">
+        <input type="text" bind:value={newFolderName} placeholder="Folder name" required class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground" />
+        <div class="flex justify-end gap-2 text-xs">
+          <button type="button" onclick={() => (newFolderOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Rename Folder Modal -->
+{#if renameFolderTarget}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
+      <h2 class="text-sm font-semibold">Rename folder</h2>
+      <form onsubmit={saveFolderRename} class="space-y-3">
+        <input type="text" bind:value={renameFolderValue} required class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground" />
+        <div class="flex justify-end gap-2 text-xs">
+          <button type="button" onclick={() => (renameFolderTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Move Files to Folder Modal -->
+{#if moveModalFiles}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
+      <h2 class="text-sm font-semibold">Move {moveModalFiles.length} file(s) to folder</h2>
+      <form onsubmit={confirmMoveFiles} class="space-y-3 text-xs">
+        <select bind:value={moveTargetFolderId} class="h-8 w-full rounded-md border border-border bg-background px-2.5">
+          <option value="">Root (no folder)</option>
+          {#each allFolders as fl (fl.id)}
+            <option value={fl.id}>{fl.name}</option>
+          {/each}
+        </select>
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick={() => (moveModalFiles = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Edit File Tags Modal (with autocomplete & quick create) -->
+{#if tagEditorFile}
+  {@const filteredTags = tags.filter((t) => !tagInput.trim() || t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
+      <h2 class="text-sm font-semibold truncate">Tags &middot; {tagEditorFile.original_name}</h2>
+      <div class="flex gap-1.5">
+        <input
+          type="text"
+          bind:value={tagInput}
+          placeholder="Filter or create tag..."
+          class="h-8 flex-1 rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+        />
+        {#if tagInput.trim() && !tags.some((t) => t.name.toLowerCase() === tagInput.trim().toLowerCase())}
+          <button type="button" onclick={() => createTagQuick(tagInput)} class="h-8 rounded-md border border-border px-2.5 hover:bg-accent cursor-pointer">
+            + Create
+          </button>
+        {/if}
+      </div>
+      <div class="max-h-48 overflow-y-auto divide-y divide-border rounded-md border border-border">
+        {#if filteredTags.length === 0}
+          <p class="p-3 text-muted-foreground">No matching tags. Type a name and click + Create.</p>
+        {:else}
+          {#each filteredTags as t (t.id)}
+            <label class="flex items-center justify-between px-3 py-2 hover:bg-muted/40 cursor-pointer">
+              <span class="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={tagEditorSelected.has(t.id)}
+                  onchange={() => {
+                    const next = new Set(tagEditorSelected);
+                    if (next.has(t.id)) next.delete(t.id);
+                    else next.add(t.id);
+                    tagEditorSelected = next;
+                  }}
+                  class="accent-foreground"
+                />
+                <span class={`h-2 w-2 rounded-full ${tagDotClass(t.color)}`}></span>
+                <span>{t.name}</span>
+              </span>
+              <span class="font-mono text-[10px] text-muted-foreground">{t.file_count ?? 0}</span>
+            </label>
+          {/each}
+        {/if}
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick={() => (tagEditorFile = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={saveFileTags} class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Save</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Tag Manager Modal -->
+{#if tagManagerOpen}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">Manage Tags</h2>
+        <button type="button" onclick={() => (tagManagerOpen = false)} class="rounded p-1 hover:bg-accent cursor-pointer"><X class="h-4 w-4" /></button>
+      </div>
+      <form onsubmit={(e) => { e.preventDefault(); createTagQuick(newTagName, newTagColor); }} class="flex flex-wrap items-center gap-1.5">
+        <input type="text" bind:value={newTagName} placeholder="New tag name" required class="h-8 flex-1 min-w-[140px] rounded-md border border-border bg-background px-2.5 text-xs" />
+        <select bind:value={newTagColor} class="h-8 rounded-md border border-border bg-background px-2 text-xs">
+          {#each TAG_COLORS as c}
+            <option value={c}>{c || 'neutral'}</option>
+          {/each}
+        </select>
+        <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Add</button>
+      </form>
+      <div class="max-h-56 overflow-y-auto divide-y divide-border rounded-md border border-border">
+        {#if tags.length === 0}
+          <p class="p-3 text-muted-foreground">No tags created yet.</p>
+        {:else}
+          {#each tags as t (t.id)}
+            <div class="flex items-center justify-between px-3 py-2">
+              <span class="inline-flex items-center gap-2">
+                <span class={`h-2 w-2 rounded-full ${tagDotClass(t.color)}`}></span>
+                <span class="font-medium">{t.name}</span>
+                <span class="font-mono text-[10px] text-muted-foreground">({t.file_count ?? 0})</span>
+              </span>
+              <button type="button" onclick={() => removeTagGlobal(t.id)} class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Empty Trash Confirmation Modal -->
+{#if emptyTrashOpen}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
+      <h2 class="text-sm font-semibold">Empty Trash?</h2>
+      <p class="mt-2 text-xs text-muted-foreground">
+        Permanently delete all files and folders in Trash ({formatBytes(stats?.storage.trash_bytes || 0)}). This cannot be undone.
+      </p>
+      <div class="mt-5 flex justify-end gap-2 text-xs">
+        <button type="button" onclick={() => (emptyTrashOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={confirmEmptyTrash} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 cursor-pointer">Empty Trash</button>
       </div>
     </div>
   </div>

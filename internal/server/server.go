@@ -183,9 +183,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/files", s.requireAdmin(s.handleAdminListFiles))
 	mux.HandleFunc("PATCH /api/admin/files/{id}", s.requireAdminCSRF(s.handleAdminUpdateFile))
 	mux.HandleFunc("DELETE /api/admin/files/{id}", s.requireAdminCSRF(s.handleAdminDeleteFile))
+	mux.HandleFunc("POST /api/admin/files/{id}/restore", s.requireAdminCSRF(s.handleAdminRestoreFile))
 	mux.HandleFunc("POST /api/admin/files/{id}/move", s.requireAdminCSRF(s.handleAdminMoveFile))
 	mux.HandleFunc("POST /api/admin/files/bulk", s.requireAdminCSRF(s.handleAdminBulkFiles))
 	mux.HandleFunc("POST /api/admin/files/zip", s.zipDownload)
+	mux.HandleFunc("GET /api/admin/folders", s.requireAdmin(s.handleAdminListFolders))
+	mux.HandleFunc("POST /api/admin/folders", s.requireAdminCSRF(s.handleAdminCreateFolder))
+	mux.HandleFunc("PATCH /api/admin/folders/{id}", s.requireAdminCSRF(s.handleAdminUpdateFolder))
+	mux.HandleFunc("DELETE /api/admin/folders/{id}", s.requireAdminCSRF(s.handleAdminDeleteFolder))
+	mux.HandleFunc("POST /api/admin/folders/{id}/restore", s.requireAdminCSRF(s.handleAdminRestoreFolder))
+	mux.HandleFunc("GET /api/admin/tags", s.requireAdmin(s.handleAdminListTags))
+	mux.HandleFunc("POST /api/admin/tags", s.requireAdminCSRF(s.handleAdminCreateTag))
+	mux.HandleFunc("PATCH /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminUpdateTag))
+	mux.HandleFunc("DELETE /api/admin/tags/{id}", s.requireAdminCSRF(s.handleAdminDeleteTag))
+	mux.HandleFunc("GET /api/admin/trash/settings", s.requireAdmin(s.handleAdminGetTrashSettings))
+	mux.HandleFunc("PATCH /api/admin/trash/settings", s.requireAdminCSRF(s.handleAdminUpdateTrashSettings))
+	mux.HandleFunc("POST /api/admin/trash/empty", s.requireAdminCSRF(s.handleAdminEmptyTrash))
 	mux.HandleFunc("POST /api/admin/upload", s.requireAdminCSRF(s.handleAdminUpload))
 	mux.HandleFunc("POST /api/admin/notes", s.requireAdminCSRF(s.handleAdminCreateNote))
 	mux.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
@@ -567,6 +580,7 @@ type finalizeInput struct {
 	UseLocal      bool
 	RetentionDays int
 	Pinned        bool
+	FolderID      string
 	Language      string
 	IsNote        bool
 }
@@ -714,6 +728,7 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		SHA256:       in.SHA256,
 		Language:     lang,
 		IsNote:       in.IsNote,
+		FolderID:     in.FolderID,
 	}
 	s.spaceMu.Lock()
 	err = s.db.CommitFile(ctx, rec, in.SessionID)
@@ -789,6 +804,7 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	storageOverride := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("storage")))
+	folderID := strings.TrimSpace(r.URL.Query().Get("folder_id"))
 	retDays := s.configSnapshot().RetentionDays
 	if qRet := strings.TrimSpace(r.URL.Query().Get("retention_days")); qRet != "" {
 		if v, err := strconv.Atoi(qRet); err == nil && v >= 0 {
@@ -836,6 +852,14 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			v := strings.TrimSpace(val)
 			pinned = v == "1" || v == "true"
+		case "folder_id":
+			val, ok := readCappedFormField(part, 4096)
+			_ = part.Close()
+			if !ok {
+				jsonError(w, http.StatusBadRequest, "Oversized form field")
+				return
+			}
+			folderID = strings.TrimSpace(val)
 		case "file":
 			filePart = part
 			origName = sanitizeFilename(part.FileName())
@@ -987,6 +1011,13 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 	useLocal := s.resolveUseLocal(detected, storageOverride)
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	if folderID != "" {
+		if _, err := s.db.GetActiveFolder(r.Context(), folderID); err != nil {
+			jsonError(w, http.StatusBadRequest, "Target folder not found")
+			return
+		}
+	}
+
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{
 		TempPath:      tmpPath,
 		OriginalName:  origName,
@@ -996,6 +1027,7 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request) {
 		UseLocal:      useLocal,
 		RetentionDays: retDays,
 		Pinned:        pinned,
+		FolderID:      folderID,
 	})
 	if err != nil {
 		s.logger.Error("finalize upload failed", "error", err)
@@ -1069,11 +1101,18 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) lookupFileByID(ctx context.Context, id string) (db.FileRecord, error) {
 	if rec, ok := s.metaCache.Get(id); ok {
+		if rec.DeletedAt != nil {
+			s.metaCache.Invalidate(id)
+			return db.FileRecord{}, db.ErrNotFound
+		}
 		return rec, nil
 	}
 	rec, err := s.db.GetByID(ctx, id)
 	if err != nil {
 		return db.FileRecord{}, err
+	}
+	if rec.DeletedAt != nil {
+		return db.FileRecord{}, db.ErrNotFound
 	}
 
 	s.metaCache.Set(rec)
@@ -1138,6 +1177,10 @@ func (s *Server) serveLegacyBucket(w http.ResponseWriter, r *http.Request, bucke
 
 	rec, dbErr := s.db.GetByBucketAndName(r.Context(), bucket, name)
 	if dbErr == nil {
+		if rec.DeletedAt != nil {
+			http.NotFound(w, r)
+			return
+		}
 		forceAttachment := r.URL.Query().Get("download") == "1" || storage.IsDangerousInline(rec.MIMEType, rec.Ext)
 		if rec.StorageType == storage.TypeLocal {
 			s.serveFromLocal(w, r, rec.ID, rec.Bucket, rec.Filename, rec.MIMEType, rec.OriginalName, forceAttachment)
@@ -1335,8 +1378,13 @@ func (c *countingWriter) ReadFrom(src io.Reader) (int64, error) {
 }
 
 func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id string) {
+	rec, err := s.lookupFileByID(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	var ogTags strings.Builder
-	if rec, err := s.lookupFileByID(r.Context(), id); err == nil {
+	{
 		if s.analytics != nil && r.Method == http.MethodGet {
 			s.analytics.RecordView(rec.ID)
 		}

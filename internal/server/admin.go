@@ -25,10 +25,11 @@ import (
 
 type fileDTO struct {
 	db.FileRecord
-	URL      string `json:"url"`
-	RawURL   string `json:"raw_url"`
-	ViewURL  string `json:"view_url"`
-	ThumbURL string `json:"thumb_url,omitempty"`
+	Tags     []db.TagRecord `json:"tags,omitempty"`
+	URL      string         `json:"url"`
+	RawURL   string         `json:"raw_url"`
+	ViewURL  string         `json:"view_url"`
+	ThumbURL string         `json:"thumb_url,omitempty"`
 }
 
 func (s *Server) toDTO(rec db.FileRecord) fileDTO {
@@ -285,16 +286,35 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	minSize, _ := strconv.ParseInt(q.Get("min_size"), 10, 64)
+	maxSize, _ := strconv.ParseInt(q.Get("max_size"), 10, 64)
+
+	var tagIDs []string
+	if rawTag := strings.TrimSpace(q.Get("tag")); rawTag != "" {
+		for _, part := range strings.Split(rawTag, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				tagIDs = append(tagIDs, p)
+			}
+		}
+	}
 
 	files, total, err := s.db.ListFiles(r.Context(), db.ListFilter{
-		Query:       q.Get("q"),
-		Kind:        q.Get("kind"),
-		StorageType: q.Get("storage"),
-		PinnedOnly:  q.Get("pinned") == "1" || q.Get("pinned") == "true",
-		SortBy:      q.Get("sort"),
-		SortDir:     q.Get("dir"),
-		Limit:       limit,
-		Offset:      offset,
+		Query:        q.Get("q"),
+		Kind:         q.Get("kind"),
+		StorageType:  q.Get("storage"),
+		FolderID:     strings.TrimSpace(q.Get("folder_id")),
+		TagIDs:       tagIDs,
+		FavoriteOnly: q.Get("favorite") == "1" || q.Get("favorite") == "true",
+		PinnedOnly:   q.Get("pinned") == "1" || q.Get("pinned") == "true",
+		TrashedOnly:  q.Get("trashed") == "1" || q.Get("trashed") == "true",
+		DateFrom:     q.Get("date_from"),
+		DateTo:       q.Get("date_to"),
+		MinSize:      minSize,
+		MaxSize:      maxSize,
+		SortBy:       q.Get("sort"),
+		SortDir:      q.Get("dir"),
+		Limit:        limit,
+		Offset:       offset,
 	})
 	if err != nil {
 		s.logger.Error("list files failed", "error", err)
@@ -302,13 +322,26 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fileIDs := make([]string, len(files))
+	for i, f := range files {
+		fileIDs[i] = f.ID
+	}
+	tagsByFile, _ := s.db.GetTagsForFiles(r.Context(), fileIDs)
+
 	dtos := make([]fileDTO, 0, len(files))
 	for _, f := range files {
-		dtos = append(dtos, s.toDTO(f))
+		dto := s.toDTO(f)
+		dto.Tags = tagsByFile[f.ID]
+		dtos = append(dtos, dto)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 60
 	}
 	jsonReply(w, http.StatusOK, map[string]any{
-		"files": dtos,
-		"total": total,
+		"files":  dtos,
+		"total":  total,
+		"limit":  limit,
+		"offset": max(0, offset),
 	})
 }
 
@@ -325,10 +358,13 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	var body struct {
-		OriginalName  *string `json:"original_name"`
-		Pinned        *bool   `json:"pinned"`
-		RetentionDays *int    `json:"retention_days"` // 0 = never expire, >0 = days from now
-		ExpiresAt     *string `json:"expires_at"`     // optional RFC3339 custom timestamp
+		OriginalName  *string  `json:"original_name"`
+		Pinned        *bool    `json:"pinned"`
+		Favorite      *bool    `json:"favorite"`
+		FolderID      *string  `json:"folder_id"`
+		TagIDs        []string `json:"tag_ids"`
+		RetentionDays *int     `json:"retention_days"` // 0 = never expire, >0 = days from now
+		ExpiresAt     *string  `json:"expires_at"`     // optional RFC3339 custom timestamp
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
@@ -367,21 +403,58 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.db.UpdateFileMetadata(r.Context(), id, cleanName, body.Pinned, exp, clearExp); err != nil {
+	if cleanName != nil || body.Pinned != nil || exp != nil || clearExp {
+		if err := s.db.UpdateFileMetadata(r.Context(), id, cleanName, body.Pinned, exp, clearExp); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				jsonError(w, http.StatusNotFound, "File not found")
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to update file")
+			return
+		}
+	}
+	if body.Favorite != nil {
+		if err := s.db.SetFavorite(r.Context(), id, *body.Favorite); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				jsonError(w, http.StatusNotFound, "File not found")
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to update favorite")
+			return
+		}
+	}
+	if body.FolderID != nil {
+		if _, err := s.db.MoveFilesToFolder(r.Context(), []string{id}, *body.FolderID); err != nil {
+			if errors.Is(err, db.ErrFolderNotFound) {
+				jsonError(w, http.StatusNotFound, "Target folder not found")
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to move file to folder")
+			return
+		}
+	}
+	if body.TagIDs != nil {
+		if err := s.db.SetFileTags(r.Context(), id, body.TagIDs); err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to update tags")
+			return
+		}
+	}
+
+	s.metaCache.Invalidate(id)
+	rec, err := s.db.GetByID(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			jsonError(w, http.StatusNotFound, "File not found")
 			return
 		}
-		jsonError(w, http.StatusInternalServerError, "Failed to update file")
-		return
-	}
-	s.metaCache.Invalidate(id)
-	rec, err := s.lookupFileByID(r.Context(), id)
-	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to reload file")
 		return
 	}
-	jsonReply(w, http.StatusOK, s.toDTO(rec))
+	dto := s.toDTO(rec)
+	if tagsByFile, err := s.db.GetTagsForFiles(r.Context(), []string{id}); err == nil {
+		dto.Tags = tagsByFile[id]
+	}
+	jsonReply(w, http.StatusOK, dto)
 }
 
 func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) error {
@@ -400,6 +473,7 @@ func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) err
 }
 func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
 	rec, err := s.db.GetByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -409,13 +483,25 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "Database error")
 		return
 	}
+	ts := s.db.GetTrashSettings(r.Context())
+	if !permanent && ts.Enabled && rec.DeletedAt == nil {
+		purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
+		if _, err := s.db.TrashFiles(r.Context(), []string{id}, purgeAt); err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to move file to trash")
+			return
+		}
+		s.metaCache.Invalidate(id)
+		s.logger.Info("file moved to trash by admin", "id", id)
+		jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id})
+		return
+	}
 	if err := s.deleteFileRecordAndBlob(r, rec); err != nil {
 		s.logger.Error("delete file failed", "id", id, "error", err)
 		jsonError(w, http.StatusBadGateway, "Failed to delete file")
 		return
 	}
-	s.logger.Info("file deleted by admin", "id", id, "storage", rec.StorageType)
-	jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+	s.logger.Info("file permanently deleted by admin", "id", id, "storage", rec.StorageType)
+	jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": false, "id": id})
 }
 
 // copyMove hashes exactly the expected bytes and probes EOF separately so the
@@ -633,13 +719,15 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, http.StatusOK, s.toDTO(next))
 }
 
-// POST /api/admin/files/bulk — Bulk delete, pin, unpin, or set retention.
+// POST /api/admin/files/bulk — Bulk delete, permanent_delete, restore, move_folder, favorite, tags, pin, unpin, or retention.
 func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var body struct {
-		Action        string   `json:"action"` // "delete", "pin", "unpin", "retention"
+		Action        string   `json:"action"`
 		IDs           []string `json:"ids"`
 		RetentionDays *int     `json:"retention_days"`
+		FolderID      string   `json:"folder_id"`
+		TagID         string   `json:"tag_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.IDs) == 0 {
 		jsonError(w, http.StatusBadRequest, "Invalid bulk request")
@@ -650,16 +738,87 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	switch body.Action {
+	case "move_folder":
+		n, err := s.db.MoveFilesToFolder(r.Context(), body.IDs, body.FolderID)
+		if err != nil {
+			if errors.Is(err, db.ErrFolderNotFound) {
+				jsonError(w, http.StatusNotFound, "Target folder not found")
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to move files")
+			return
+		}
+		for _, id := range body.IDs {
+			s.metaCache.Invalidate(id)
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
+	case "favorite", "unfavorite":
+		n, err := s.db.BulkSetFavorite(r.Context(), body.IDs, body.Action == "favorite")
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to update favorites")
+			return
+		}
+		for _, id := range body.IDs {
+			s.metaCache.Invalidate(id)
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
+	case "add_tag":
+		n, err := s.db.BulkAddTag(r.Context(), body.IDs, body.TagID)
+		if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				jsonError(w, http.StatusNotFound, "Tag not found")
+				return
+			}
+			jsonError(w, http.StatusInternalServerError, "Failed to add tag")
+			return
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
+	case "remove_tag":
+		n, err := s.db.BulkRemoveTag(r.Context(), body.IDs, body.TagID)
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to remove tag")
+			return
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
+	case "restore":
+		n, err := s.db.RestoreFiles(r.Context(), body.IDs)
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, "Failed to restore files")
+			return
+		}
+		for _, id := range body.IDs {
+			s.metaCache.Invalidate(id)
+		}
+		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
+		return
+	}
+
 	recs, err := s.db.GetByIDs(r.Context(), body.IDs)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Database error")
 		return
 	}
 
+	ts := s.db.GetTrashSettings(r.Context())
 	affected := 0
 	for _, rec := range recs {
 		switch body.Action {
 		case "delete":
+			if ts.Enabled && rec.DeletedAt == nil {
+				purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
+				if n, err := s.db.TrashFiles(r.Context(), []string{rec.ID}, purgeAt); err == nil && n > 0 {
+					s.metaCache.Invalidate(rec.ID)
+					affected++
+				}
+			} else if s.deleteFileRecordAndBlob(r, rec) == nil {
+				affected++
+			}
+		case "permanent_delete":
 			if s.deleteFileRecordAndBlob(r, rec) == nil {
 				affected++
 			}
@@ -747,6 +906,12 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 	if len(recs) != len(selected) {
 		jsonError(w, 404, "Some selected files no longer exist")
 		return
+	}
+	for _, rec := range recs {
+		if rec.DeletedAt != nil {
+			jsonError(w, http.StatusNotFound, "Some selected files are in trash")
+			return
+		}
 	}
 	backend := func(rec db.FileRecord) storage.Backend {
 		if rec.StorageType == storage.TypeLocal {
@@ -1132,6 +1297,9 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"pinned_count":         usage.PinnedCount,
 			"expiring_soon_bytes":  usage.ExpiringSoonBytes,
 			"expiring_soon_count":  usage.ExpiringSoonCount,
+			"trash_bytes":          usage.TrashBytes,
+			"trash_count":          usage.TrashCount,
+			"favorites_count":      usage.FavoritesCount,
 			"temp_upload_bytes":    usage.TempUploadBytes,
 			"by_kind":              usage.ByKind,
 			"by_kind_bytes":        usage.ByKindBytes,

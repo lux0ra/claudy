@@ -75,6 +75,7 @@ type Status struct {
 	ReleaseNotes         string `json:"release_notes,omitempty"`
 	ReleaseURL           string `json:"release_url,omitempty"`
 	PublishedAt          string `json:"published_at,omitempty"`
+	Checking             bool   `json:"checking"`
 	State                string `json:"state"`
 	Progress             int    `json:"progress"`
 	Message              string `json:"message,omitempty"`
@@ -124,6 +125,7 @@ type Manager struct {
 	applyHook      func(ctx context.Context, statePath string) error
 
 	mu          sync.Mutex
+	checking    bool
 	busy        bool
 	state       string
 	progress    int
@@ -234,6 +236,7 @@ func (m *Manager) Status(ctx context.Context) Status {
 
 	m.mu.Lock()
 	curVer := m.currentVersion
+	checking := m.checking
 	state := m.state
 	progress := m.progress
 	msg := m.message
@@ -264,6 +267,7 @@ func (m *Manager) Status(ctx context.Context) Status {
 		ReleaseNotes:         settings["update_available_notes"],
 		ReleaseURL:           settings["update_available_url"],
 		PublishedAt:          settings["update_available_published_at"],
+		Checking:             checking,
 		State:                state,
 		Progress:             progress,
 		Message:              msg,
@@ -284,40 +288,41 @@ func (m *Manager) SetMode(ctx context.Context, mode string) error {
 }
 
 // Check queries GitHub Releases for lux0ra/claudy and updates persisted status.
+// Checking is tracked separately from installation state so the UI never confuses
+// a release check with an active update installation.
 func (m *Manager) Check(ctx context.Context) (Status, error) {
 	m.mu.Lock()
-	if m.busy {
+	if m.busy || m.checking {
 		m.mu.Unlock()
 		return m.Status(ctx), ErrUpdateInProgress
 	}
-	m.busy = true
-	m.state = StateChecking
-	m.progress = 0
-	m.message = "Checking GitHub releases..."
+	m.checking = true
 	m.mu.Unlock()
 
-	defer func() {
+	finishCheck := func() {
 		m.mu.Lock()
-		m.busy = false
-		if m.state == StateChecking {
-			m.state = StateIdle
-			m.message = ""
-		}
+		m.checking = false
 		m.mu.Unlock()
-	}()
+	}
+	defer finishCheck()
 
-	rel, ver, err := m.fetchLatestStableRelease(ctx)
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	rel, ver, err := m.fetchLatestStableRelease(checkCtx)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err != nil {
 		_ = m.db.SaveSettings(ctx, map[string]string{
 			"update_last_check": now,
 			"update_last_error": err.Error(),
 		}, nil)
+		finishCheck()
 		return m.Status(ctx), err
 	}
 
 	cur, err := ParseVersion(m.currentVersion)
 	if err != nil {
+		finishCheck()
 		return m.Status(ctx), err
 	}
 
@@ -344,8 +349,10 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 	}
 
 	if err := m.db.SaveSettings(ctx, updates, nil); err != nil {
+		finishCheck()
 		return m.Status(ctx), err
 	}
+	finishCheck()
 	return m.Status(ctx), nil
 }
 
@@ -362,14 +369,14 @@ func (m *Manager) StartInstall(bgCtx context.Context) error {
 	}
 
 	m.mu.Lock()
-	if m.busy {
+	if m.busy || m.checking {
 		m.mu.Unlock()
 		return ErrUpdateInProgress
 	}
 	m.busy = true
-	m.state = StateChecking
+	m.state = StateDownloading
 	m.progress = 5
-	m.message = "Fetching release metadata..."
+	m.message = "Preparing update..."
 	m.mu.Unlock()
 
 	go func() {

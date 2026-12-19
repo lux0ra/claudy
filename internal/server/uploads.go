@@ -54,10 +54,18 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		Storage       string `json:"storage"`        // "", "local", "oci"
 		RetentionDays *int   `json:"retention_days"` // optional; 0 = never
 		Pinned        bool   `json:"pinned"`
+		FolderID      string `json:"folder_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+	req.FolderID = strings.TrimSpace(req.FolderID)
+	if req.FolderID != "" {
+		if _, err := s.db.GetActiveFolder(r.Context(), req.FolderID); err != nil {
+			jsonError(w, http.StatusBadRequest, "Target folder not found")
+			return
+		}
 	}
 	hint, _ := storage.FormatFromHint("", req.Filename)
 	if req.Size <= 0 || req.Size > s.typeLimit(hint) {
@@ -117,6 +125,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		StorageTarget: stTarget,
 		RetentionDays: retDays,
 		Pinned:        req.Pinned,
+		FolderID:      req.FolderID,
 		TempPath:      tmpPath,
 		OwnerHash:     owner,
 		CreatedAt:     now,
@@ -368,6 +377,7 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		UseLocal:      useLocal,
 		RetentionDays: sess.RetentionDays,
 		Pinned:        sess.Pinned,
+		FolderID:      sess.FolderID,
 	})
 	if err != nil {
 		s.logger.Error("finalize resumable upload failed", "id", id, "error", err)

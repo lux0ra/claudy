@@ -40,10 +40,35 @@ type FileRecord struct {
 	DurationMs   int64      `json:"duration_ms,omitempty"`
 	ThumbPath    string     `json:"thumb_path,omitempty"`
 	ThumbSize    int64      `json:"thumb_size,omitempty"`
-	Language     string     `json:"language,omitempty"`
-	IsNote       bool       `json:"is_note"`
-	Views        int64      `json:"views"`
-	Downloads    int64      `json:"downloads"`
+	Language         string     `json:"language,omitempty"`
+	IsNote           bool       `json:"is_note"`
+	Views            int64      `json:"views"`
+	Downloads        int64      `json:"downloads"`
+	FolderID         string     `json:"folder_id,omitempty"`
+	Favorite         bool       `json:"favorite"`
+	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
+	TrashPurgeAt     *time.Time `json:"trash_purge_at,omitempty"`
+	PreTrashFolderID string     `json:"-"`
+}
+
+type FolderRecord struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	ParentID       string     `json:"parent_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	TrashPurgeAt   *time.Time `json:"trash_purge_at,omitempty"`
+	FileCount      int64      `json:"file_count"`
+	SubfolderCount int64      `json:"subfolder_count"`
+}
+
+type TagRecord struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	FileCount int64     `json:"file_count"`
 }
 
 type BlobRecord struct {
@@ -65,6 +90,7 @@ type UploadSession struct {
 	StorageTarget string    `json:"storage_target"`
 	RetentionDays int       `json:"retention_days"`
 	Pinned        bool      `json:"pinned"`
+	FolderID      string    `json:"folder_id,omitempty"`
 	TempPath      string    `json:"-"`
 	OwnerHash     string    `json:"-"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -96,14 +122,22 @@ type TrafficBucket struct {
 }
 
 type ListFilter struct {
-	Query       string
-	Kind        string // "all", "image", "video", "audio", "text", "code", "pdf", "archive", "file", "note"
-	StorageType string // "", "all", "local", "oci"
-	PinnedOnly  bool
-	SortBy      string // "date", "name", "size", "expiry"
-	SortDir     string // "desc", "asc"
-	Limit       int
-	Offset      int
+	Query        string
+	Kind         string // "all", "image", "video", "audio", "text", "code", "pdf", "archive", "file", "note"
+	StorageType  string // "", "all", "local", "oci"
+	FolderID     string // "" = ignore folder, "root" = root only, or folder ID
+	TagIDs       []string
+	FavoriteOnly bool
+	PinnedOnly   bool
+	TrashedOnly  bool
+	DateFrom     string // YYYY-MM-DD or RFC3339
+	DateTo       string // YYYY-MM-DD or RFC3339
+	MinSize      int64
+	MaxSize      int64
+	SortBy       string // "date", "name", "size", "expiry", "deleted"
+	SortDir      string // "desc", "asc"
+	Limit        int
+	Offset       int
 }
 
 type StorageUsage struct {
@@ -121,6 +155,9 @@ type StorageUsage struct {
 	PinnedCount        int64            `json:"pinned_count"`
 	ExpiringSoonBytes  int64            `json:"expiring_soon_bytes"`
 	ExpiringSoonCount  int64            `json:"expiring_soon_count"`
+	TrashBytes         int64            `json:"trash_bytes"`
+	TrashCount         int64            `json:"trash_count"`
+	FavoritesCount     int64            `json:"favorites_count"`
 	TempUploadBytes    int64            `json:"temp_upload_bytes"`
 	ByKind             map[string]int64 `json:"by_kind"`
 	ByKindBytes        map[string]int64 `json:"by_kind_bytes"`
@@ -446,6 +483,39 @@ var migrations = []migration{
 		`ALTER TABLE pending_deletes ADD COLUMN size INTEGER NOT NULL DEFAULT -1`,
 		`CREATE INDEX idx_pending_filename ON pending_deletes(filename,destination)`,
 	}},
+	{version: 6, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS folders (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			parent_id TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			deleted_at TEXT,
+			trash_purge_at TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS tags (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			color TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS file_tags (
+			file_id TEXT NOT NULL,
+			tag_id TEXT NOT NULL,
+			PRIMARY KEY (file_id, tag_id)
+		)`,
+		`ALTER TABLE files ADD COLUMN folder_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE files ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN deleted_at TEXT`,
+		`ALTER TABLE files ADD COLUMN trash_purge_at TEXT`,
+		`ALTER TABLE files ADD COLUMN pre_trash_folder_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE upload_sessions ADD COLUMN folder_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_folders_parent_deleted ON folders(parent_id, deleted_at, name)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_deleted_folder ON files(deleted_at, folder_id, uploaded_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_favorite ON files(favorite, deleted_at, uploaded_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_trash_purge ON files(deleted_at, trash_purge_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id, file_id)`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -518,27 +588,30 @@ func (d *DB) prepareStmts() error {
 	}
 
 	d.stmtGetByID = prepRead(`SELECT ` + fileCols + ` FROM files WHERE id = ?`)
-	d.stmtGetByBucketName = prepRead(`SELECT ` + fileCols + ` FROM files WHERE bucket = ? AND filename = ?`)
+	d.stmtGetByBucketName = prepRead(`SELECT ` + fileCols + ` FROM files WHERE bucket = ? AND filename = ? ORDER BY (deleted_at IS NULL) DESC LIMIT 1`)
 	d.stmtExistsID = prepRead(`SELECT COUNT(1) FROM files WHERE id = ?`)
 	d.stmtFindBlob = prepRead(`SELECT sha256, storage_type, storage_path, bucket, filename, size, created_at FROM blobs WHERE sha256 = ? AND storage_type = ?`)
 	d.stmtFindTokenByHash = prepRead(`SELECT id, name, token_hash, prefix, scopes, created_at, expires_at, last_used_at, revoked FROM api_tokens WHERE token_hash = ?`)
-	d.stmtListDefault = prepRead(`SELECT ` + fileCols + ` FROM files ORDER BY pinned DESC, uploaded_at DESC LIMIT ? OFFSET ?`)
-	d.stmtCountAll = prepRead(`SELECT COUNT(1) FROM files`)
-	d.stmtTopFiles = prepRead(`SELECT ` + fileCols + ` FROM files ORDER BY (views + downloads) DESC, uploaded_at DESC LIMIT ?`)
+	d.stmtListDefault = prepRead(`SELECT ` + fileCols + ` FROM files WHERE deleted_at IS NULL ORDER BY pinned DESC, uploaded_at DESC LIMIT ? OFFSET ?`)
+	d.stmtCountAll = prepRead(`SELECT COUNT(1) FROM files WHERE deleted_at IS NULL`)
+	d.stmtTopFiles = prepRead(`SELECT ` + fileCols + ` FROM files WHERE deleted_at IS NULL ORDER BY (views + downloads) DESC, uploaded_at DESC LIMIT ?`)
 	d.stmtQueryTraffic = prepRead(`SELECT bucket_ts, bytes_in, bytes_out, uploads, downloads, views, errors, local_bytes, oci_bytes FROM traffic_buckets WHERE bucket_ts >= ? ORDER BY bucket_ts ASC`)
 	d.stmtUsageSummary = prepRead(`
 SELECT
-	COALESCE(SUM(CASE WHEN storage_type = 'local' THEN 1 ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN storage_type = 'local' THEN size ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN storage_type = 'oci' THEN 1 ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN storage_type = 'oci' THEN size ELSE 0 END), 0),
-	COUNT(1),
-	COALESCE(SUM(size), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND storage_type = 'local' THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND storage_type = 'local' THEN size ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND storage_type = 'oci' THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND storage_type = 'oci' THEN size ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN size ELSE 0 END), 0),
 	COALESCE(SUM(thumb_size), 0),
-	COALESCE(SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN pinned = 1 THEN size ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? THEN size ELSE 0 END), 0)
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND pinned = 1 THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND pinned = 1 THEN size ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ? THEN size ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN size ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN deleted_at IS NULL AND favorite = 1 THEN 1 ELSE 0 END), 0)
 FROM files`)
 	d.stmtUsagePhysical = prepRead(`
 SELECT storage_type, COALESCE(SUM(sz), 0) FROM (
@@ -548,7 +621,7 @@ SELECT storage_type, COALESCE(SUM(sz), 0) FROM (
  SELECT storage_type,bucket||'/'||filename,MAX(size,0) FROM pending_deletes WHERE storage_type='local'
  ) GROUP BY storage_type,storage_path
 ) GROUP BY storage_type`)
-	d.stmtUsageByKind = prepRead(`SELECT kind, COUNT(1), COALESCE(SUM(size), 0) FROM files GROUP BY kind`)
+	d.stmtUsageByKind = prepRead(`SELECT kind, COUNT(1), COALESCE(SUM(size), 0) FROM files WHERE deleted_at IS NULL GROUP BY kind`)
 	d.stmtUsageTemp = prepRead(`SELECT COALESCE(SUM(uploaded_bytes), 0) FROM upload_sessions`)
 	d.stmtAdvanceSession = prepWrite(`UPDATE upload_sessions SET uploaded_bytes = ? WHERE id = ? AND uploaded_bytes = ?`)
 	return err
@@ -607,7 +680,7 @@ func VerifyBackupFile(ctx context.Context, path string) error {
 	return verifyDB.Close()
 }
 
-const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads`
+const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads, folder_id, favorite, deleted_at, trash_purge_at, pre_trash_folder_id`
 
 func (d *DB) InsertFile(ctx context.Context, f FileRecord) error { return d.CommitFile(ctx, f, "") }
 
@@ -630,18 +703,25 @@ func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error
 		}
 	}
 
-	var exp sql.NullString
+	var exp, del, purge sql.NullString
 	if f.ExpiresAt != nil {
 		exp = sql.NullString{String: f.ExpiresAt.UTC().Format(time.RFC3339), Valid: true}
 	}
+	if f.DeletedAt != nil {
+		del = sql.NullString{String: f.DeletedAt.UTC().Format(time.RFC3339), Valid: true}
+	}
+	if f.TrashPurgeAt != nil {
+		purge = sql.NullString{String: f.TrashPurgeAt.UTC().Format(time.RFC3339), Valid: true}
+	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `,
 		f.ID, f.Bucket, f.Filename, f.Ext, f.Kind, f.OriginalName, f.MIMEType, f.Size,
 		f.UploadedAt.UTC().Format(time.RFC3339), exp, f.StorageType, f.StoragePath, f.ETag,
 		boolToInt(f.Pinned), f.SHA256, f.Width, f.Height, f.DurationMs, f.ThumbPath, f.ThumbSize,
 		f.Language, boolToInt(f.IsNote), f.Views, f.Downloads,
+		f.FolderID, boolToInt(f.Favorite), del, purge, f.PreTrashFolderID,
 	)
 	if err == nil {
 		err = tx.Commit()
@@ -786,11 +866,14 @@ func (d *DB) RemoveRecord(ctx context.Context, id string, expiredOnly bool) (Fil
 	query := "SELECT " + fileCols + " FROM files WHERE id=?"
 	args := []any{id}
 	if expiredOnly {
-		query += " AND pinned=0 AND expires_at IS NOT NULL AND expires_at<=?"
+		query += " AND deleted_at IS NULL AND pinned=0 AND expires_at IS NOT NULL AND expires_at<=?"
 		args = append(args, time.Now().UTC().Format(time.RFC3339))
 	}
 	f, e := scanFile(tx.QueryRowContext(ctx, query, args...))
 	if e != nil {
+		return f, false, e
+	}
+	if _, e = tx.ExecContext(ctx, "DELETE FROM file_tags WHERE file_id=?", id); e != nil {
 		return f, false, e
 	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM files WHERE id=?", id); e != nil {
@@ -1046,7 +1129,15 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 	if qTrim == "" &&
 		(filter.Kind == "" || filter.Kind == "all") &&
 		(filter.StorageType != "local" && filter.StorageType != "oci") &&
+		filter.FolderID == "" &&
+		len(filter.TagIDs) == 0 &&
+		!filter.FavoriteOnly &&
 		!filter.PinnedOnly &&
+		!filter.TrashedOnly &&
+		filter.DateFrom == "" &&
+		filter.DateTo == "" &&
+		filter.MinSize <= 0 &&
+		filter.MaxSize <= 0 &&
 		(filter.SortBy == "" || filter.SortBy == "date") &&
 		strings.ToLower(filter.SortDir) != "asc" {
 		var total int
@@ -1072,10 +1163,16 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 	var conds []string
 	var args []any
 
+	if filter.TrashedOnly {
+		conds = append(conds, `deleted_at IS NOT NULL`)
+	} else {
+		conds = append(conds, `deleted_at IS NULL`)
+	}
+
 	if qTrim != "" {
 		like := "%" + qTrim + "%"
-		conds = append(conds, `(original_name LIKE ? OR filename LIKE ? OR id LIKE ? OR language LIKE ?)`)
-		args = append(args, like, like, like, like)
+		conds = append(conds, `(original_name LIKE ? OR filename LIKE ? OR id LIKE ? OR language LIKE ? OR EXISTS (SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = files.id AND t.name LIKE ?))`)
+		args = append(args, like, like, like, like, like)
 	}
 	if filter.Kind != "" && filter.Kind != "all" {
 		if filter.Kind == "note" {
@@ -1089,14 +1186,52 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 		conds = append(conds, `storage_type = ?`)
 		args = append(args, filter.StorageType)
 	}
+	if filter.FolderID != "" {
+		if filter.FolderID == "root" {
+			conds = append(conds, `folder_id = ''`)
+		} else {
+			conds = append(conds, `folder_id = ?`)
+			args = append(args, filter.FolderID)
+		}
+	}
+	for _, tid := range filter.TagIDs {
+		tid = strings.TrimSpace(tid)
+		if tid == "" {
+			continue
+		}
+		conds = append(conds, `EXISTS (SELECT 1 FROM file_tags ft WHERE ft.file_id = files.id AND ft.tag_id = ?)`)
+		args = append(args, tid)
+	}
+	if filter.FavoriteOnly {
+		conds = append(conds, `favorite = 1`)
+	}
 	if filter.PinnedOnly {
 		conds = append(conds, `pinned = 1`)
 	}
-
-	where := ""
-	if len(conds) > 0 {
-		where = "WHERE " + strings.Join(conds, " AND ")
+	if df := strings.TrimSpace(filter.DateFrom); df != "" {
+		if len(df) == 10 {
+			df += "T00:00:00Z"
+		}
+		conds = append(conds, `uploaded_at >= ?`)
+		args = append(args, df)
 	}
+	if dt := strings.TrimSpace(filter.DateTo); dt != "" {
+		if len(dt) == 10 {
+			dt += "T23:59:59Z"
+		}
+		conds = append(conds, `uploaded_at <= ?`)
+		args = append(args, dt)
+	}
+	if filter.MinSize > 0 {
+		conds = append(conds, `size >= ?`)
+		args = append(args, filter.MinSize)
+	}
+	if filter.MaxSize > 0 {
+		conds = append(conds, `size <= ?`)
+		args = append(args, filter.MaxSize)
+	}
+
+	where := "WHERE " + strings.Join(conds, " AND ")
 
 	var total int
 	if err := d.readSQL.QueryRowContext(ctx, `SELECT COUNT(1) FROM files `+where, args...).Scan(&total); err != nil {
@@ -1115,9 +1250,15 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 		orderCol = "size"
 	case "expiry":
 		orderCol = "CASE WHEN expires_at IS NULL THEN '9999' ELSE expires_at END"
+	case "deleted":
+		orderCol = "COALESCE(deleted_at, uploaded_at)"
 	}
 
-	query := `SELECT ` + fileCols + ` FROM files ` + where + ` ORDER BY pinned DESC, ` + orderCol + ` ` + dir + ` LIMIT ? OFFSET ?`
+	orderPrefix := "pinned DESC, "
+	if filter.TrashedOnly {
+		orderPrefix = ""
+	}
+	query := `SELECT ` + fileCols + ` FROM files ` + where + ` ORDER BY ` + orderPrefix + orderCol + ` ` + dir + ` LIMIT ? OFFSET ?`
 	queryArgs := make([]any, 0, len(args)+2)
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, filter.Limit, filter.Offset)
@@ -1149,7 +1290,7 @@ func (d *DB) ExpiredAfter(ctx context.Context, now time.Time, limit int, expiry,
 	rows, err := d.readSQL.QueryContext(ctx, `
 SELECT `+fileCols+`
 FROM files
-WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?
+WHERE deleted_at IS NULL AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?
 AND (expires_at,id)>(?,?) ORDER BY expires_at,id
 LIMIT ?`, now.UTC().Format(time.RFC3339), expiry, id, limit)
 	if err != nil {
@@ -1247,6 +1388,9 @@ func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 		&u.PinnedBytes,
 		&u.ExpiringSoonCount,
 		&u.ExpiringSoonBytes,
+		&u.TrashCount,
+		&u.TrashBytes,
+		&u.FavoritesCount,
 	); err != nil {
 		return u, err
 	}
@@ -1328,10 +1472,10 @@ func (d *DB) UploadCapacity(ctx context.Context, owner string) (bool, error) {
 
 func (d *DB) CreateUploadSession(ctx context.Context, s UploadSession) error {
 	_, err := d.sql.ExecContext(ctx, `
-INSERT INTO upload_sessions (id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, temp_path, owner_hash, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO upload_sessions (id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, temp_path, owner_hash, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.OriginalName, s.TotalSize, s.UploadedBytes, s.ChunkSize, s.StorageTarget,
-		s.RetentionDays, boolToInt(s.Pinned), s.TempPath, s.OwnerHash,
+		s.RetentionDays, boolToInt(s.Pinned), s.FolderID, s.TempPath, s.OwnerHash,
 		s.CreatedAt.UTC().Format(time.RFC3339), s.ExpiresAt.UTC().Format(time.RFC3339),
 	)
 	if err == nil {
@@ -1345,10 +1489,10 @@ func (d *DB) GetUploadSession(ctx context.Context, id string) (UploadSession, er
 	var pinned int
 	var created, expires string
 	err := d.readSQL.QueryRowContext(ctx, `
-SELECT id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, temp_path, owner_hash, created_at, expires_at
+SELECT id, original_name, total_size, uploaded_bytes, chunk_size, storage_target, retention_days, pinned, folder_id, temp_path, owner_hash, created_at, expires_at
 FROM upload_sessions WHERE id = ?`, id).Scan(
 		&s.ID, &s.OriginalName, &s.TotalSize, &s.UploadedBytes, &s.ChunkSize, &s.StorageTarget,
-		&s.RetentionDays, &pinned, &s.TempPath, &s.OwnerHash, &created, &expires,
+		&s.RetentionDays, &pinned, &s.FolderID, &s.TempPath, &s.OwnerHash, &created, &expires,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1649,8 +1793,8 @@ func parseRFC3339Fast(s string) (time.Time, bool) {
 func scanFile(s scanner) (FileRecord, error) {
 	var rec FileRecord
 	var uploadedStr string
-	var expiresStr sql.NullString
-	var pinned, isNote int
+	var expiresStr, deletedStr, purgeStr sql.NullString
+	var pinned, isNote, favorite int
 
 	err := s.Scan(
 		&rec.ID, &rec.Bucket, &rec.Filename, &rec.Ext, &rec.Kind,
@@ -1658,6 +1802,7 @@ func scanFile(s scanner) (FileRecord, error) {
 		&rec.StorageType, &rec.StoragePath, &rec.ETag, &pinned, &rec.SHA256,
 		&rec.Width, &rec.Height, &rec.DurationMs, &rec.ThumbPath, &rec.ThumbSize,
 		&rec.Language, &isNote, &rec.Views, &rec.Downloads,
+		&rec.FolderID, &favorite, &deletedStr, &purgeStr, &rec.PreTrashFolderID,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1667,12 +1812,23 @@ func scanFile(s scanner) (FileRecord, error) {
 	}
 	rec.Pinned = pinned != 0
 	rec.IsNote = isNote != 0
+	rec.Favorite = favorite != 0
 	if t, ok := parseRFC3339Fast(uploadedStr); ok {
 		rec.UploadedAt = t
 	}
 	if expiresStr.Valid && expiresStr.String != "" {
 		if t, ok := parseRFC3339Fast(expiresStr.String); ok {
 			rec.ExpiresAt = &t
+		}
+	}
+	if deletedStr.Valid && deletedStr.String != "" {
+		if t, ok := parseRFC3339Fast(deletedStr.String); ok {
+			rec.DeletedAt = &t
+		}
+	}
+	if purgeStr.Valid && purgeStr.String != "" {
+		if t, ok := parseRFC3339Fast(purgeStr.String); ok {
+			rec.TrashPurgeAt = &t
 		}
 	}
 	return rec, nil

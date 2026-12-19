@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.2.1-18181b?style=flat-square" alt="Версия 2.2.1" />
+  <img src="https://img.shields.io/badge/version-2.3.0-18181b?style=flat-square" alt="Версия 2.3.0" />
   <img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181b?style=flat-square" alt="Лицензия: AGPL-3.0-only" />
   <img src="https://img.shields.io/badge/Go-1.26+-18181b?style=flat-square" alt="Go 1.26+" />
   <img src="https://img.shields.io/badge/Svelte-5-18181b?style=flat-square" alt="Svelte 5" />
@@ -54,7 +54,7 @@ Claudy — это приватная self-hosted платформа для ск�
 - **Плавный просмотр медиа** — мгновенная перемотка видео по HTTP Range, кеширование через ETag / `304 Not Modified` и опциональные миниатюры в фоне (изображения до 25 МП и кадры видео через FFmpeg).
 - **Удобная загрузка отовсюду** — drag-and-drop в веб-панели, вставка из буфера (`Cmd/Ctrl + V`), возобновляемые загрузки по частям для больших файлов, а также прямой API для MacShot, OBS Studio, ShareX и CLI.
 - **Встроенные Markdown- и код-заметки** — создавайте и просматривайте `.md`-документы в Split-редакторе с поддержкой таблиц и чекбоксов GFM, подсветкой синтаксиса, а также ленивой загрузкой диаграмм Mermaid и формул KaTeX.
-- **Порядок и сохранность данных** — поиск, фильтры, закрепление важных файлов (защита от автоудаления), настраиваемые сроки хранения, потоковое скачивание архивом ZIP, дедупликация по SHA-256 и ежедневные проверенные бэкапы SQLite.
+- **Порядок и сохранность данных** — виртуальные вложенные папки с drag-and-drop, теги с цветами палитры, избранное (Favorites), корзина (Trash) с настраиваемым сроком хранения и восстановлением, расширенный поиск/фильтры с серверной пагинацией, закрепление файлов, потоковое скачивание ZIP, дедупликация по SHA-256 и ежедневные проверенные бэкапы SQLite.
 - **Практичная безопасность по умолчанию** — хеширование паролей `Argon2id` (`32 MiB`, `t=3`, `p=1`) с ограничением параллельности и rate limiting, независимый 32-байтный `SessionSecret` вне бэкапов SQLite, cookie `HttpOnly` `SameSite=Strict`, CSRF-защита и отдельные SHA-256 API-токены.
 
 <details>
@@ -83,7 +83,7 @@ ARCH=amd64
 # 2. Скачайте актуальный бинарник, контрольные суммы и установщик
 curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/claudy-linux-${ARCH}"
 curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/checksums.txt"
-curl -fLO "https://raw.githubusercontent.com/lux0ra/claudy/main/install.sh"
+curl -fLO "https://github.com/lux0ra/claudy/releases/latest/download/install.sh"
 
 # 3. Проверьте SHA-256 контрольную сумму
 sha256sum -c checksums.txt --ignore-missing

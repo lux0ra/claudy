@@ -1,3 +1,30 @@
+export interface TagItem {
+  id: string;
+  name: string;
+  color?: string;
+  created_at: string;
+  file_count?: number;
+}
+
+export interface FolderItem {
+  id: string;
+  name: string;
+  parent_id?: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at?: string;
+  trash_purge_at?: string;
+  file_count: number;
+  subfolder_count: number;
+}
+
+export interface TrashSettings {
+  enabled: boolean;
+  retention_days: number;
+  trash_bytes: number;
+  trash_count: number;
+}
+
 export interface FileItem {
   id: string;
   bucket: string;
@@ -12,6 +39,11 @@ export interface FileItem {
   storage_type: 'local' | 'oci';
   storage_path: string;
   pinned: boolean;
+  favorite?: boolean;
+  folder_id?: string;
+  deleted_at?: string;
+  trash_purge_at?: string;
+  tags?: TagItem[];
   sha256?: string;
   width?: number;
   height?: number;
@@ -52,6 +84,9 @@ export interface AdminStats {
     pinned_count: number;
     expiring_soon_bytes: number;
     expiring_soon_count: number;
+    trash_bytes?: number;
+    trash_count?: number;
+    favorites_count?: number;
     temp_upload_bytes: number;
     by_kind: Record<string, number>;
     by_kind_bytes: Record<string, number>;
@@ -129,6 +164,7 @@ export interface UpdateStatus {
   release_notes?: string;
   release_url?: string;
   published_at?: string;
+  checking?: boolean;
   state: string;
   progress: number;
   message?: string;
@@ -271,7 +307,15 @@ export const api = {
       q?: string;
       kind?: string;
       storage?: string;
+      folder_id?: string;
+      tag?: string;
+      favorite?: boolean;
       pinned?: boolean;
+      trashed?: boolean;
+      date_from?: string;
+      date_to?: string;
+      min_size?: number;
+      max_size?: number;
       sort?: string;
       dir?: string;
       limit?: number;
@@ -283,16 +327,32 @@ export const api = {
     if (params.q) sp.set('q', params.q);
     if (params.kind && params.kind !== 'all') sp.set('kind', params.kind);
     if (params.storage && params.storage !== 'all') sp.set('storage', params.storage);
+    if (params.folder_id) sp.set('folder_id', params.folder_id);
+    if (params.tag) sp.set('tag', params.tag);
+    if (params.favorite) sp.set('favorite', '1');
     if (params.pinned) sp.set('pinned', '1');
+    if (params.trashed) sp.set('trashed', '1');
+    if (params.date_from) sp.set('date_from', params.date_from);
+    if (params.date_to) sp.set('date_to', params.date_to);
+    if (params.min_size && params.min_size > 0) sp.set('min_size', String(params.min_size));
+    if (params.max_size && params.max_size > 0) sp.set('max_size', String(params.max_size));
     if (params.sort) sp.set('sort', params.sort);
     if (params.dir) sp.set('dir', params.dir);
     if (params.limit) sp.set('limit', String(params.limit));
-    if (params.offset) sp.set('offset', String(params.offset));
-    return request<{ files: FileItem[]; total: number }>(`/api/admin/files?${sp.toString()}`, { signal });
+    if (params.offset !== undefined && params.offset > 0) sp.set('offset', String(params.offset));
+    return request<{ files: FileItem[]; total: number; limit?: number; offset?: number }>(`/api/admin/files?${sp.toString()}`, { signal });
   },
   updateFile(
     id: string,
-    payload: { original_name?: string; pinned?: boolean; retention_days?: number; expires_at?: string }
+    payload: {
+      original_name?: string;
+      pinned?: boolean;
+      favorite?: boolean;
+      folder_id?: string;
+      tag_ids?: string[];
+      retention_days?: number;
+      expires_at?: string;
+    }
   ) {
     return request<FileItem>(`/api/admin/files/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -300,9 +360,15 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  deleteFile(id: string) {
-    return request<{ deleted: boolean; id: string }>(`/api/admin/files/${encodeURIComponent(id)}`, {
+  deleteFile(id: string, permanent = false) {
+    const qs = permanent ? '?permanent=1' : '';
+    return request<{ deleted: boolean; trashed?: boolean; id: string }>(`/api/admin/files/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
+    });
+  },
+  restoreFile(id: string) {
+    return request<FileItem>(`/api/admin/files/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
     });
   },
   moveFile(id: string, target: 'local' | 'oci') {
@@ -312,12 +378,91 @@ export const api = {
       body: JSON.stringify({ target }),
     });
   },
-  bulkFiles(action: 'delete' | 'pin' | 'unpin' | 'retention', ids: string[], retentionDays?: number) {
+  bulkFiles(
+    action: 'delete' | 'permanent_delete' | 'restore' | 'move_folder' | 'favorite' | 'unfavorite' | 'add_tag' | 'remove_tag' | 'pin' | 'unpin' | 'retention',
+    ids: string[],
+    opts?: { retentionDays?: number; folderId?: string; tagId?: string }
+  ) {
     return request<{ affected: number }>('/api/admin/files/bulk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, ids, retention_days: retentionDays }),
+      body: JSON.stringify({
+        action,
+        ids,
+        retention_days: opts?.retentionDays,
+        folder_id: opts?.folderId,
+        tag_id: opts?.tagId,
+      }),
     });
+  },
+  listFolders(params?: { parent_id?: string; all?: boolean; trashed?: boolean }) {
+    const sp = new URLSearchParams();
+    if (params?.parent_id) sp.set('parent_id', params.parent_id);
+    if (params?.all) sp.set('all', '1');
+    if (params?.trashed) sp.set('trashed', '1');
+    const qs = sp.toString();
+    return request<{ folders: FolderItem[]; breadcrumbs: FolderItem[] }>(`/api/admin/folders${qs ? '?' + qs : ''}`);
+  },
+  createFolder(name: string, parent_id = '') {
+    return request<FolderItem>('/api/admin/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, parent_id }),
+    });
+  },
+  updateFolder(id: string, payload: { name?: string; parent_id?: string }) {
+    return request<FolderItem>(`/api/admin/folders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteFolder(id: string, permanent = false) {
+    const qs = permanent ? '?permanent=1' : '';
+    return request<{ deleted?: boolean; trashed?: boolean; id: string }>(`/api/admin/folders/${encodeURIComponent(id)}${qs}`, {
+      method: 'DELETE',
+    });
+  },
+  restoreFolder(id: string) {
+    return request<{ restored: boolean; id: string }>(`/api/admin/folders/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    });
+  },
+  listTags(q = '') {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+    return request<{ tags: TagItem[] }>(`/api/admin/tags${qs}`);
+  },
+  createTag(name: string, color = '') {
+    return request<TagItem>('/api/admin/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, color }),
+    });
+  },
+  updateTag(id: string, payload: { name?: string; color?: string }) {
+    return request<TagItem>(`/api/admin/tags/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteTag(id: string) {
+    return request<{ deleted: boolean; id: string }>(`/api/admin/tags/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  getTrashSettings() {
+    return request<TrashSettings>('/api/admin/trash/settings');
+  },
+  updateTrashSettings(payload: { enabled?: boolean; retention_days?: number }) {
+    return request<TrashSettings>('/api/admin/trash/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  emptyTrash() {
+    return request<{ purged: number }>('/api/admin/trash/empty', { method: 'POST' });
   },
   async downloadZip(ids: string[]) {
     const picker = (window as Window & {
@@ -560,7 +705,7 @@ export const api = {
    */
   uploadSmart(
     file: File,
-    opts: { storage?: string; retentionDays?: number; pinned?: boolean },
+    opts: { storage?: string; retentionDays?: number; pinned?: boolean; folderId?: string },
     onProgress?: (p: UploadProgress) => void
   ): ResumableHandle {
     const controller = new AbortController();
@@ -605,6 +750,7 @@ export const api = {
         if (opts.storage) sp.set('storage', opts.storage);
         if (opts.retentionDays !== undefined) sp.set('retention_days', String(opts.retentionDays));
         if (opts.pinned) sp.set('pinned', '1');
+        if (opts.folderId) sp.set('folder_id', opts.folderId);
         xhr.open('POST', `/api/admin/upload?${sp.toString()}`);
         xhr.withCredentials = true;
         xhr.setRequestHeader('X-CSRF-Token', getCSRFToken());
@@ -640,6 +786,7 @@ export const api = {
           storage: opts.storage || '',
           retention_days: opts.retentionDays,
           pinned: !!opts.pinned,
+          folder_id: opts.folderId || '',
         }),
         signal: controller.signal,
       });
