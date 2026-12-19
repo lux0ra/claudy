@@ -170,6 +170,57 @@ func (d *DB) IsFolderEffectivelyPrivate(ctx context.Context, folderID string) (b
 	return false, nil
 }
 
+// GetFoldersEffectivelyPrivate resolves effective privacy for a batch of folder IDs in a single recursive CTE query.
+func (d *DB) GetFoldersEffectivelyPrivate(ctx context.Context, folderIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(folderIDs))
+	uniq := make([]string, 0, len(folderIDs))
+	seen := make(map[string]struct{}, len(folderIDs))
+	for _, id := range folderIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			uniq = append(uniq, id)
+		}
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimRight(strings.Repeat("?,", len(uniq)), ",")
+	args := make([]any, len(uniq))
+	for i, id := range uniq {
+		args[i] = id
+	}
+	rows, err := d.readSQL.QueryContext(ctx, `
+WITH RECURSIVE anc(root_id, id, parent_id, visibility, deleted_at, depth) AS (
+	SELECT id, id, parent_id, visibility, deleted_at, 0 FROM folders WHERE id IN (`+ph+`)
+	UNION ALL
+	SELECT anc.root_id, f.id, f.parent_id, f.visibility, f.deleted_at, anc.depth + 1
+	FROM folders f
+	JOIN anc ON f.id = anc.parent_id
+	WHERE anc.parent_id != '' AND anc.depth < 64
+)
+SELECT root_id,
+       MAX(CASE WHEN deleted_at IS NOT NULL OR LOWER(visibility) = 'private' THEN 1 ELSE 0 END)
+FROM anc
+GROUP BY root_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid string
+		var priv int
+		if err := rows.Scan(&rid, &priv); err != nil {
+			return nil, err
+		}
+		out[rid] = priv != 0
+	}
+	return out, rows.Err()
+}
+
 // IsFileEffectivelyPrivate reports whether the file itself or any ancestor folder is private.
 func (d *DB) IsFileEffectivelyPrivate(ctx context.Context, rec FileRecord) (bool, error) {
 	if NormalizeVisibility(rec.Visibility) == VisibilityPrivate {

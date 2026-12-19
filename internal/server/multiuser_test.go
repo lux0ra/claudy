@@ -389,3 +389,138 @@ func TestMultiUser_FolderSharingDisableInviteAndSafeDelete(t *testing.T) {
 		t.Fatalf("alice's file should remain intact when multi-user is disabled: %v", err)
 	}
 }
+
+func TestMultiUser_AuditFixes_H01_H02_M02_M03_M04_L02_MP01(t *testing.T) {
+	env := newTestEnv(t, 8, 100<<20)
+	adminCookies, adminCSRF := adminSession(t, env.ts.URL)
+
+	res := doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/multiuser", adminCookies, adminCSRF, map[string]any{
+		"enabled": true, "registration_mode": "closed", "default_user_quota_bytes": 1048576,
+	})
+	res.Body.Close()
+
+	// Create alice with exact 1 MiB quota (1048576 bytes).
+	res = doAdminJSON(t, http.MethodPost, env.ts.URL+"/api/admin/users", adminCookies, adminCSRF, map[string]any{
+		"username": "alice", "password": "pass12345678", "role": "user", "quota_bytes": 1048576,
+	})
+	var alice struct{ ID string }
+	_ = json.NewDecoder(res.Body).Decode(&alice)
+	res.Body.Close()
+
+	// H-02: Password-only PATCH must preserve exact 1048576 byte quota.
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/users/"+alice.ID, adminCookies, adminCSRF, map[string]any{
+		"password": "newpass12345",
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("H-02 password-only patch: %d", res.StatusCode)
+	}
+	uRec, err := env.db.GetUserByID(context.Background(), alice.ID)
+	if err != nil || uRec.QuotaBytes != 1048576 {
+		t.Fatalf("H-02 quota clobbered: got %d, want 1048576", uRec.QuotaBytes)
+	}
+
+	aliceCookies, aliceCSRF := userLogin(t, env.ts.URL, "alice", "newpass12345")
+
+	// Upload two identical files (deduplicated) for M-02 & M-04.
+	_, f1 := uploadAsSession(t, env.ts.URL, aliceCookies, aliceCSRF, "note1.txt", "identical-payload-21b", "")
+	_, _ = uploadAsSession(t, env.ts.URL, aliceCookies, aliceCSRF, "note2.txt", "identical-payload-21b", "")
+
+	// H-01 & M-04: Personal stats contract for regular user (system == nil) and admin (personal.total_count == 0, storage.total_count == 2).
+	rUserStats := doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/stats", aliceCookies, "", nil)
+	var uStats map[string]any
+	_ = json.NewDecoder(rUserStats.Body).Decode(&uStats)
+	rUserStats.Body.Close()
+	if uStats["scope"] != "personal" || uStats["system"] != nil {
+		t.Fatalf("H-01: expected scope=personal and system=nil, got scope=%v system=%v", uStats["scope"], uStats["system"])
+	}
+	rAdminStats := doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/stats", adminCookies, "", nil)
+	var aStats struct {
+		Personal struct {
+			TotalCount int64 `json:"total_count"`
+		} `json:"personal"`
+		Storage struct {
+			TotalCount int64 `json:"total_count"`
+		} `json:"storage"`
+	}
+	_ = json.NewDecoder(rAdminStats.Body).Decode(&aStats)
+	rAdminStats.Body.Close()
+	if aStats.Personal.TotalCount != 0 || aStats.Storage.TotalCount != 2 {
+		t.Fatalf("M-04: expected admin personal=0 and global=2, got %+v", aStats)
+	}
+
+	// M-02: Personal analytics does NOT misreport logical bytes as physical bytes.
+	rAn := doAdminJSON(t, http.MethodGet, env.ts.URL+"/api/admin/analytics", aliceCookies, "", nil)
+	var anBody struct {
+		Scope   string `json:"scope"`
+		Storage struct {
+			TotalBytes         int64 `json:"total_bytes"`
+			LocalPhysicalBytes int64 `json:"local_physical_bytes"`
+		} `json:"storage"`
+	}
+	_ = json.NewDecoder(rAn.Body).Decode(&anBody)
+	rAn.Body.Close()
+	if anBody.Scope != "personal" || anBody.Storage.TotalBytes != 42 || anBody.Storage.LocalPhysicalBytes != 0 {
+		t.Fatalf("M-02: unexpected personal analytics storage: %+v", anBody)
+	}
+
+	// M-03: Failed combined PATCH file (valid rename+pin + invalid visibility) must NOT partially commit.
+	res = doAdminJSON(t, http.MethodPatch, env.ts.URL+"/api/admin/files/"+f1, aliceCookies, aliceCSRF, map[string]any{
+		"original_name": "ShouldNotCommit.txt",
+		"pinned":        true,
+		"visibility":    "invalid-vis",
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("M-03: expected 400, got %d", res.StatusCode)
+	}
+	fRec, err := env.db.GetByID(context.Background(), f1)
+	if err != nil || fRec.OriginalName != "note1.txt" || fRec.Pinned {
+		t.Fatalf("M-03: partial commit occurred! got name=%q pinned=%v", fRec.OriginalName, fRec.Pinned)
+	}
+
+	// L-02: 6 concurrent soft-deletes of the same folder must ALL succeed (200) without 500s.
+	res = doAdminJSON(t, http.MethodPost, env.ts.URL+"/api/admin/folders", aliceCookies, aliceCSRF, map[string]any{"name": "RaceFolder"})
+	var rf struct{ ID string }
+	_ = json.NewDecoder(res.Body).Decode(&rf)
+	res.Body.Close()
+
+	var wg sync.WaitGroup
+	var err500 atomic.Int32
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := doAdminJSON(t, http.MethodDelete, env.ts.URL+"/api/admin/folders/"+rf.ID, aliceCookies, aliceCSRF, nil)
+			r.Body.Close()
+			if r.StatusCode != http.StatusOK {
+				err500.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if err500.Load() != 0 {
+		t.Fatalf("L-02: %d/6 concurrent folder soft-deletes returned non-200", err500.Load())
+	}
+	res = doAdminJSON(t, http.MethodPost, env.ts.URL+"/api/admin/folders/"+rf.ID+"/restore", aliceCookies, aliceCSRF, nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("L-02: restore after concurrent soft-delete failed: %d", res.StatusCode)
+	}
+
+	// M-P01: Batched GetFoldersEffectivelyPrivate resolves nested private hierarchy in 1 query.
+	ctx := context.Background()
+	rootPriv, _ := env.db.CreateFolderForOwner(ctx, alice.ID, "PrivRoot", "")
+	_, _ = env.db.SetFolderVisibility(ctx, rootPriv.ID, db.VisibilityPrivate)
+	child1, _ := env.db.CreateFolderForOwner(ctx, alice.ID, "Child1", rootPriv.ID)
+	child2, _ := env.db.CreateFolderForOwner(ctx, alice.ID, "Child2", child1.ID)
+	pubRoot, _ := env.db.CreateFolderForOwner(ctx, alice.ID, "PubRoot", "")
+
+	privMap, err := env.db.GetFoldersEffectivelyPrivate(ctx, []string{child2.ID, pubRoot.ID})
+	if err != nil {
+		t.Fatalf("M-P01: GetFoldersEffectivelyPrivate: %v", err)
+	}
+	if !privMap[child2.ID] || privMap[pubRoot.ID] {
+		t.Fatalf("M-P01: unexpected privacy map: %+v", privMap)
+	}
+}

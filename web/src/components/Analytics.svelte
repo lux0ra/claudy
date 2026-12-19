@@ -72,25 +72,29 @@
 <div class="space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h1 class="text-sm font-semibold">Analytics & Monitoring</h1>
-      <p class="text-xs text-muted-foreground">Observed directly by Claudy Go API</p>
+      <h1 class="text-sm font-semibold">{data?.scope === 'personal' ? 'Personal Analytics' : 'Analytics & Monitoring'}</h1>
+      <p class="text-xs text-muted-foreground">
+        {data?.scope === 'personal' ? 'Logical storage and file activity for your account' : 'Observed directly by Claudy Go API'}
+      </p>
     </div>
-    <div class="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
-      {#each [['24h', '24h'], ['7d', '7d'], ['30d', '30d']] as [val, label]}
-        <button
-          type="button"
-          onclick={() => {
-            range = val as '24h' | '7d' | '30d';
-            load();
-          }}
-          class={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
-            range === val ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {label}
-        </button>
-      {/each}
-    </div>
+    {#if data?.scope !== 'personal'}
+      <div class="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
+        {#each [['24h', '24h'], ['7d', '7d'], ['30d', '30d']] as [val, label]}
+          <button
+            type="button"
+            onclick={() => {
+              range = val as '24h' | '7d' | '30d';
+              load();
+            }}
+            class={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
+              range === val ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   {#if loading && !data}
@@ -116,49 +120,71 @@
       </div>
     {/if}
     <!-- Traffic summary -->
-    <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <div class="rounded-lg border border-border bg-card p-3.5">
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
-          <span class="inline-flex items-center gap-1.5"><ArrowUpFromLine class="h-3.5 w-3.5" /> Traffic In</span>
-          <span class="font-mono">{totals.uploads} up</span>
-        </div>
-        <div class="mt-1.5 text-sm font-semibold font-mono">{formatBytes(totals.inBytes)}</div>
-      </div>
-
-      <div class="rounded-lg border border-border bg-card p-3.5">
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
-          <span class="inline-flex items-center gap-1.5"><ArrowDownToLine class="h-3.5 w-3.5" /> Traffic Out</span>
-          <span class="font-mono">{totals.downloads} dl</span>
-        </div>
-        <div class="mt-1.5 text-sm font-semibold font-mono">{formatBytes(totals.outBytes)}</div>
-      </div>
-
-      <div class="rounded-lg border border-border bg-card p-3.5">
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
-          <span class="inline-flex items-center gap-1.5"><Eye class="h-3.5 w-3.5" /> Page Views</span>
-          <span class="font-mono">{totals.errors} err</span>
-        </div>
-        <div class="mt-1.5 text-sm font-semibold font-mono">{totals.views}</div>
-      </div>
-
-      {#if data.system && data.system.uptime_seconds !== undefined}
+    {#if data.scope === 'personal'}
+      <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div class="rounded-lg border border-border bg-card p-3.5">
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5"><Activity class="h-3.5 w-3.5" /> Uptime</span>
-            <span class="font-mono">Go {formatBytes(data.system.go_alloc_bytes)}</span>
+            <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Storage Used</span>
+            <span class="font-mono">Logical</span>
           </div>
-          <div class="mt-1.5 text-sm font-semibold font-mono">{formatUptime(data.system.uptime_seconds)}</div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{formatBytes(data.storage.total_bytes)}</div>
         </div>
-      {:else}
         <div class="rounded-lg border border-border bg-card p-3.5">
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Files</span>
-            <span class="font-mono">Personal</span>
+            <span class="inline-flex items-center gap-1.5"><ArrowUpFromLine class="h-3.5 w-3.5" /> Active Files</span>
           </div>
           <div class="mt-1.5 text-sm font-semibold font-mono">{data.storage.total_count}</div>
         </div>
-      {/if}
-    </section>
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><Eye class="h-3.5 w-3.5" /> Total Views</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{totals.views}</div>
+        </div>
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><ArrowDownToLine class="h-3.5 w-3.5" /> Total Downloads</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{totals.downloads}</div>
+        </div>
+      </section>
+    {:else}
+      <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><ArrowUpFromLine class="h-3.5 w-3.5" /> Traffic In</span>
+            <span class="font-mono">{totals.uploads} up</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{formatBytes(totals.inBytes)}</div>
+        </div>
+
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><ArrowDownToLine class="h-3.5 w-3.5" /> Traffic Out</span>
+            <span class="font-mono">{totals.downloads} dl</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{formatBytes(totals.outBytes)}</div>
+        </div>
+
+        <div class="rounded-lg border border-border bg-card p-3.5">
+          <div class="flex items-center justify-between text-xs text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><Eye class="h-3.5 w-3.5" /> Page Views</span>
+            <span class="font-mono">{totals.errors} err</span>
+          </div>
+          <div class="mt-1.5 text-sm font-semibold font-mono">{totals.views}</div>
+        </div>
+
+        {#if data.system && data.system.uptime_seconds !== undefined}
+          <div class="rounded-lg border border-border bg-card p-3.5">
+            <div class="flex items-center justify-between text-xs text-muted-foreground">
+              <span class="inline-flex items-center gap-1.5"><Activity class="h-3.5 w-3.5" /> Uptime</span>
+              <span class="font-mono">Go {formatBytes(data.system.go_alloc_bytes)}</span>
+            </div>
+            <div class="mt-1.5 text-sm font-semibold font-mono">{formatUptime(data.system.uptime_seconds)}</div>
+          </div>
+        {/if}
+      </section>
+    {/if}
 
     <!-- Traffic Bar Chart (global admin only) -->
     {#if data.scope !== 'personal'}
@@ -198,24 +224,43 @@
     <!-- Storage Breakdown & System -->
     <section class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div class="rounded-lg border border-border bg-card p-4 space-y-2.5 text-xs">
-        <h2 class="font-medium">Storage Breakdown</h2>
+        <h2 class="font-medium">{data.scope === 'personal' ? 'Personal Storage Breakdown (Logical)' : 'Storage Breakdown'}</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-muted-foreground">
-          <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
-            <span class="inline-flex items-center gap-1"><HardDrive class="h-3.5 w-3.5" /> Local Physical</span>
-            <span class="font-mono text-foreground">{formatBytes(data.storage.local_physical_bytes)}</span>
-          </div>
-          <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
-            <span class="inline-flex items-center gap-1"><Cloud class="h-3.5 w-3.5" /> OCI Physical</span>
-            <span class="font-mono text-foreground">{formatBytes(data.storage.oci_physical_bytes)}</span>
-          </div>
-          <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
-            <span>Logical Total</span>
-            <span class="font-mono text-foreground">{formatBytes(data.storage.total_bytes)}</span>
-          </div>
-          <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
-            <span>Thumbnails</span>
-            <span class="font-mono text-foreground">{formatBytes(data.storage.thumb_bytes)}</span>
-          </div>
+          {#if data.scope === 'personal'}
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span class="inline-flex items-center gap-1"><HardDrive class="h-3.5 w-3.5" /> Local (Logical)</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.local_bytes)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span class="inline-flex items-center gap-1"><Cloud class="h-3.5 w-3.5" /> Cloud (Logical)</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.oci_bytes)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span>Trash ({data.storage.trash_count || 0})</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.trash_bytes || 0)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span>Favorites</span>
+              <span class="font-mono text-foreground">{data.storage.favorites_count || 0}</span>
+            </div>
+          {:else}
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span class="inline-flex items-center gap-1"><HardDrive class="h-3.5 w-3.5" /> Local Physical</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.local_physical_bytes)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span class="inline-flex items-center gap-1"><Cloud class="h-3.5 w-3.5" /> OCI Physical</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.oci_physical_bytes)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span>Logical Total</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.total_bytes)}</span>
+            </div>
+            <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
+              <span>Thumbnails</span>
+              <span class="font-mono text-foreground">{formatBytes(data.storage.thumb_bytes)}</span>
+            </div>
+          {/if}
           <div class="flex items-center justify-between rounded bg-muted/40 px-2.5 py-2">
             <span class="inline-flex items-center gap-1"><Pin class="h-3 w-3" /> Pinned ({data.storage.pinned_count})</span>
             <span class="font-mono text-foreground">{formatBytes(data.storage.pinned_bytes)}</span>

@@ -13,6 +13,8 @@ All notable changes to Claudy are documented in this file.
   - Per-user storage quotas with atomic reservation across concurrent and resumable uploads (accounting for active files, Trash, and in-flight upload sessions).
   - User-to-user folder sharing (`view` / `edit` permissions + instant revocation) integrated directly into the **Share** modal, with a compact **Shared with me** section in Folders.
   - Personal **Account** settings (profile, quota bar, self-service password change, personal API tokens, and Logout everywhere) while hiding global server/cloud/backup/update controls from non-admin users.
+  - Reorganized **Settings** into 3 clear categories (`User`, `Storage`, `Admin`) with URL `?tab=` persistence, on-demand loading without losing unsaved edits across switches, and role-scoped visibility (regular users see only `User`).
+  - Separated personal and global stats contracts, preserved exact byte quotas across unrelated edits, made `PATCH /api/admin/files/{id}` transactional and concurrent folder soft-delete idempotent, batched folder privacy resolution with a single recursive CTE, and polished Share modal (3 clear blocks + inline View/Edit switcher), Read-only shared folder UX, Multi-user disable confirmation, and Files quota display.
 
 ## [2.5.1] — 2026-12-19
 

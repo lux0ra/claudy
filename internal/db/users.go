@@ -640,40 +640,43 @@ ORDER BY f.name ASC`, userID)
 	return out, rows.Err()
 }
 
-// GetFolderSharePermission checks if userID has shared access ("view" or "edit") to folderID or any active ancestor.
-// Returns "" if the folder is trashed or not shared with userID.
+// GetFolderSharePermission checks in a single recursive CTE query whether userID has shared access
+// ("view" or "edit") to folderID or any active ancestor. Returns "" if any folder in the chain is trashed.
 func (d *DB) GetFolderSharePermission(ctx context.Context, folderID, userID string) (string, error) {
 	if folderID == "" || userID == "" {
 		return "", nil
 	}
-	best := ""
-	cur := folderID
-	for depth := 0; depth < 32 && cur != ""; depth++ {
-		var parentID string
-		var deletedAt sql.NullString
-		err := d.readSQL.QueryRowContext(ctx, `SELECT parent_id, deleted_at FROM folders WHERE id = ?`, cur).Scan(&parentID, &deletedAt)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return "", nil
-			}
-			return "", err
-		}
-		if deletedAt.Valid {
-			return "", nil
-		}
-		var perm string
-		err = d.readSQL.QueryRowContext(ctx, `SELECT permission FROM folder_shares WHERE folder_id = ? AND user_id = ?`, cur, userID).Scan(&perm)
-		if err == nil {
-			if perm == PermEdit {
-				return PermEdit, nil
-			}
-			if perm == PermView {
-				best = PermView
-			}
-		}
-		cur = parentID
+	var trashedCount int
+	var hasEdit, hasView int
+	err := d.readSQL.QueryRowContext(ctx, `
+WITH RECURSIVE anc(id, parent_id, deleted_at, depth) AS (
+	SELECT id, parent_id, deleted_at, 0 FROM folders WHERE id = ?
+	UNION ALL
+	SELECT f.id, f.parent_id, f.deleted_at, anc.depth + 1
+	FROM folders f
+	JOIN anc ON f.id = anc.parent_id
+	WHERE anc.parent_id != '' AND anc.depth < 32
+)
+SELECT
+	COALESCE(SUM(CASE WHEN anc.deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN fs.permission = 'edit' THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN fs.permission = 'view' THEN 1 ELSE 0 END), 0)
+FROM anc
+LEFT JOIN folder_shares fs ON fs.folder_id = anc.id AND fs.user_id = ?`, folderID, userID).
+		Scan(&trashedCount, &hasEdit, &hasView)
+	if err != nil {
+		return "", err
 	}
-	return best, nil
+	if trashedCount > 0 {
+		return "", nil
+	}
+	if hasEdit > 0 {
+		return PermEdit, nil
+	}
+	if hasView > 0 {
+		return PermView, nil
+	}
+	return "", nil
 }
 
 // --- Per-User Storage Quota & Personal Analytics ---
@@ -728,9 +731,7 @@ FROM files WHERE owner_id = ?`, soon, soon, ownerID).Scan(
 	if err != nil {
 		return u, err
 	}
-	u.LocalPhysicalBytes = u.LocalBytes
-	u.OCIPhysicalBytes = u.OCIBytes
-	u.TotalPhysicalBytes = u.TotalBytes
+	// Personal usage tracks logical bytes only; physical deduplicated storage is server-global.
 
 	rows, err := d.readSQL.QueryContext(ctx, `SELECT kind, COUNT(1), COALESCE(SUM(size), 0) FROM files WHERE owner_id = ? AND deleted_at IS NULL GROUP BY kind`, ownerID)
 	if err == nil {

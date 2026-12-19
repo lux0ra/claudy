@@ -88,12 +88,14 @@
   let currentUser = $state<UserProfile | null>(null);
   let multiUser = $state<MultiUserInfo>({ enabled: false, registration_mode: 'closed' });
   let sharedFolders = $state<FolderShareItem[]>([]);
+  let sharedFolderPerm = $state<'view' | 'edit' | ''>('');
 
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let AnalyticsComp = $state<Component | null>(null);
   let SettingsComp = $state<Component<{
     currentUser?: UserProfile | null;
     quotaUsedBytes?: number;
+    multiUserEnabled?: boolean;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
     onLogoutAll?: () => void;
     onMultiUserChanged?: (enabled: boolean, mode: 'closed' | 'invite' | 'open') => void;
@@ -108,6 +110,9 @@
   // Section navigation inside Files: All Files, Folders, Favorites, Trash
   type FileSection = 'all' | 'folders' | 'favorites' | 'trash';
   let section = $state<FileSection>('all');
+  const isReadOnlyShared = $derived(section === 'folders' && sharedFolderPerm === 'view');
+  const isSharedEdit = $derived(section === 'folders' && sharedFolderPerm === 'edit');
+  const isOwnedFile = $derived(!isReadOnlyShared && !isSharedEdit);
   let currentFolderId = $state('');
   let folders = $state<FolderItem[]>([]);
   let allFolders = $state<FolderItem[]>([]);
@@ -279,6 +284,9 @@
     if (push && window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
+    if (tab === 'files' && authenticated && multiUser.enabled) {
+      loadSharedFolders();
+    }
     if (tab === 'analytics' && !AnalyticsComp) {
       const mod = await import('./Analytics.svelte');
       AnalyticsComp = mod.default;
@@ -298,6 +306,19 @@
     await Promise.all([loadFiles(), loadFolders(), loadTags(), loadStats()]);
   }
 
+  async function loadSharedFolders() {
+    if (!multiUser.enabled) {
+      sharedFolders = [];
+      return;
+    }
+    try {
+      const r = await api.listSharedFolders();
+      sharedFolders = r.folders;
+    } catch {
+      // non-critical
+    }
+  }
+
   async function loadFolders() {
     try {
       const [curRes, allRes] = await Promise.all([
@@ -306,7 +327,11 @@
       ]);
       folders = curRes.folders;
       breadcrumbs = section === 'folders' ? curRes.breadcrumbs : [];
+      sharedFolderPerm = section === 'folders' && curRes.shared_permission ? curRes.shared_permission : '';
       allFolders = allRes.folders;
+      if (section === 'folders' && !currentFolderId && multiUser.enabled) {
+        loadSharedFolders();
+      }
     } catch {
       // non-critical
     }
@@ -447,7 +472,13 @@
       else switchTab('files', false);
     };
     const onVis = () => {
-      if (!document.hidden && authenticated) loadStats();
+      if (!document.hidden && authenticated) {
+        loadStats();
+        if (multiUser.enabled) loadSharedFolders();
+      }
+    };
+    const onFocus = () => {
+      if (authenticated && multiUser.enabled) loadSharedFolders();
     };
     const onDocClick = () => {
       menuFileId = null;
@@ -455,6 +486,7 @@
 
     window.addEventListener('popstate', onPop);
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('paste', handleGlobalPaste);
     window.addEventListener('click', onDocClick);
 
@@ -514,6 +546,7 @@
       if (statsInterval) clearInterval(statsInterval);
       window.removeEventListener('popstate', onPop);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('paste', handleGlobalPaste);
       window.removeEventListener('click', onDocClick);
       window.removeEventListener('keydown', onKeyDown);
@@ -1186,7 +1219,7 @@
                 activeTab === 'files' ? 'bg-accent text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Files <span class="ml-1 font-mono text-[11px] opacity-70">{stats?.storage.total_count ?? total}</span>
+              Files <span class="ml-1 font-mono text-[11px] opacity-70">{stats?.personal?.total_count ?? stats?.storage.total_count ?? total}</span>
             </button>
             <button
               type="button"
@@ -1271,13 +1304,14 @@
         {#if SettingsComp}
           <SettingsComp
             {currentUser}
-            quotaUsedBytes={stats?.storage.quota_used_bytes || 0}
+            quotaUsedBytes={stats?.personal?.quota_used_bytes ?? stats?.storage.quota_used_bytes ?? 0}
+            multiUserEnabled={multiUser.enabled}
             onToast={showToast}
             onLogoutAll={() => handleLogout(true)}
             onMultiUserChanged={(enabled, registration_mode) => {
               multiUser = { enabled, registration_mode };
               if (enabled) {
-                api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
+                loadSharedFolders();
               } else {
                 sharedFolders = [];
               }
@@ -1310,8 +1344,8 @@
           </div>
         {/if}
 
-        <!-- Telemetry Strip: compact expandable summary on mobile, 4-card strip on desktop -->
-        {#if stats}
+        <!-- Telemetry Strip (Admin global system/storage telemetry only; prevents crash for non-admin users) -->
+        {#if stats && stats.system}
           <section class="space-y-2">
             <button
               type="button"
@@ -1400,7 +1434,7 @@
             >
               <FileIcon class="h-3.5 w-3.5" />
               <span>All Files</span>
-              {#if stats}<span class="font-mono text-[10px] opacity-75">{stats.storage.total_count}</span>{/if}
+              {#if stats}<span class="font-mono text-[10px] opacity-75">{stats.personal?.total_count ?? stats.storage.total_count}</span>{/if}
             </button>
             <button
               type="button"
@@ -1422,7 +1456,7 @@
             >
               <Star class="h-3.5 w-3.5" />
               <span>Favorites</span>
-              {#if stats?.storage.favorites_count}<span class="font-mono text-[10px] opacity-75">{stats.storage.favorites_count}</span>{/if}
+              {#if (stats?.personal?.favorites_count ?? stats?.storage.favorites_count)}<span class="font-mono text-[10px] opacity-75">{stats?.personal?.favorites_count ?? stats?.storage.favorites_count}</span>{/if}
             </button>
             <button
               type="button"
@@ -1433,9 +1467,9 @@
             >
               <Trash2 class="h-3.5 w-3.5" />
               <span>Trash</span>
-              {#if stats?.storage.trash_count}
+              {#if (stats?.personal?.trash_count ?? stats?.storage.trash_count)}
                 <span class="font-mono text-[10px] opacity-75">
-                  {stats.storage.trash_count}
+                  {stats?.personal?.trash_count ?? stats?.storage.trash_count}
                 </span>
               {/if}
             </button>
@@ -1450,7 +1484,7 @@
               <Tag class="h-3.5 w-3.5" />
               <span>Tags</span>
             </button>
-            {#if section === 'folders'}
+            {#if section === 'folders' && !isReadOnlyShared}
               <button
                 type="button"
                 onclick={() => { newFolderName = ''; newFolderOpen = true; }}
@@ -1460,7 +1494,7 @@
                 <span>New Folder</span>
               </button>
             {/if}
-            {#if section === 'trash' && ((stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
+            {#if section === 'trash' && ((stats?.personal?.trash_count ?? stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
               <button
                 type="button"
                 onclick={() => (emptyTrashOpen = true)}
@@ -1503,11 +1537,45 @@
                 {bc.name}
               </button>
             {/each}
+            {#if sharedFolderPerm === 'view'}
+              <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
+            {:else if sharedFolderPerm === 'edit'}
+              <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
+            {/if}
           </nav>
         {/if}
 
-        <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash) -->
-        {#if section !== 'trash'}
+        <!-- Personal Storage Quota Indicator near upload (UX-04) -->
+        {#if section !== 'trash' && !isReadOnlyShared && stats?.personal && (multiUser.enabled || stats.personal.quota_bytes > 0 || currentUser?.role === 'user')}
+          {@const p = stats.personal}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-2 text-[11px]">
+            <div class="flex items-center gap-2 text-muted-foreground">
+              <HardDrive class="h-3.5 w-3.5 shrink-0" />
+              {#if p.quota_bytes > 0}
+                <span>
+                  Account quota: <strong class="font-mono text-foreground">{formatBytes(p.quota_used_bytes)}</strong> / <span class="font-mono">{formatBytes(p.quota_bytes)}</span>
+                  &middot; <span class="font-mono">{formatBytes(p.quota_remaining_bytes)}</span> available
+                </span>
+              {:else}
+                <span>
+                  Account storage: <strong class="font-mono text-foreground">{formatBytes(p.quota_used_bytes)}</strong> &middot; Unlimited account quota
+                </span>
+              {/if}
+            </div>
+            {#if p.quota_bytes > 0}
+              {@const qPct = Math.min(100, Math.round((p.quota_used_bytes / p.quota_bytes) * 100))}
+              <div class="flex items-center gap-2">
+                <div class="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                  <div class={`h-full rounded-full transition-all ${qPct >= 90 ? 'bg-destructive' : 'bg-foreground'}`} style={`width: ${qPct}%`}></div>
+                </div>
+                <span class="font-mono text-[10px] text-muted-foreground">{qPct}%</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash and read-only shared folders) -->
+        {#if section !== 'trash' && !isReadOnlyShared}
         <section class="space-y-2">
           <input
             bind:this={fileInputEl}
@@ -1723,7 +1791,7 @@
                     <button type="button" onclick={() => removeFolder(folder, true)} title="Delete permanently" class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
-                  {:else}
+                  {:else if !sharedFolderPerm}
                     <button type="button" onclick={() => openShareModal({ type: 'folder', id: folder.id, name: folder.name, visibility: folder.visibility })} title="Share & access" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Share2 class="h-3.5 w-3.5" />
                     </button>
@@ -1736,6 +1804,10 @@
                     <button type="button" onclick={() => removeFolder(folder, false)} title="Move folder to Trash" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
+                  {:else if sharedFolderPerm === 'edit'}
+                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                      <Pencil class="h-3.5 w-3.5" />
+                    </button>
                   {/if}
                 </div>
               </div>
@@ -1743,34 +1815,40 @@
           </section>
         {/if}
 
-        <!-- Shared with me (Folders root, Multi-user mode only) -->
-        {#if section === 'folders' && !currentFolderId && multiUser.enabled && sharedFolders.length > 0}
+        <!-- Shared with me (Permanent compact section in Folders root when Multi-user is enabled) -->
+        {#if section === 'folders' && !currentFolderId && multiUser.enabled}
           <section class="space-y-2">
             <div class="flex items-center gap-1.5 px-0.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
               <Users class="h-3.5 w-3.5" /> Shared with me ({sharedFolders.length})
             </div>
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-              {#each sharedFolders as sf (sf.folder_id)}
-                <button
-                  type="button"
-                  onclick={() => openFolder(sf.folder_id)}
-                  class="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:border-foreground/30 transition-colors cursor-pointer"
-                >
-                  <div class="flex items-center gap-2 min-w-0">
-                    <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <div class="min-w-0">
-                      <div class="truncate text-xs font-medium">{sf.folder_name || sf.folder_id}</div>
-                      <div class="truncate font-mono text-[10px] text-muted-foreground">
-                        by {sf.owner_name || 'user'} &middot; {sf.file_count || 0} files
+            {#if sharedFolders.length === 0}
+              <div class="rounded-lg border border-dashed border-border bg-card/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                No folders have been shared with you yet.
+              </div>
+            {:else}
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                {#each sharedFolders as sf (sf.folder_id)}
+                  <button
+                    type="button"
+                    onclick={() => openFolder(sf.folder_id)}
+                    class="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:border-foreground/30 transition-colors cursor-pointer"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <Folder class="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <div class="min-w-0">
+                        <div class="truncate text-xs font-medium">{sf.folder_name || sf.folder_id}</div>
+                        <div class="truncate font-mono text-[10px] text-muted-foreground">
+                          by {sf.owner_name || 'user'} &middot; {sf.file_count || 0} files
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-                    {sf.permission}
-                  </span>
-                </button>
-              {/each}
-            </div>
+                    <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+                      {sf.permission === 'edit' ? 'Can edit' : 'Read-only'}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
           </section>
         {/if}
 
@@ -2141,7 +2219,9 @@
               {:else if section === 'favorites'}
                 Star any file to keep it pinned to your Favorites view.
               {:else if section === 'folders'}
-                Upload files here or create a subfolder to organize your library.
+                {isReadOnlyShared
+                  ? 'This shared folder is empty (Read-only).'
+                  : 'Upload files here or create a subfolder to organize your library.'}
               {:else}
                 Drop files above, tap Upload, or create a Markdown note.
               {/if}
@@ -2503,42 +2583,50 @@
           </button>
         </div>
 
-        <button type="button" onclick={() => { openShareModal({ type: 'file', id: mf.id, name: mf.original_name, visibility: mf.visibility, effectivePrivate: mf.effective_private, directUrl: mf.url }); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Share2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Share &amp; access
-        </button>
+        {#if isOwnedFile}
+          <button type="button" onclick={() => { openShareModal({ type: 'file', id: mf.id, name: mf.original_name, visibility: mf.visibility, effectivePrivate: mf.effective_private, directUrl: mf.url }); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            <Share2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Share &amp; access
+          </button>
+        {/if}
         <button type="button" onclick={() => { copy(mf.url, 'Direct link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
           <Copy class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy direct link
         </button>
         <button type="button" onclick={() => { copy(mf.view_url, 'Viewer link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
           <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy viewer link
         </button>
-        <button type="button" onclick={() => { renameTarget = mf; renameValue = mf.original_name; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Pencil class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Rename
-        </button>
-        <button type="button" onclick={() => { toggleFavorite(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Star class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-        </button>
-        <button type="button" onclick={() => { openTagEditor(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Tag class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Edit tags
-        </button>
-        <button type="button" onclick={() => { moveModalFiles = [mf.id]; moveTargetFolderId = mf.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <FolderInput class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to folder
-        </button>
-        <button type="button" onclick={() => { togglePin(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          {#if mf.pinned}<PinOff class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Unpin file{:else}<Pin class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Pin file{/if}
-        </button>
-        <button type="button" onclick={() => { retentionTarget = mf; retentionChoice = '30'; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Clock class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Set expiry
-        </button>
-        {#if stats?.storage.oci_enabled}
-          <button type="button" onclick={() => { moveStorage(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-            <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'Object Storage' : 'Local SSD'}
+        {#if !isReadOnlyShared}
+          <button type="button" onclick={() => { renameTarget = mf; renameValue = mf.original_name; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            <Pencil class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Rename
           </button>
+          {#if isOwnedFile}
+            <button type="button" onclick={() => { toggleFavorite(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+              <Star class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+            </button>
+            <button type="button" onclick={() => { openTagEditor(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+              <Tag class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Edit tags
+            </button>
+            <button type="button" onclick={() => { moveModalFiles = [mf.id]; moveTargetFolderId = mf.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+              <FolderInput class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to folder
+            </button>
+          {/if}
+          <button type="button" onclick={() => { togglePin(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            {#if mf.pinned}<PinOff class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Unpin file{:else}<Pin class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Pin file{/if}
+          </button>
+          <button type="button" onclick={() => { retentionTarget = mf; retentionChoice = '30'; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            <Clock class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Set expiry
+          </button>
+          {#if isOwnedFile && stats?.storage.oci_enabled}
+            <button type="button" onclick={() => { moveStorage(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+              <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'Object Storage' : 'Local SSD'}
+            </button>
+          {/if}
+          {#if isOwnedFile || stats?.storage.trash_enabled !== false}
+            <div class="my-1 border-t border-border"></div>
+            <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = isOwnedFile && stats?.storage.trash_enabled === false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
+              <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> {isOwnedFile && stats?.storage.trash_enabled === false ? 'Delete permanently' : 'Move to Trash'}
+            </button>
+          {/if}
         {/if}
-        <div class="my-1 border-t border-border"></div>
-        <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = stats?.storage.trash_enabled === false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
-          <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> {stats?.storage.trash_enabled === false ? 'Delete permanently' : 'Move to Trash'}
-        </button>
       </div>
     </div>
   {/if}

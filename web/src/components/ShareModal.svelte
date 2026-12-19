@@ -114,6 +114,17 @@
     }
   }
 
+  async function updateUserSharePerm(us: FolderShareItem, nextPerm: 'view' | 'edit') {
+    if (!us.username || nextPerm === us.permission) return;
+    try {
+      const res = await api.upsertFolderShare(targetId, us.username, nextPerm);
+      userShares = res.shares;
+      onToast(`Updated ${us.username} to ${nextPerm === 'edit' ? 'Edit' : 'View'}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to update permission', 'err');
+    }
+  }
+
   async function revokeUserShare(userId: string) {
     try {
       await api.deleteFolderShare(targetId, userId);
@@ -283,7 +294,9 @@
     </div>
 
     <div class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-      <!-- Access Level Toggle -->
+      <!-- 1. Direct Access: Public / Private Toggle -->
+      <div class="space-y-1.5">
+        <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">1. Direct access</div>
       <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-3">
         <div class="space-y-0.5 min-w-0">
           <div class="flex items-center gap-1.5 font-medium text-foreground">
@@ -299,7 +312,9 @@
             {#if currentVis === 'public' && effectivePrivate}
               Inherited private from a parent folder. Only share links grant access.
             {:else if currentVis === 'private'}
-              Direct links return 404. Accessible only to you or via share links below.
+              {targetType === 'folder' && multiUserEnabled
+                ? 'Direct links return 404. Accessible only to you, shared users, or via share links below.'
+                : 'Direct links return 404. Accessible only to you or via share links below.'}
             {:else}
               Accessible via direct short URL.
             {/if}
@@ -329,6 +344,7 @@
           </button>
         </div>
       </div>
+      </div>
 
       {#if targetType === 'file' && directUrl && currentVis === 'public' && !effectivePrivate}
         <div class="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2">
@@ -347,7 +363,9 @@
         </div>
       {/if}
 
-      <!-- Create Share Link -->
+      <!-- 2. Share Links -->
+      <div class="space-y-1.5">
+        <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground px-0.5">2. Share links</div>
       <form onsubmit={createLink} class="rounded-lg border border-border bg-background p-3 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <button
@@ -447,51 +465,65 @@
           </div>
         {/if}
       </form>
+      </div>
 
-      <!-- Existing Share Links -->
+      <!-- 3. Share with users (Folders, Multi-user mode) -->
       {#if targetType === 'folder' && multiUserEnabled}
-        <div class="rounded-lg border border-border bg-card/50 p-3 space-y-2.5">
-          <div class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-            <Users class="h-3.5 w-3.5" /> Share with users
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground uppercase tracking-wider px-0.5">
+            <Users class="h-3.5 w-3.5" /> 3. Share with users
           </div>
-          <form onsubmit={addUserShare} class="flex flex-wrap gap-1.5">
-            <input
-              type="text"
-              bind:value={shareUsername}
-              placeholder="Username..."
-              class="h-8 flex-1 min-w-[120px] rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
-            />
-            <select bind:value={sharePerm} class="h-8 rounded-md border border-border bg-card px-2 text-xs">
-              <option value="view">View</option>
-              <option value="edit">Edit</option>
-            </select>
-            <button
-              type="submit"
-              disabled={savingUserShare || !shareUsername.trim()}
-              class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              Grant
-            </button>
-          </form>
-          {#if userShares.length > 0}
-            <div class="divide-y divide-border rounded-md border border-border bg-card">
-              {#each userShares as us (us.user_id)}
-                <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span class="truncate font-medium">{us.username || us.user_id}</span>
-                    <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground uppercase">{us.permission}</span>
+          <div class="rounded-lg border border-border bg-background p-3 space-y-2.5">
+            <p class="text-[11px] text-muted-foreground">
+              <strong class="text-foreground">View</strong>: browse &amp; download &middot; <strong class="text-foreground">Edit</strong>: upload, rename, or move to trash
+            </p>
+            <form onsubmit={addUserShare} class="flex flex-wrap gap-1.5">
+              <input
+                type="text"
+                bind:value={shareUsername}
+                placeholder="Username..."
+                class="h-8 flex-1 min-w-[120px] rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+              />
+              <select bind:value={sharePerm} class="h-8 rounded-md border border-border bg-card px-2 text-xs">
+                <option value="view">View</option>
+                <option value="edit">Edit</option>
+              </select>
+              <button
+                type="submit"
+                disabled={savingUserShare || !shareUsername.trim()}
+                class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                Grant
+              </button>
+            </form>
+            {#if userShares.length > 0}
+              <div class="divide-y divide-border rounded-md border border-border bg-card">
+                {#each userShares as us (us.user_id)}
+                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                    <span class="truncate font-medium min-w-0 flex-1">{us.username || us.user_id}</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <select
+                        value={us.permission}
+                        onchange={(e) => updateUserSharePerm(us, (e.currentTarget as HTMLSelectElement).value as 'view' | 'edit')}
+                        aria-label={`Permission for ${us.username || us.user_id}`}
+                        class="h-7 rounded border border-border bg-background px-1.5 text-[11px] cursor-pointer"
+                      >
+                        <option value="view">View</option>
+                        <option value="edit">Edit</option>
+                      </select>
+                      <button
+                        type="button"
+                        onclick={() => revokeUserShare(us.user_id)}
+                        class="text-[11px] text-destructive hover:underline cursor-pointer"
+                      >
+                        Revoke
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onclick={() => revokeUserShare(us.user_id)}
-                    class="shrink-0 text-[11px] text-destructive hover:underline cursor-pointer"
-                  >
-                    Revoke
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {/if}
+                {/each}
+              </div>
+            {/if}
+          </div>
         </div>
       {/if}
 

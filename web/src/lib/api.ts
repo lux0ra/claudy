@@ -107,7 +107,32 @@ export interface StorageAlert {
   message: string;
 }
 
+export interface PersonalStats {
+  local_bytes: number;
+  local_count: number;
+  oci_bytes: number;
+  oci_count: number;
+  total_bytes: number;
+  total_count: number;
+  thumb_bytes: number;
+  pinned_bytes: number;
+  pinned_count: number;
+  expiring_soon_bytes: number;
+  expiring_soon_count: number;
+  trash_bytes: number;
+  trash_count: number;
+  favorites_count: number;
+  temp_upload_bytes: number;
+  by_kind: Record<string, number>;
+  by_kind_bytes: Record<string, number>;
+  quota_bytes: number;
+  quota_used_bytes: number;
+  quota_remaining_bytes: number;
+}
+
 export interface AdminStats {
+  scope?: 'global' | 'personal';
+  personal?: PersonalStats;
   storage: {
     local_bytes: number;
     local_physical_bytes: number;
@@ -142,7 +167,6 @@ export interface AdminStats {
     quota_bytes?: number;
     quota_used_bytes?: number;
   };
-  scope?: 'global' | 'personal';
   system: {
     cpu_percent: number;
     cpu_cores: number;
@@ -155,7 +179,7 @@ export interface AdminStats {
     disk_free_bytes: number;
     disk_used_bytes: number;
     uptime_seconds: number;
-  };
+  } | null;
   alert?: StorageAlert | null;
   active_uploads: number;
 }
@@ -598,7 +622,7 @@ export const api = {
     if (params?.all) sp.set('all', '1');
     if (params?.trashed) sp.set('trashed', '1');
     const qs = sp.toString();
-    return request<{ folders: FolderItem[]; breadcrumbs: FolderItem[] }>(`/api/admin/folders${qs ? '?' + qs : ''}`);
+    return request<{ folders: FolderItem[]; breadcrumbs: FolderItem[]; shared_permission?: 'view' | 'edit' }>(`/api/admin/folders${qs ? '?' + qs : ''}`);
   },
   createFolder(name: string, parent_id = '') {
     return request<FolderItem>('/api/admin/folders', {

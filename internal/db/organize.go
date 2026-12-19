@@ -366,9 +366,16 @@ func (d *DB) TrashFolder(ctx context.Context, id string, purgeAt time.Time) ([]s
 	}
 	defer tx.Rollback()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM folders WHERE id = ? AND deleted_at IS NULL`, id).Scan(&exists); err != nil || exists == 0 {
-		return nil, ErrFolderNotFound
+	var del sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM folders WHERE id = ?`, id).Scan(&del); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrFolderNotFound
+		}
+		return nil, err
+	}
+	if del.Valid {
+		// Idempotent: concurrent or repeated soft-delete on an already-trashed folder succeeds as a no-op.
+		return nil, nil
 	}
 	folderIDs, err := collectFolderSubtreeTx(ctx, tx, id)
 	if err != nil {
@@ -1037,6 +1044,118 @@ func (d *DB) ListTrashedFileIDsByOwner(ctx context.Context, ownerID string) ([]s
 
 func (d *DB) DeleteAllTrashedFolders(ctx context.Context) error {
 	return d.DeleteTrashedFoldersByOwner(ctx, "")
+}
+
+type UpdateFileInput struct {
+	OriginalName *string
+	Pinned       *bool
+	ExpiresAt    *time.Time
+	ClearExpiry  bool
+	Favorite     *bool
+	Visibility   *string
+	FolderID     *string
+	TagIDs       []string // non-nil replaces file tags
+}
+
+// UpdateFileAtomic validates and applies all file metadata, favorite, visibility, folder, and tag changes in one transaction.
+func (d *DB) UpdateFileAtomic(ctx context.Context, id string, in UpdateFileInput) error {
+	var vis string
+	if in.Visibility != nil {
+		v := strings.ToLower(strings.TrimSpace(*in.Visibility))
+		if v != VisibilityPublic && v != VisibilityPrivate {
+			return ErrInvalidVisibility
+		}
+		vis = v
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM files WHERE id = ?`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+
+	if in.FolderID != nil {
+		fid := strings.TrimSpace(*in.FolderID)
+		if fid != "" {
+			var active int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM folders WHERE id = ? AND deleted_at IS NULL`, fid).Scan(&active); err != nil {
+				return err
+			}
+			if active == 0 {
+				return ErrFolderNotFound
+			}
+		}
+	}
+
+	var sets []string
+	var args []any
+	if in.OriginalName != nil {
+		sets = append(sets, `original_name = ?`)
+		args = append(args, *in.OriginalName)
+	}
+	if in.Pinned != nil {
+		sets = append(sets, `pinned = ?`)
+		args = append(args, boolToInt(*in.Pinned))
+	}
+	if in.ClearExpiry {
+		sets = append(sets, `expires_at = NULL`)
+	} else if in.ExpiresAt != nil {
+		sets = append(sets, `expires_at = ?`)
+		args = append(args, in.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if in.Favorite != nil {
+		sets = append(sets, `favorite = ?`)
+		args = append(args, boolToInt(*in.Favorite))
+	}
+	if in.Visibility != nil {
+		sets = append(sets, `visibility = ?`)
+		args = append(args, vis)
+	}
+	if in.FolderID != nil {
+		sets = append(sets, `folder_id = ?`)
+		args = append(args, strings.TrimSpace(*in.FolderID))
+	}
+
+	if len(sets) > 0 {
+		args = append(args, id)
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+			return err
+		}
+	}
+
+	if in.TagIDs != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_tags WHERE file_id = ?`, id); err != nil {
+			return err
+		}
+		seen := make(map[string]struct{}, len(in.TagIDs))
+		for _, tid := range in.TagIDs {
+			tid = strings.TrimSpace(tid)
+			if tid == "" {
+				continue
+			}
+			if _, ok := seen[tid]; ok {
+				continue
+			}
+			seen[tid] = struct{}{}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO file_tags (file_id, tag_id) VALUES (?, ?)`, id, tid); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.bumpUsage()
+	return nil
 }
 
 func (d *DB) DeleteTrashedFoldersByOwner(ctx context.Context, ownerID string) error {

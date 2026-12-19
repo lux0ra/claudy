@@ -46,15 +46,21 @@ func (s *Server) handleAdminListFolders(w http.ResponseWriter, r *http.Request) 
 	var breadcrumbs []db.FolderRecord
 	if parentID != "" && !trashed {
 		breadcrumbs, _ = s.db.GetFolderBreadcrumbs(r.Context(), parentID)
-		// For shared folders, trim breadcrumbs to only folders the user can access.
+		// For shared folders, slice breadcrumbs from the first shared ancestor in a single query (O(1) instead of O(depth^2)).
 		if sharedPerm != "" && len(breadcrumbs) > 0 {
-			filtered := make([]db.FolderRecord, 0, len(breadcrumbs))
-			for _, bc := range breadcrumbs {
-				if _, _, can := s.canAccessFolder(r.Context(), u.ID, bc.ID, false); can {
-					filtered = append(filtered, bc)
+			sharedList, _ := s.db.ListSharedFoldersForUser(r.Context(), u.ID)
+			sharedSet := make(map[string]struct{}, len(sharedList))
+			for _, sf := range sharedList {
+				sharedSet[sf.FolderID] = struct{}{}
+			}
+			startIdx := len(breadcrumbs) - 1
+			for i, bc := range breadcrumbs {
+				if _, ok := sharedSet[bc.ID]; ok {
+					startIdx = i
+					break
 				}
 			}
-			breadcrumbs = filtered
+			breadcrumbs = breadcrumbs[startIdx:]
 		}
 	}
 	if breadcrumbs == nil {

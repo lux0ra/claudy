@@ -433,23 +433,22 @@ func (s *Server) handleAdminListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fileIDs := make([]string, len(files))
+	folderIDs := make([]string, 0, len(files))
 	for i, f := range files {
 		fileIDs[i] = f.ID
+		if f.FolderID != "" && db.NormalizeVisibility(f.Visibility) != db.VisibilityPrivate {
+			folderIDs = append(folderIDs, f.FolderID)
+		}
 	}
 	tagsByFile, _ := s.db.GetTagsForFiles(r.Context(), fileIDs)
+	folderPrivMap, _ := s.db.GetFoldersEffectivelyPrivate(r.Context(), folderIDs)
 
-	folderPrivCache := make(map[string]bool)
 	dtos := make([]fileDTO, 0, len(files))
 	for _, f := range files {
 		dto := s.toDTO(f)
 		dto.Tags = tagsByFile[f.ID]
 		if !dto.EffectivePrivate && f.FolderID != "" {
-			priv, seen := folderPrivCache[f.FolderID]
-			if !seen {
-				priv, _ = s.db.IsFolderEffectivelyPrivate(r.Context(), f.FolderID)
-				folderPrivCache[f.FolderID] = priv
-			}
-			dto.EffectivePrivate = priv
+			dto.EffectivePrivate = folderPrivMap[f.FolderID]
 		}
 		dtos = append(dtos, dto)
 	}
@@ -557,53 +556,27 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if cleanName != nil || body.Pinned != nil || exp != nil || clearExp {
-		if err := s.db.UpdateFileMetadata(r.Context(), id, cleanName, body.Pinned, exp, clearExp); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				jsonError(w, http.StatusNotFound, "File not found")
-				return
-			}
+	if err := s.db.UpdateFileAtomic(r.Context(), id, db.UpdateFileInput{
+		OriginalName: cleanName,
+		Pinned:       body.Pinned,
+		ExpiresAt:    exp,
+		ClearExpiry:  clearExp,
+		Favorite:     body.Favorite,
+		Visibility:   body.Visibility,
+		FolderID:     body.FolderID,
+		TagIDs:       body.TagIDs,
+	}); err != nil {
+		switch {
+		case errors.Is(err, db.ErrInvalidVisibility):
+			jsonError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrNotFound):
+			jsonError(w, http.StatusNotFound, "File not found")
+		case errors.Is(err, db.ErrFolderNotFound):
+			jsonError(w, http.StatusNotFound, "Target folder not found")
+		default:
 			jsonError(w, http.StatusInternalServerError, "Failed to update file")
-			return
 		}
-	}
-	if body.Favorite != nil {
-		if err := s.db.SetFavorite(r.Context(), id, *body.Favorite); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				jsonError(w, http.StatusNotFound, "File not found")
-				return
-			}
-			jsonError(w, http.StatusInternalServerError, "Failed to update favorite")
-			return
-		}
-	}
-	if body.Visibility != nil {
-		if _, err := s.db.SetFileVisibility(r.Context(), id, *body.Visibility); err != nil {
-			if errors.Is(err, db.ErrInvalidVisibility) {
-				jsonError(w, http.StatusBadRequest, err.Error())
-			} else if errors.Is(err, db.ErrNotFound) {
-				jsonError(w, http.StatusNotFound, "File not found")
-			} else {
-				jsonError(w, http.StatusInternalServerError, "Failed to update visibility")
-			}
-			return
-		}
-	}
-	if body.FolderID != nil {
-		if _, err := s.db.MoveFilesToFolder(r.Context(), []string{id}, *body.FolderID); err != nil {
-			if errors.Is(err, db.ErrFolderNotFound) {
-				jsonError(w, http.StatusNotFound, "Target folder not found")
-				return
-			}
-			jsonError(w, http.StatusInternalServerError, "Failed to move file to folder")
-			return
-		}
-	}
-	if body.TagIDs != nil {
-		if err := s.db.SetFileTags(r.Context(), id, body.TagIDs); err != nil {
-			jsonError(w, http.StatusInternalServerError, "Failed to update tags")
-			return
-		}
+		return
 	}
 
 	s.metaCache.Invalidate(id)
@@ -1556,65 +1529,89 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 	isAdmin := u.Role == db.RoleAdmin
 
-	var usage db.StorageUsage
-	var err error
-	if isAdmin {
-		usage, err = s.db.StorageUsage(r.Context())
-	} else {
-		usage, err = s.db.GetUserStorageUsage(r.Context(), u.ID)
-	}
+	personalUsage, err := s.db.GetUserStorageUsage(r.Context(), u.ID)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "Failed to read storage usage")
+		jsonError(w, http.StatusInternalServerError, "Failed to read personal storage usage")
 		return
 	}
-
 	quotaUsed, _ := s.db.GetUserQuotaUsedBytes(r.Context(), u.ID)
-	storageMap := map[string]any{
-		"local_bytes":          usage.LocalBytes,
-		"local_physical_bytes": usage.LocalPhysicalBytes,
-		"local_count":          usage.LocalCount,
-		"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
-		"min_free_disk":        s.cfg.MinFreeDiskBytes,
-		"oci_bytes":            usage.OCIBytes,
-		"oci_physical_bytes":   usage.OCIPhysicalBytes,
-		"oci_count":            usage.OCICount,
-		"oci_enabled":          s.getObject() != nil,
-		"oci_lifecycle_warn":   isAdmin && s.ociLifecycleWarn.Load(),
-		"total_bytes":          usage.TotalBytes,
-		"total_physical_bytes": usage.TotalPhysicalBytes,
-		"total_count":          usage.TotalCount,
-		"thumb_bytes":          usage.ThumbBytes,
-		"pinned_bytes":         usage.PinnedBytes,
-		"pinned_count":         usage.PinnedCount,
-		"expiring_soon_bytes":  usage.ExpiringSoonBytes,
-		"expiring_soon_count":  usage.ExpiringSoonCount,
-		"trash_bytes":          usage.TrashBytes,
-		"trash_count":          usage.TrashCount,
-		"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
-		"favorites_count":      usage.FavoritesCount,
-		"temp_upload_bytes":    usage.TempUploadBytes,
-		"by_kind":              usage.ByKind,
-		"by_kind_bytes":        usage.ByKindBytes,
-		"retention_days":       s.configSnapshot().RetentionDays,
-		"max_image_bytes":      s.cfg.MaxImageSizeBytes,
-		"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
-		"max_file_bytes":       s.cfg.MaxFileSizeBytes,
-		"chunk_size_bytes":     s.cfg.UploadChunkSizeBytes,
-		"quota_bytes":          u.QuotaBytes,
-		"quota_used_bytes":     quotaUsed,
+	var quotaRemaining int64
+	if u.QuotaBytes > 0 {
+		quotaRemaining = max(int64(0), u.QuotaBytes-quotaUsed)
+	}
+	personalMap := map[string]any{
+		"local_bytes":           personalUsage.LocalBytes,
+		"local_count":           personalUsage.LocalCount,
+		"oci_bytes":             personalUsage.OCIBytes,
+		"oci_count":             personalUsage.OCICount,
+		"total_bytes":           personalUsage.TotalBytes,
+		"total_count":           personalUsage.TotalCount,
+		"thumb_bytes":           personalUsage.ThumbBytes,
+		"pinned_bytes":          personalUsage.PinnedBytes,
+		"pinned_count":          personalUsage.PinnedCount,
+		"expiring_soon_bytes":   personalUsage.ExpiringSoonBytes,
+		"expiring_soon_count":   personalUsage.ExpiringSoonCount,
+		"trash_bytes":           personalUsage.TrashBytes,
+		"trash_count":           personalUsage.TrashCount,
+		"favorites_count":       personalUsage.FavoritesCount,
+		"temp_upload_bytes":     personalUsage.TempUploadBytes,
+		"by_kind":               personalUsage.ByKind,
+		"by_kind_bytes":         personalUsage.ByKindBytes,
+		"quota_bytes":           u.QuotaBytes,
+		"quota_used_bytes":      quotaUsed,
+		"quota_remaining_bytes": quotaRemaining,
 	}
 
 	if !isAdmin {
 		jsonReply(w, http.StatusOK, map[string]any{
-			"scope":          "personal",
-			"storage":        storageMap,
-			"system":         map[string]any{},
+			"scope":    "personal",
+			"personal": personalMap,
+			"storage": map[string]any{
+				"local_bytes":          personalUsage.LocalBytes,
+				"local_physical_bytes": 0,
+				"local_count":          personalUsage.LocalCount,
+				"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
+				"min_free_disk":        s.cfg.MinFreeDiskBytes,
+				"oci_bytes":            personalUsage.OCIBytes,
+				"oci_physical_bytes":   0,
+				"oci_count":            personalUsage.OCICount,
+				"oci_enabled":          s.getObject() != nil,
+				"oci_lifecycle_warn":   false,
+				"total_bytes":          personalUsage.TotalBytes,
+				"total_physical_bytes": 0,
+				"total_count":          personalUsage.TotalCount,
+				"thumb_bytes":          personalUsage.ThumbBytes,
+				"pinned_bytes":         personalUsage.PinnedBytes,
+				"pinned_count":         personalUsage.PinnedCount,
+				"expiring_soon_bytes":  personalUsage.ExpiringSoonBytes,
+				"expiring_soon_count":  personalUsage.ExpiringSoonCount,
+				"trash_bytes":          personalUsage.TrashBytes,
+				"trash_count":          personalUsage.TrashCount,
+				"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
+				"favorites_count":      personalUsage.FavoritesCount,
+				"temp_upload_bytes":    personalUsage.TempUploadBytes,
+				"by_kind":              personalUsage.ByKind,
+				"by_kind_bytes":        personalUsage.ByKindBytes,
+				"retention_days":       s.configSnapshot().RetentionDays,
+				"max_image_bytes":      s.cfg.MaxImageSizeBytes,
+				"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
+				"max_file_bytes":       s.cfg.MaxFileSizeBytes,
+				"chunk_size_bytes":     s.cfg.UploadChunkSizeBytes,
+				"quota_bytes":          u.QuotaBytes,
+				"quota_used_bytes":     quotaUsed,
+			},
+			"system":         nil,
 			"alert":          nil,
 			"active_uploads": 0,
 		})
 		return
 	}
 
+	usage, err := s.db.StorageUsage(r.Context())
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Failed to read storage usage")
+		return
+	}
 	sys := s.stats.Snapshot()
 	var alert any
 	var activeUploads int64
@@ -1624,8 +1621,42 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonReply(w, http.StatusOK, map[string]any{
-		"scope":          "global",
-		"storage":        storageMap,
+		"scope":    "global",
+		"personal": personalMap,
+		"storage": map[string]any{
+			"local_bytes":          usage.LocalBytes,
+			"local_physical_bytes": usage.LocalPhysicalBytes,
+			"local_count":          usage.LocalCount,
+			"local_limit_bytes":    s.configSnapshot().LocalStorageLimitBytes,
+			"min_free_disk":        s.cfg.MinFreeDiskBytes,
+			"oci_bytes":            usage.OCIBytes,
+			"oci_physical_bytes":   usage.OCIPhysicalBytes,
+			"oci_count":            usage.OCICount,
+			"oci_enabled":          s.getObject() != nil,
+			"oci_lifecycle_warn":   s.ociLifecycleWarn.Load(),
+			"total_bytes":          usage.TotalBytes,
+			"total_physical_bytes": usage.TotalPhysicalBytes,
+			"total_count":          usage.TotalCount,
+			"thumb_bytes":          usage.ThumbBytes,
+			"pinned_bytes":         usage.PinnedBytes,
+			"pinned_count":         usage.PinnedCount,
+			"expiring_soon_bytes":  usage.ExpiringSoonBytes,
+			"expiring_soon_count":  usage.ExpiringSoonCount,
+			"trash_bytes":          usage.TrashBytes,
+			"trash_count":          usage.TrashCount,
+			"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
+			"favorites_count":      usage.FavoritesCount,
+			"temp_upload_bytes":    usage.TempUploadBytes,
+			"by_kind":              usage.ByKind,
+			"by_kind_bytes":        usage.ByKindBytes,
+			"retention_days":       s.configSnapshot().RetentionDays,
+			"max_image_bytes":      s.cfg.MaxImageSizeBytes,
+			"max_video_bytes":      s.cfg.MaxVideoSizeBytes,
+			"max_file_bytes":       s.cfg.MaxFileSizeBytes,
+			"chunk_size_bytes":     s.cfg.UploadChunkSizeBytes,
+			"quota_bytes":          u.QuotaBytes,
+			"quota_used_bytes":     quotaUsed,
+		},
 		"system":         sys,
 		"alert":          alert,
 		"active_uploads": activeUploads,
