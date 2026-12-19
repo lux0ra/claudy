@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -365,6 +366,13 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 
+	if sess.FolderID != "" {
+		if _, err := s.db.GetActiveFolder(r.Context(), sess.FolderID); err != nil {
+			jsonError(w, http.StatusConflict, "Target folder was deleted or moved to Trash")
+			return
+		}
+	}
+
 	useLocal := s.resolveUseLocal(detected, sess.StorageTarget)
 
 	rec, err := s.finalizeUploadedTempFile(r.Context(), finalizeInput{
@@ -380,6 +388,10 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		FolderID:      sess.FolderID,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrFolderNotFound) {
+			jsonError(w, http.StatusConflict, "Target folder was deleted or moved to Trash")
+			return
+		}
 		s.logger.Error("finalize resumable upload failed", "id", id, "error", err)
 		jsonError(w, http.StatusInternalServerError, "Failed to finalize upload")
 		return

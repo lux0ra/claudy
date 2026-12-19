@@ -432,7 +432,8 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	} else if cfg.AdminPasswordHash == "" && settings["admin_password_hash"] != "" {
 		cfg.AdminPasswordHash = settings["admin_password_hash"]
 	}
-	if os.Getenv("STORAGE_MODE") == "" && os.Getenv("OCI_DISABLED") == "" && settings["storage_mode"] != "" {
+	// Persisted UI settings take precedence over template defaults in .env (unless OCI_DISABLED explicitly locks local mode).
+	if os.Getenv("OCI_DISABLED") == "" && settings["storage_mode"] != "" {
 		cfg.StorageMode = settings["storage_mode"]
 		cfg.OCIDisabled = cfg.StorageMode == config.ModeLocal
 	}
@@ -445,17 +446,17 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	if v := settings["routing_files"]; v != "" {
 		cfg.RoutingFiles = v
 	}
-	if v := settings["local_storage_limit"]; v != "" && os.Getenv("LOCAL_STORAGE_LIMIT") == "" {
+	if v := settings["local_storage_limit"]; v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
 			cfg.LocalStorageLimitBytes = n
 		}
 	}
-	if v := settings["retention_days"]; v != "" && os.Getenv("RETENTION_DAYS") == "" {
+	if v := settings["retention_days"]; v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			cfg.RetentionDays = n
 		}
 	}
-	if v := settings["oci_auth_mode"]; v != "" && os.Getenv("OCI_AUTH_MODE") == "" {
+	if v := settings["oci_auth_mode"]; v != "" {
 		cfg.OCIAuthMode = v
 	}
 	if v := settings["oci_config_path"]; v != "" && os.Getenv("OCI_CONFIG_FILE") == "" {

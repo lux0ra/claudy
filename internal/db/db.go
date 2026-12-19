@@ -746,6 +746,16 @@ func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error
 	if f.TrashPurgeAt != nil {
 		purge = sql.NullString{String: f.TrashPurgeAt.UTC().Format(time.RFC3339), Valid: true}
 	}
+	if f.FolderID != "" {
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM folders WHERE id = ? AND deleted_at IS NULL`, f.FolderID).Scan(&active); err != nil {
+			return err
+		}
+		if active == 0 {
+			return ErrFolderNotFound
+		}
+	}
+
 	vis := NormalizeVisibility(f.Visibility)
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
@@ -893,6 +903,15 @@ func (d *DB) DeleteFileAndReleaseBlob(ctx context.Context, id string) (bool, err
 }
 
 func (d *DB) RemoveRecord(ctx context.Context, id string, expiredOnly bool) (FileRecord, bool, error) {
+	return d.removeRecordWhere(ctx, id, expiredOnly, false)
+}
+
+// RemoveTrashedExpiredRecord atomically removes a file only if it is still trashed and past trash_purge_at.
+func (d *DB) RemoveTrashedExpiredRecord(ctx context.Context, id string) (FileRecord, bool, error) {
+	return d.removeRecordWhere(ctx, id, false, true)
+}
+
+func (d *DB) removeRecordWhere(ctx context.Context, id string, expiredOnly, trashedExpiredOnly bool) (FileRecord, bool, error) {
 	tx, e := d.sql.BeginTx(ctx, nil)
 	if e != nil {
 		return FileRecord{}, false, e
@@ -902,6 +921,9 @@ func (d *DB) RemoveRecord(ctx context.Context, id string, expiredOnly bool) (Fil
 	args := []any{id}
 	if expiredOnly {
 		query += " AND deleted_at IS NULL AND pinned=0 AND expires_at IS NOT NULL AND expires_at<=?"
+		args = append(args, time.Now().UTC().Format(time.RFC3339))
+	} else if trashedExpiredOnly {
+		query += " AND deleted_at IS NOT NULL AND trash_purge_at IS NOT NULL AND trash_purge_at<=?"
 		args = append(args, time.Now().UTC().Format(time.RFC3339))
 	}
 	f, e := scanFile(tx.QueryRowContext(ctx, query, args...))
@@ -1205,8 +1227,9 @@ func (d *DB) ListFiles(ctx context.Context, filter ListFilter) ([]FileRecord, in
 	}
 
 	if qTrim != "" {
-		like := "%" + qTrim + "%"
-		conds = append(conds, `(original_name LIKE ? OR filename LIKE ? OR id LIKE ? OR language LIKE ? OR EXISTS (SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = files.id AND t.name LIKE ?))`)
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(qTrim)
+		like := "%" + esc + "%"
+		conds = append(conds, `(original_name LIKE ? ESCAPE '\' OR filename LIKE ? ESCAPE '\' OR id LIKE ? ESCAPE '\' OR language LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id = files.id AND t.name LIKE ? ESCAPE '\'))`)
 		args = append(args, like, like, like, like, like)
 	}
 	if filter.Kind != "" && filter.Kind != "all" {

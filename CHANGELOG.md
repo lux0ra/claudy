@@ -2,6 +2,25 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.5.1] — 2026-12-19
+
+### Fixed
+- **Data Integrity & Trash**:
+  - Made non-permanent delete requests for files, folders, and bulk actions idempotent when Trash is enabled — duplicate/repeated delete requests can no longer accidentally permanently delete an already-trashed item; delete confirmation modals also reflect disabled Trash accurately.
+  - Restoring a trashed folder now only restores descendant folders and files trashed together with that folder, keeping previously separately-trashed items in Trash.
+  - Made `PATCH /api/admin/folders/{id}` transactional so a failed move (e.g., cycle check) cannot partially commit a rename or visibility change.
+  - Added atomic Trash-expiry verification inside `Cleaner` so a file restored concurrently with a purge pass cannot be deleted.
+  - Resumable upload completion (`POST /api/uploads/{id}/complete`) now verifies the target folder is still active inside the commit transaction, returning `409 Conflict` instead of creating orphaned files in trashed folders.
+- **Storage, Backups & Updates**:
+  - Persisted UI storage settings (`storage_mode`, `local_storage_limit`, `retention_days`, `oci_auth_mode`) now survive restarts even when default values exist in `.env`, and `install.sh` no longer hardcodes `STORAGE_MODE=local` as an active override.
+  - Added a bounded acknowledgement timeout for the systemd updater trigger so the server automatically exits maintenance mode and reports a clear error if the updater helper is inactive.
+  - Serialized manual backup creation with collision-free naming so concurrent backup requests no longer fail within the same second.
+  - Updated `analytics.Tracker` dynamically when the local storage limit is changed in Settings, and preserved separate S3 files bucket configuration in Settings.
+- **Search & Frontend UX**:
+  - Escaped SQL `LIKE` wildcards (`%`, `_`, `\`) in file search queries.
+  - Fixed selection state drift across filter/sort/page changes, empty-page pagination traps after deleting the last item on a page, upload queue option snapshots on retry, resumable upload server-session cleanup on terminal failure, and clean `Upload cancelled` reporting on abort.
+  - Fixed Analytics period switching race conditions and added explicit error/retry UI; fixed Note Editor mobile/small-viewport action button reachability, draft auto-save timer cleanup on unmount/submit, and honest clipboard fallback toast; fixed Tag Editor no-op Save state and Software Update `"Not checked"` / `"Check failed"` status display.
+
 ## [2.5.0] — 2026-12-19
 
 ### Added

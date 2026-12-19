@@ -121,8 +121,9 @@ type Manager struct {
 	triggerFile    string
 	skipHostCheck  bool
 	skipELFCheck   bool
-	skipVerExec    bool
-	applyHook      func(ctx context.Context, statePath string) error
+	skipVerExec       bool
+	applyHook         func(ctx context.Context, statePath string) error
+	triggerAckTimeout time.Duration // defaults to 20s; overridable in tests
 
 	mu          sync.Mutex
 	checking    bool
@@ -628,7 +629,45 @@ func (m *Manager) runInstall(ctx context.Context) error {
 		abortCleanup()
 		return fmt.Errorf("write update trigger: %w", err)
 	}
-	return nil
+
+	// Confirm the systemd helper picked up the trigger so an inactive watcher cannot strand the server in maintenance mode.
+	ackTimeout := m.triggerAckTimeout
+	if ackTimeout <= 0 {
+		ackTimeout = 20 * time.Second
+	}
+	deadline := time.NewTimer(ackTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			_ = os.Remove(m.triggerFile)
+			abortCleanup()
+			return ctx.Err()
+		case <-deadline.C:
+			if err := os.Remove(m.triggerFile); os.IsNotExist(err) {
+				// Helper already consumed the trigger file; do not race with it.
+				return nil
+			}
+			if curM, readErr := readManifest(m.statePath); readErr == nil && curM.State != "pending_apply" {
+				return nil
+			}
+			manifest.State = "failed"
+			manifest.Error = "update helper did not pick up trigger"
+			_ = writeManifestAtomic(m.statePath, manifest)
+			abortCleanup()
+			return fmt.Errorf("update helper did not pick up trigger within %s (check systemd %s-update.path)", ackTimeout, m.serviceName())
+		case <-ticker.C:
+			if _, statErr := os.Stat(m.triggerFile); os.IsNotExist(statErr) {
+				return nil
+			}
+			if curM, readErr := readManifest(m.statePath); readErr == nil && curM.State != "pending_apply" {
+				return nil
+			}
+		}
+	}
 }
 
 func (m *Manager) createBackupAndManifest(ctx context.Context, fromVer, toVer, stagedPath, checksumsPath, sigPath, expectedSHA string) (Manifest, error) {

@@ -221,28 +221,32 @@ func (d *DB) GetFolderBreadcrumbs(ctx context.Context, folderID string) ([]Folde
 	return chain, nil
 }
 
-func (d *DB) RenameFolder(ctx context.Context, id, name string) (FolderRecord, error) {
-	clean, err := cleanLabel(name, 120)
-	if err != nil {
-		return FolderRecord{}, err
+// UpdateFolder atomically validates and applies any combination of rename, reparent (with cycle check), and visibility.
+func (d *DB) UpdateFolder(ctx context.Context, id string, name, newParentID, visibility *string) (FolderRecord, error) {
+	var cleanName string
+	if name != nil {
+		var err error
+		cleanName, err = cleanLabel(*name, 120)
+		if err != nil {
+			return FolderRecord{}, err
+		}
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	res, err := d.sql.ExecContext(ctx, `UPDATE folders SET name = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, clean, nowStr, id)
-	if err != nil {
-		return FolderRecord{}, err
+	var vis string
+	if visibility != nil {
+		var err error
+		vis, err = ParseVisibility(*visibility)
+		if err != nil {
+			return FolderRecord{}, err
+		}
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return FolderRecord{}, ErrFolderNotFound
+	var parentTrim string
+	if newParentID != nil {
+		parentTrim = strings.TrimSpace(*newParentID)
+		if id == parentTrim {
+			return FolderRecord{}, ErrFolderCycle
+		}
 	}
-	return d.GetActiveFolder(ctx, id)
-}
 
-// MoveFolder reparents a folder with strict cycle protection inside a single transaction.
-func (d *DB) MoveFolder(ctx context.Context, id, newParentID string) (FolderRecord, error) {
-	newParentID = strings.TrimSpace(newParentID)
-	if id == newParentID {
-		return FolderRecord{}, ErrFolderCycle
-	}
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return FolderRecord{}, err
@@ -254,15 +258,11 @@ func (d *DB) MoveFolder(ctx context.Context, id, newParentID string) (FolderReco
 		return FolderRecord{}, ErrFolderNotFound
 	}
 
-	if newParentID != "" {
-		// Walk ancestors of newParentID to ensure id is not an ancestor (cycle guard).
-		cur := newParentID
+	if newParentID != nil && parentTrim != "" {
+		cur := parentTrim
 		seen := map[string]bool{}
 		for cur != "" {
-			if cur == id {
-				return FolderRecord{}, ErrFolderCycle
-			}
-			if seen[cur] {
+			if cur == id || seen[cur] {
 				return FolderRecord{}, ErrFolderCycle
 			}
 			seen[cur] = true
@@ -276,14 +276,40 @@ func (d *DB) MoveFolder(ctx context.Context, id, newParentID string) (FolderReco
 		}
 	}
 
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	if _, err := tx.ExecContext(ctx, `UPDATE folders SET parent_id = ?, updated_at = ? WHERE id = ?`, newParentID, nowStr, id); err != nil {
-		return FolderRecord{}, err
+	var sets []string
+	var args []any
+	if name != nil {
+		sets = append(sets, `name = ?`)
+		args = append(args, cleanName)
+	}
+	if newParentID != nil {
+		sets = append(sets, `parent_id = ?`)
+		args = append(args, parentTrim)
+	}
+	if visibility != nil {
+		sets = append(sets, `visibility = ?`)
+		args = append(args, vis)
+	}
+	if len(sets) > 0 {
+		sets = append(sets, `updated_at = ?`)
+		args = append(args, time.Now().UTC().Format(time.RFC3339), id)
+		if _, err := tx.ExecContext(ctx, `UPDATE folders SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+			return FolderRecord{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return FolderRecord{}, err
 	}
 	return d.GetActiveFolder(ctx, id)
+}
+
+func (d *DB) RenameFolder(ctx context.Context, id, name string) (FolderRecord, error) {
+	return d.UpdateFolder(ctx, id, &name, nil, nil)
+}
+
+// MoveFolder reparents a folder with strict cycle protection inside a single transaction.
+func (d *DB) MoveFolder(ctx context.Context, id, newParentID string) (FolderRecord, error) {
+	return d.UpdateFolder(ctx, id, nil, &newParentID, nil)
 }
 
 func collectFolderSubtreeTx(ctx context.Context, tx *sql.Tx, rootID string) ([]string, error) {
@@ -332,7 +358,7 @@ func (d *DB) TrashFolder(ctx context.Context, id string, purgeAt time.Time) ([]s
 		return nil, err
 	}
 
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	purgeStr := purgeAt.UTC().Format(time.RFC3339)
 	ph := strings.TrimRight(strings.Repeat("?,", len(folderIDs)), ",")
 	fArgs := make([]any, 0, len(folderIDs)+2)
@@ -414,7 +440,13 @@ func (d *DB) RestoreFolder(ctx context.Context, id string) ([]string, error) {
 		idArgs[i] = fid
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM files WHERE deleted_at IS NOT NULL AND folder_id IN (`+ph+`)`, idArgs...)
+	// Restore only items that were trashed in the same folder-delete operation (matching deleted_at),
+	// so separately trashed child files/subfolders remain in Trash.
+	matchArgs := make([]any, 0, len(folderIDs)+1)
+	matchArgs = append(matchArgs, del.String)
+	matchArgs = append(matchArgs, idArgs...)
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM files WHERE deleted_at = ? AND folder_id IN (`+ph+`)`, matchArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -429,10 +461,10 @@ func (d *DB) RestoreFolder(ctx context.Context, id string) ([]string, error) {
 	}
 	rows.Close()
 
-	if _, err := tx.ExecContext(ctx, `UPDATE folders SET deleted_at = NULL, trash_purge_at = NULL WHERE id IN (`+ph+`)`, idArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE folders SET deleted_at = NULL, trash_purge_at = NULL WHERE deleted_at = ? AND id IN (`+ph+`)`, matchArgs...); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE files SET deleted_at = NULL, trash_purge_at = NULL WHERE deleted_at IS NOT NULL AND folder_id IN (`+ph+`)`, idArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE files SET deleted_at = NULL, trash_purge_at = NULL WHERE deleted_at = ? AND folder_id IN (`+ph+`)`, matchArgs...); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -829,7 +861,7 @@ func (d *DB) TrashFiles(ctx context.Context, ids []string, purgeAt time.Time) (i
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	purgeStr := purgeAt.UTC().Format(time.RFC3339)
 	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
 	args := make([]any, 0, len(ids)+2)

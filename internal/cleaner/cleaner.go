@@ -97,7 +97,7 @@ func (c *Cleaner) cleanExpiredTrash(ctx context.Context) {
 			}
 			done := c.db.BeginObject()
 			unlock := c.db.LockRecord(rec)
-			removed, unused, err := c.db.RemoveRecord(tCtx, rec.ID, false)
+			removed, unused, err := c.db.RemoveTrashedExpiredRecord(tCtx, rec.ID)
 			if err != nil {
 				unlock()
 				done()

@@ -690,3 +690,83 @@ func TestApplyUpdateSecurityBoundaries(t *testing.T) {
 		t.Fatalf("expected world-writable parent dir rejection, got %v", err)
 	}
 }
+
+type mockMaint struct {
+	active atomic.Bool
+}
+
+func (m *mockMaint) EnterMaintenance(ctx context.Context) error {
+	m.active.Store(true)
+	return nil
+}
+
+func (m *mockMaint) ExitMaintenance() {
+	m.active.Store(false)
+}
+
+func TestAuditV251_HP01_TriggerAckTimeoutExitsMaintenance(t *testing.T) {
+	database, cfg, exePath, pub, priv := setupTestUpdaterEnv(t, "2.5.0")
+	binBytes := append(makeMinimalELF64(62), []byte("claudy-2.5.1")...)
+	sum := sha256.Sum256(binBytes)
+	assetName := "claudy-linux-amd64"
+	checksumsTxt := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName)
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(checksumsTxt)))
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/lux0ra/claudy/releases":
+			_ = json.NewEncoder(w).Encode([]githubRelease{{
+				TagName: "v2.5.1",
+				Body:    "Bug fixes",
+				Assets: []githubAsset{
+					{Name: assetName, BrowserDownloadURL: srv.URL + "/" + assetName},
+					{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/checksums.txt"},
+					{Name: "checksums.txt.sig", BrowserDownloadURL: srv.URL + "/checksums.txt.sig"},
+				},
+			}})
+		case "/" + assetName:
+			_, _ = w.Write(binBytes)
+		case "/checksums.txt":
+			_, _ = w.Write([]byte(checksumsTxt))
+		case "/checksums.txt.sig":
+			_, _ = w.Write([]byte(sigB64))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	triggerPath := filepath.Join(t.TempDir(), ".update-trigger")
+	cfg.UpdateServiceName = "claudy"
+	cfg.UpdateTriggerFile = triggerPath
+
+	mgr := NewManager(database, cfg, nil)
+	mgr.apiBaseURL = srv.URL
+	mgr.currentVersion = "2.5.0"
+	mgr.goos = "linux"
+	mgr.goarch = "amd64"
+	mgr.exePath = exePath
+	mgr.pubKey = pub
+	mgr.skipHostCheck = true
+	mgr.skipVerExec = true
+	mgr.triggerAckTimeout = 120 * time.Millisecond
+	maint := &mockMaint{}
+	mgr.SetMaintenance(maint)
+
+	// No helper is watching triggerPath -> runInstall must time out, exit maintenance, and remove trigger.
+	err := mgr.runInstall(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "helper") {
+		t.Fatalf("expected helper ack timeout error, got %v", err)
+	}
+	if maint.active.Load() {
+		t.Fatal("server remained stuck in maintenance mode after helper ack timeout")
+	}
+	if _, statErr := os.Stat(triggerPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected trigger file removed on timeout, statErr=%v", statErr)
+	}
+	mState, readErr := readManifest(mgr.StatePath())
+	if readErr != nil || mState.State != "failed" {
+		t.Fatalf("expected manifest state=failed after timeout, got %+v err=%v", mState, readErr)
+	}
+}

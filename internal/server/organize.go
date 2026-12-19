@@ -73,55 +73,29 @@ func (s *Server) handleAdminUpdateFolder(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var folder db.FolderRecord
-	var err error
-	if body.Name != nil {
-		folder, err = s.db.RenameFolder(r.Context(), id, *body.Name)
-		if err != nil {
-			if errors.Is(err, db.ErrInvalidName) {
-				jsonError(w, http.StatusBadRequest, err.Error())
-			} else if errors.Is(err, db.ErrFolderNotFound) {
-				jsonError(w, http.StatusNotFound, "Folder not found")
-			} else {
-				jsonError(w, http.StatusInternalServerError, "Failed to rename folder")
-			}
-			return
-		}
-	}
-	if body.ParentID != nil {
-		folder, err = s.db.MoveFolder(r.Context(), id, *body.ParentID)
-		if err != nil {
-			if errors.Is(err, db.ErrFolderCycle) {
-				jsonError(w, http.StatusBadRequest, err.Error())
-			} else if errors.Is(err, db.ErrFolderNotFound) {
-				jsonError(w, http.StatusNotFound, "Target folder not found")
-			} else {
-				jsonError(w, http.StatusInternalServerError, "Failed to move folder")
-			}
-			return
-		}
-		s.metaCache.Clear()
-	}
-	if body.Visibility != nil {
-		folder, err = s.db.SetFolderVisibility(r.Context(), id, *body.Visibility)
-		if err != nil {
-			if errors.Is(err, db.ErrInvalidVisibility) {
-				jsonError(w, http.StatusBadRequest, err.Error())
-			} else if errors.Is(err, db.ErrFolderNotFound) {
-				jsonError(w, http.StatusNotFound, "Folder not found")
-			} else {
-				jsonError(w, http.StatusInternalServerError, "Failed to update folder visibility")
-			}
-			return
-		}
-		s.metaCache.Clear()
-	}
 	if body.Name == nil && body.ParentID == nil && body.Visibility == nil {
-		folder, err = s.db.GetActiveFolder(r.Context(), id)
+		folder, err := s.db.GetActiveFolder(r.Context(), id)
 		if err != nil {
 			jsonError(w, http.StatusNotFound, "Folder not found")
 			return
 		}
+		jsonReply(w, http.StatusOK, folder)
+		return
+	}
+	folder, err := s.db.UpdateFolder(r.Context(), id, body.Name, body.ParentID, body.Visibility)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrInvalidName), errors.Is(err, db.ErrFolderCycle), errors.Is(err, db.ErrInvalidVisibility):
+			jsonError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrFolderNotFound):
+			jsonError(w, http.StatusNotFound, "Folder not found")
+		default:
+			jsonError(w, http.StatusInternalServerError, "Failed to update folder")
+		}
+		return
+	}
+	if body.ParentID != nil || body.Visibility != nil {
+		s.metaCache.Clear()
 	}
 	jsonReply(w, http.StatusOK, folder)
 }
@@ -141,7 +115,16 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 	}
 
 	ts := s.db.GetTrashSettings(r.Context())
-	if !permanent && ts.Enabled && folder.DeletedAt == nil {
+	if !permanent && ts.Enabled {
+		if folder.DeletedAt != nil {
+			// Idempotent: already in Trash, never fall through to permanent subtree deletion.
+			jsonReply(w, http.StatusOK, map[string]any{
+				"trashed":       true,
+				"id":            id,
+				"trashed_files": 0,
+			})
+			return
+		}
 		purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 		trashedFileIDs, err := s.db.TrashFolder(r.Context(), id, purgeAt)
 		if err != nil {

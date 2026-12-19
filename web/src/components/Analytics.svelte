@@ -18,13 +18,22 @@
   let range = $state<'24h' | '7d' | '30d'>('24h');
   let data = $state<AnalyticsResponse | null>(null);
   let loading = $state(true);
+  let error = $state('');
+  let loadSeq = 0;
 
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
+    error = '';
     try {
-      data = await api.analytics(range);
+      const res = await api.analytics(range);
+      if (seq !== loadSeq) return;
+      data = res;
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      error = e instanceof Error ? e.message : 'Failed to load analytics';
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -78,7 +87,24 @@
     <div class="flex justify-center py-12">
       <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
     </div>
+  {:else if error && !data}
+    <div class="flex flex-col items-center gap-3 rounded-lg border border-destructive/40 bg-card p-6 text-center text-xs">
+      <p class="text-destructive">{error}</p>
+      <button
+        type="button"
+        onclick={load}
+        class="inline-flex h-8 items-center rounded-md border border-border bg-background px-3 text-foreground hover:bg-accent cursor-pointer"
+      >
+        Retry
+      </button>
+    </div>
   {:else if data}
+    {#if error}
+      <div class="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <span>{error}</span>
+        <button type="button" onclick={load} class="underline cursor-pointer">Retry</button>
+      </div>
+    {/if}
     <!-- Traffic summary -->
     <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <div class="rounded-lg border border-border bg-card p-3.5">

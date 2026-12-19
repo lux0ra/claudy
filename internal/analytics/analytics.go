@@ -264,11 +264,21 @@ func (t *Tracker) Flush(ctx context.Context) {
 	}
 }
 
+// SetLocalLimit updates the local storage quota used for alert evaluation at runtime.
+func (t *Tracker) SetLocalLimit(limitBytes int64) {
+	t.mu.Lock()
+	t.localLimit = limitBytes
+	t.mu.Unlock()
+}
+
 func (t *Tracker) EvaluateAlert(localUsedBytes int64) *Alert {
-	if t.localLimit <= 0 {
+	t.mu.Lock()
+	limit := t.localLimit
+	t.mu.Unlock()
+	if limit <= 0 {
 		return nil
 	}
-	pct := int((localUsedBytes * 100) / t.localLimit)
+	pct := int((localUsedBytes * 100) / limit)
 	switch {
 	case pct >= t.critPct:
 		return &Alert{

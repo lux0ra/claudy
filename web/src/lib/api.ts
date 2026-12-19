@@ -129,6 +129,7 @@ export interface AdminStats {
     expiring_soon_count: number;
     trash_bytes?: number;
     trash_count?: number;
+    trash_enabled?: boolean;
     favorites_count?: number;
     temp_upload_bytes: number;
     by_kind: Record<string, number>;
@@ -881,77 +882,98 @@ export const api = {
 
     // Large files (> 8 MB): Resumable chunked upload via /api/uploads
     const promise = (async (): Promise<FileItem> => {
-      const initRes = await request<{ id: string; chunk_size: number; offset: number }>('/api/uploads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: file.name,
-          size: file.size,
-          storage: opts.storage || '',
-          retention_days: opts.retentionDays,
-          pinned: !!opts.pinned,
-          folder_id: opts.folderId || '',
-        }),
-        signal: controller.signal,
-      });
-      sessionId = initRes.id;
-      const chunkSize = initRes.chunk_size || 8 * 1024 * 1024;
-      let offset = initRes.offset || 0;
-      let stalledConflicts = 0;
+      try {
+        const initRes = await request<{ id: string; chunk_size: number; offset: number }>('/api/uploads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name,
+            size: file.size,
+            storage: opts.storage || '',
+            retention_days: opts.retentionDays,
+            pinned: !!opts.pinned,
+            folder_id: opts.folderId || '',
+          }),
+          signal: controller.signal,
+        });
+        sessionId = initRes.id;
+        const chunkSize = initRes.chunk_size || 8 * 1024 * 1024;
+        let offset = initRes.offset || 0;
+        let stalledConflicts = 0;
 
-      while (offset < file.size) {
-        if (cancelled) throw new Error('Upload cancelled');
-        const end = Math.min(file.size, offset + chunkSize);
-        const slice = file.slice(offset, end);
-
-        let attempts = 0;
-        while (true) {
+        while (offset < file.size) {
           if (cancelled) throw new Error('Upload cancelled');
-          attempts++;
-          try {
-            const res = await fetch(`/api/uploads/${encodeURIComponent(sessionId)}`, {
-              method: 'PATCH',
-              credentials: 'same-origin',
-              headers: {
-                'X-CSRF-Token': getCSRFToken(),
-                'Upload-Offset': String(offset),
-                'Content-Type': 'application/octet-stream',
-              },
-              body: slice,
-              signal: controller.signal,
-            });
-            if (res.status === 409) {
-              const serverOff = Number(res.headers.get('Upload-Offset') || offset);
-              if (serverOff <= offset) {
-                stalledConflicts++;
-                if (stalledConflicts >= 5) {
-                  throw new Error('Upload stalled: server offset did not advance');
+          const end = Math.min(file.size, offset + chunkSize);
+          const slice = file.slice(offset, end);
+
+          let attempts = 0;
+          while (true) {
+            if (cancelled) throw new Error('Upload cancelled');
+            attempts++;
+            try {
+              const res = await fetch(`/api/uploads/${encodeURIComponent(sessionId)}`, {
+                method: 'PATCH',
+                credentials: 'same-origin',
+                headers: {
+                  'X-CSRF-Token': getCSRFToken(),
+                  'Upload-Offset': String(offset),
+                  'Content-Type': 'application/octet-stream',
+                },
+                body: slice,
+                signal: controller.signal,
+              });
+              if (res.status === 409) {
+                const serverOff = Number(res.headers.get('Upload-Offset') || offset);
+                if (serverOff <= offset) {
+                  stalledConflicts++;
+                  if (stalledConflicts >= 5) {
+                    throw new Error('Upload stalled: server offset did not advance');
+                  }
+                } else {
+                  stalledConflicts = 0;
                 }
-              } else {
-                stalledConflicts = 0;
+                offset = serverOff;
+                break;
               }
-              offset = serverOff;
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || `Chunk failed (${res.status})`);
+              }
+              stalledConflicts = 0;
+              offset = end;
+              emit(offset, file.size);
               break;
+            } catch (err) {
+              if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
+                throw new Error('Upload cancelled');
+              }
+              if (attempts >= 3 || stalledConflicts >= 5) throw err;
+              await new Promise((r) => setTimeout(r, 800 * attempts));
             }
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              throw new Error(err.error || `Chunk failed (${res.status})`);
-            }
-            stalledConflicts = 0;
-            offset = end;
-            emit(offset, file.size);
-            break;
-          } catch (err) {
-            if (cancelled || attempts >= 3 || stalledConflicts >= 5) throw err;
-            await new Promise((r) => setTimeout(r, 800 * attempts));
           }
         }
-      }
 
-      return request<FileItem>(`/api/uploads/${encodeURIComponent(sessionId)}/complete`, {
-        method: 'POST',
-        signal: controller.signal,
-      });
+        const completed = await request<FileItem>(`/api/uploads/${encodeURIComponent(sessionId)}/complete`, {
+          method: 'POST',
+          signal: controller.signal,
+        });
+        sessionId = '';
+        return completed;
+      } catch (err) {
+        if (sessionId && !cancelled) {
+          const deadSession = sessionId;
+          sessionId = '';
+          fetch(`/api/uploads/${encodeURIComponent(deadSession)}`, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { 'X-CSRF-Token': getCSRFToken() },
+          }).catch(() => {});
+        }
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
+          throw new Error('Upload cancelled');
+        }
+        throw err;
+      }
     })();
 
     return { promise, cancel };

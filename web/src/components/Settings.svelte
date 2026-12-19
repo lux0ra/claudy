@@ -45,6 +45,7 @@
   let s3ForcePathStyle = $state(false);
   let s3ScreenshotsBucket = $state('screenshots');
   let s3VideosBucket = $state('videos');
+  let s3FilesBucket = $state('');
   let s3Testing = $state(false);
   let s3TestMsg = $state('');
   let tokenName = $state('');
@@ -79,6 +80,7 @@
       if (sRes.s3_force_path_style !== undefined) s3ForcePathStyle = sRes.s3_force_path_style;
       if (sRes.s3_screenshots_bucket) s3ScreenshotsBucket = sRes.s3_screenshots_bucket;
       if (sRes.s3_videos_bucket) s3VideosBucket = sRes.s3_videos_bucket;
+      if (sRes.s3_files_bucket) s3FilesBucket = sRes.s3_files_bucket;
     } catch (e) {
       onToast(e instanceof Error ? e.message : 'Failed to load settings', 'err');
     }
@@ -210,7 +212,7 @@
         force_path_style: s3ForcePathStyle,
         screenshots_bucket: s3ScreenshotsBucket,
         videos_bucket: s3VideosBucket,
-        files_bucket: s3ScreenshotsBucket,
+        files_bucket: s3FilesBucket || s3ScreenshotsBucket,
         test_bucket: s3ScreenshotsBucket,
       });
       s3TestMsg = res.ok ? `Connected (${res.region} · read/write verified)` : res.error || 'Test failed';
@@ -340,6 +342,10 @@
               <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
                 v{updateStatus.available_version}
               </span>
+            {:else if !updateStatus.last_check}
+              <span class="font-mono text-muted-foreground">Not checked</span>
+            {:else if updateStatus.last_error}
+              <span class="font-mono text-destructive">Check failed</span>
             {:else}
               <span class="font-mono text-muted-foreground">Up to date</span>
             {/if}
@@ -522,11 +528,12 @@
               <input id="set-s3-r" bind:value={s3Region} placeholder="auto" class="h-8 w-full rounded-md border border-border bg-card px-2 font-mono text-xs" />
             </div>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
             <input bind:value={s3AccessKey} placeholder="Access Key ID" class="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs" />
             <input type="password" bind:value={s3SecretKey} placeholder="Secret Access Key" class="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs" />
             <input bind:value={s3ScreenshotsBucket} placeholder="Images bucket" class="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs" />
             <input bind:value={s3VideosBucket} placeholder="Videos bucket" class="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs" />
+            <input bind:value={s3FilesBucket} placeholder="Files bucket (optional)" class="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs" />
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer">
@@ -550,7 +557,7 @@
                     force_path_style: s3ForcePathStyle,
                     screenshots_bucket: s3ScreenshotsBucket,
                     videos_bucket: s3VideosBucket,
-                    files_bucket: s3ScreenshotsBucket,
+                    files_bucket: s3FilesBucket || s3ScreenshotsBucket,
                   }
                 })}
                 disabled={savingStorage || !s3AccessKey || !s3SecretKey}

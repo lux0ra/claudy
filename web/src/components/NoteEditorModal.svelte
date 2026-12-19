@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     Bold,
     CheckSquare,
@@ -204,7 +204,21 @@
     }
   }
 
+  function cancelPendingTimers() {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+  }
+
+  onDestroy(cancelPendingTimers);
+
   function clearDraft() {
+    cancelPendingTimers();
     title = '';
     content = '';
     draftRestored = false;
@@ -224,6 +238,7 @@
         retention_days: retentionDays,
         pinned,
       });
+      cancelPendingTimers();
       localStorage.removeItem(DRAFT_KEY);
       onCreated(created);
     } catch (err) {
@@ -351,7 +366,7 @@
       {/if}
 
       <!-- Editor / Preview Panes -->
-      <div class="grid min-h-[340px] flex-1 overflow-hidden {isMarkdown && mode === 'split' ? 'grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-border' : 'grid-cols-1'}">
+      <div class="grid min-h-0 flex-1 overflow-y-auto {isMarkdown && mode === 'split' ? 'grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-border' : 'grid-cols-1'}">
         {#if !isMarkdown || mode !== 'preview'}
           <textarea
             bind:this={textareaEl}
@@ -361,12 +376,12 @@
             onpaste={handlePaste}
             required
             placeholder={isMarkdown ? '# Heading\n\nWrite GitHub Flavored Markdown here...' : 'Paste text or source code...'}
-            class="h-full min-h-[320px] w-full resize-none bg-background p-4 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
+            class="h-full min-h-[120px] sm:min-h-[300px] w-full resize-none bg-background p-4 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
           ></textarea>
         {/if}
 
         {#if isMarkdown && mode !== 'edit'}
-          <div class="h-full max-h-[58vh] overflow-y-auto bg-card p-5">
+          <div class="h-full min-h-[120px] overflow-y-auto bg-card p-5">
             {#if preview && content.trim()}
               <MarkdownPreview
                 html={preview.html}
@@ -383,7 +398,7 @@
       </div>
 
       <!-- Footer -->
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5 text-xs">
+      <div class="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5 text-xs">
         <div class="flex items-center gap-3 text-muted-foreground">
           <label class="inline-flex items-center gap-1.5 text-foreground cursor-pointer">
             <input type="checkbox" bind:checked={pinned} class="accent-foreground" />

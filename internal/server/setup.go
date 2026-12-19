@@ -531,6 +531,9 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.cfg.OCIDisabled = mode == config.ModeLocal
 	s.cfg.LocalStorageLimitBytes = limitBytes
 	s.local.SetLimit(limitBytes)
+	if s.analytics != nil {
+		s.analytics.SetLocalLimit(limitBytes)
+	}
 	s.cfg.RetentionDays = retDays
 	s.cfg.RoutingImages = settings["routing_images"]
 	s.cfg.RoutingVideos = settings["routing_videos"]

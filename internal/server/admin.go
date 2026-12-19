@@ -523,7 +523,12 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ts := s.db.GetTrashSettings(r.Context())
-	if !permanent && ts.Enabled && rec.DeletedAt == nil {
+	if !permanent && ts.Enabled {
+		if rec.DeletedAt != nil {
+			// Idempotent: already in Trash, never fall through to permanent deletion.
+			jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id})
+			return
+		}
 		purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 		if _, err := s.db.TrashFiles(r.Context(), []string{id}, purgeAt); err != nil {
 			jsonError(w, http.StatusInternalServerError, "Failed to move file to trash")
@@ -864,7 +869,11 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range recs {
 		switch body.Action {
 		case "delete":
-			if ts.Enabled && rec.DeletedAt == nil {
+			if ts.Enabled {
+				// Idempotent: skip items already in Trash instead of permanently deleting them.
+				if rec.DeletedAt != nil {
+					continue
+				}
 				purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 				if n, err := s.db.TrashFiles(r.Context(), []string{rec.ID}, purgeAt); err == nil && n > 0 {
 					s.metaCache.Invalidate(rec.ID)
@@ -1354,6 +1363,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 			"expiring_soon_count":  usage.ExpiringSoonCount,
 			"trash_bytes":          usage.TrashBytes,
 			"trash_count":          usage.TrashCount,
+			"trash_enabled":        s.db.GetTrashSettings(r.Context()).Enabled,
 			"favorites_count":      usage.FavoritesCount,
 			"temp_upload_bytes":    usage.TempUploadBytes,
 			"by_kind":              usage.ByKind,

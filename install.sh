@@ -119,7 +119,7 @@ if [ ! -f "${DATA_DIR}/.env" ]; then
 # Leave UPLOAD_TOKEN / ADMIN_PASSWORD / BASE_URL empty to use the web Setup Wizard,
 # or fill them in for headless setup.
 LISTEN_ADDR=127.0.0.1:8081
-STORAGE_MODE=local
+# STORAGE_MODE=local (default; configurable in Settings -> Storage Mode)
 DB_PATH=${DATA_DIR}/claudy.db
 LOCAL_STORAGE_DIR=${DATA_DIR}/files
 BACKUP_DIR=${DATA_DIR}/backups

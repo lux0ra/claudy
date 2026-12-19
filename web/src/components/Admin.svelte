@@ -129,7 +129,7 @@
   // Drag & drop between folders
   let dragItem = $state<{ kind: 'file' | 'folder'; id: string } | null>(null);
   let dropTargetFolderId = $state<string | null>(null);
-  let lastSelectedIdx = $state<number>(-1);
+  let lastSelectedId = $state<string>('');
 
   // Folder / Tag / Trash modals
   let newFolderOpen = $state(false);
@@ -140,6 +140,7 @@
   let moveFolderTarget = $state<FolderItem | null>(null);
   let moveTargetFolderId = $state('');
   let tagEditorFile = $state<FileItem | null>(null);
+  let tagEditorInitial = $state<Set<string>>(new Set());
   let tagEditorSelected = $state<Set<string>>(new Set());
   let tagInput = $state('');
   let tagManagerOpen = $state(false);
@@ -209,6 +210,10 @@
     etaSeconds: number;
     error?: string;
     handle?: ResumableHandle;
+    storage?: string;
+    retentionDays: number;
+    pinned: boolean;
+    folderId?: string;
   }
   let queue = $state<QueueItem[]>([]);
   let activeUploads = 0;
@@ -297,7 +302,7 @@
     currentFolderId = next === 'folders' ? folderId : '';
     pageOffset = 0;
     selectedIds = new Set();
-    lastSelectedIdx = -1;
+    lastSelectedId = '';
     if (next === 'trash' && sortBy !== 'deleted') sortBy = 'deleted';
     else if (next !== 'trash' && sortBy === 'deleted') sortBy = 'date';
     loadAll();
@@ -308,6 +313,7 @@
     currentFolderId = id;
     pageOffset = 0;
     selectedIds = new Set();
+    lastSelectedId = '';
     loadAll();
   }
 
@@ -340,8 +346,22 @@
         },
         listAbort.signal
       );
+      if (res.files.length === 0 && pageOffset > 0 && res.total > 0) {
+        pageOffset = Math.floor((res.total - 1) / PAGE_SIZE) * PAGE_SIZE;
+        await loadFiles();
+        return;
+      }
       files = res.files;
       total = res.total;
+      // Prune selection & anchor to visible result set so hidden files are never accidentally targeted.
+      if (selectedIds.size > 0) {
+        const visible = new Set(res.files.map((f) => f.id));
+        const kept = new Set(Array.from(selectedIds).filter((id) => visible.has(id)));
+        if (kept.size !== selectedIds.size) selectedIds = kept;
+      }
+      if (lastSelectedId && !res.files.some((f) => f.id === lastSelectedId)) {
+        lastSelectedId = '';
+      }
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       showToast(e instanceof Error ? e.message : 'Failed to load files', 'err');
@@ -520,6 +540,11 @@
   function enqueueFiles(list: FileList | File[] | null) {
     if (!list || list.length === 0) return;
     const arr = Array.from(list);
+    // Snapshot destination folder and upload options at enqueue time so navigating away never redirects queued items.
+    const snapStorage = uploadStorage || undefined;
+    const snapRetention = uploadRetention;
+    const snapPinned = uploadPinned;
+    const snapFolderId = section === 'folders' ? currentFolderId : undefined;
     for (const f of arr) {
       queue = [
         ...queue,
@@ -530,6 +555,10 @@
           percent: 0,
           speedBps: 0,
           etaSeconds: 0,
+          storage: snapStorage,
+          retentionDays: snapRetention,
+          pinned: snapPinned,
+          folderId: snapFolderId,
         },
       ];
     }
@@ -552,10 +581,10 @@
     const handle = api.uploadSmart(
       item.file,
       {
-        storage: uploadStorage || undefined,
-        retentionDays: uploadRetention,
-        pinned: uploadPinned,
-        folderId: section === 'folders' ? currentFolderId : undefined,
+        storage: item.storage,
+        retentionDays: item.retentionDays,
+        pinned: item.pinned,
+        folderId: item.folderId,
       },
       (p) => {
         queue = queue.map((q) =>
@@ -573,8 +602,11 @@
         loadAll();
       })
       .catch((err) => {
-        const msg = err instanceof Error ? err.message : 'Upload failed';
-        const st = msg.includes('cancelled') ? 'cancelled' : 'error';
+        const isAbort =
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('cancelled')));
+        const msg = isAbort ? 'Cancelled' : err instanceof Error ? err.message : 'Upload failed';
+        const st = isAbort ? 'cancelled' : 'error';
         queue = queue.map((q) => (q.uid === uid ? { ...q, status: st, error: msg } : q));
       })
       .finally(() => {
@@ -602,19 +634,20 @@
     queue = queue.filter((q) => q.status === 'queued' || q.status === 'uploading');
   }
 
-  // Selection helpers (with Shift+Click range select)
+  // Selection helpers (with Shift+Click range select anchored by file ID)
   function toggleSelect(id: string, e?: MouseEvent) {
     const idx = files.findIndex((f) => f.id === id);
+    const anchorIdx = lastSelectedId ? files.findIndex((f) => f.id === lastSelectedId) : -1;
     const next = new Set(selectedIds);
-    if (e?.shiftKey && lastSelectedIdx >= 0 && idx >= 0) {
-      const lo = Math.min(lastSelectedIdx, idx);
-      const hi = Math.max(lastSelectedIdx, idx);
+    if (e?.shiftKey && anchorIdx >= 0 && idx >= 0) {
+      const lo = Math.min(anchorIdx, idx);
+      const hi = Math.max(anchorIdx, idx);
       for (let i = lo; i <= hi; i++) next.add(files[i].id);
     } else {
       if (next.has(id)) next.delete(id);
       else next.add(id);
     }
-    lastSelectedIdx = idx;
+    lastSelectedId = id;
     selectedIds = next;
   }
 
@@ -632,12 +665,14 @@
     deleting = true;
     try {
       const res = await api.deleteFile(deleteTarget.id, deletePermanent || section === 'trash');
-      files = files.filter((f) => f.id !== deleteTarget?.id);
-      total = Math.max(0, total - 1);
+      const nextTotal = Math.max(0, total - 1);
       deleteTarget = null;
       deletePermanent = false;
       showToast(res.trashed ? 'Moved to Trash' : 'Permanently deleted');
-      await loadStats();
+      if (files.length <= 1 && pageOffset > 0 && nextTotal > 0) {
+        pageOffset = Math.floor((nextTotal - 1) / PAGE_SIZE) * PAGE_SIZE;
+      }
+      await loadAll();
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Delete failed', 'err');
     } finally {
@@ -802,12 +837,22 @@
   // Tag actions
   function openTagEditor(f: FileItem) {
     tagEditorFile = f;
-    tagEditorSelected = new Set((f.tags || []).map((t) => t.id));
+    const init = new Set((f.tags || []).map((t) => t.id));
+    tagEditorInitial = new Set(init);
+    tagEditorSelected = init;
     tagInput = '';
   }
 
+  const tagEditorDirty = $derived.by(() => {
+    if (tagEditorInitial.size !== tagEditorSelected.size) return true;
+    for (const id of tagEditorSelected) {
+      if (!tagEditorInitial.has(id)) return true;
+    }
+    return false;
+  });
+
   async function saveFileTags() {
-    if (!tagEditorFile) return;
+    if (!tagEditorFile || !tagEditorDirty) return;
     try {
       const updated = await api.updateFile(tagEditorFile.id, { tag_ids: Array.from(tagEditorSelected) });
       files = files.map((x) => (x.id === updated.id ? updated : x));
@@ -921,16 +966,20 @@
     opts?: { retentionDays?: number; folderId?: string; tagId?: string; visibility?: 'public' | 'private' }
   ) {
     const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    if (ids.length === 0 || deleting) return;
+    deleting = true;
     try {
       const res = await api.bulkFiles(action, ids, opts);
       selectedIds = new Set();
+      lastSelectedId = '';
       bulkDeleteOpen = false;
       deletePermanent = false;
       showToast(`Updated ${res.affected} file(s)`);
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Bulk action failed', 'err');
+    } finally {
+      deleting = false;
     }
   }
 
@@ -950,8 +999,8 @@
     noteInitTitle = '';
     noteInitContent = '';
     noteInitLang = 'markdown';
-    await copyToClipboard(created.view_url);
-    showToast('Note published & link copied');
+    const copied = await copyToClipboard(created.view_url);
+    showToast(copied ? 'Note published & link copied' : `Note published (${created.view_url})`);
     await loadAll();
   }
 
@@ -2359,8 +2408,8 @@
           </button>
         {/if}
         <div class="my-1 border-t border-border"></div>
-        <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
-          <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> Move to Trash
+        <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = stats?.storage.trash_enabled === false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
+          <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> {stats?.storage.trash_enabled === false ? 'Delete permanently' : 'Move to Trash'}
         </button>
       </div>
     </div>
@@ -2451,7 +2500,7 @@
 
 <!-- Delete Confirmation Modal -->
 {#if deleteTarget || bulkDeleteOpen}
-  {@const isPerm = deletePermanent || section === 'trash'}
+  {@const isPerm = deletePermanent || section === 'trash' || stats?.storage.trash_enabled === false}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
@@ -2597,9 +2646,16 @@
           {/each}
         {/if}
       </div>
-      <div class="flex justify-end gap-2">
-        <button type="button" onclick={() => (tagEditorFile = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-        <button type="button" onclick={saveFileTags} class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Save</button>
+      <div class="flex items-center justify-between gap-2">
+        {#if tagInput.trim() && !tags.some((t) => t.name.toLowerCase() === tagInput.trim().toLowerCase())}
+          <span class="text-[11px] text-muted-foreground">Click + Create to add "{tagInput.trim()}"</span>
+        {:else}
+          <span></span>
+        {/if}
+        <div class="flex gap-2">
+          <button type="button" onclick={() => (tagEditorFile = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+          <button type="button" onclick={saveFileTags} disabled={!tagEditorDirty} class="h-8 rounded-md bg-foreground px-3 font-medium text-background disabled:opacity-40 cursor-pointer">Save</button>
+        </div>
       </div>
     </div>
   </div>
