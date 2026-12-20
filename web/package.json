@@ -1,7 +1,7 @@
 {
   "name": "claudy-web",
   "private": true,
-  "version": "2.6.8",
+  "version": "2.6.9",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
