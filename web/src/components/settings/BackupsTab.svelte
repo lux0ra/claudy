@@ -62,7 +62,7 @@
     <span>Cloud: {lastCloudBackup ? formatDate(lastCloudBackup) : 'Never'}</span>
   </div>
 
-  <div class="divide-y divide-border rounded-md border border-border">
+  <div class="divide-y divide-border rounded-md border border-border inset-surface">
     {#if backups.length === 0}
       <p class="p-3 text-xs text-muted-foreground">No backups created yet.</p>
     {:else}

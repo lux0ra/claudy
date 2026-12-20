@@ -42,7 +42,10 @@
 </table>
 
 <p align="center">
-  <img src="docs/assets/admin.png" alt="Админ-панель Claudy" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/admin-dark.webp" />
+    <img src="docs/assets/admin-light.webp" alt="Админ-панель Claudy" width="100%" />
+  </picture>
 </p>
 
 ## Возможности Claudy
@@ -62,13 +65,22 @@ Claudy — это приватная self-hosted платформа для ск�
 <summary>Дополнительные скриншоты (Analytics, Markdown Viewer, Setup Wizard)</summary>
 
 <p><strong>Аналитика и мониторинг сервера</strong></p>
-<img src="docs/assets/analytics.png" alt="Аналитика Claudy" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/analytics-dark.webp" />
+  <img src="docs/assets/analytics-light.webp" alt="Аналитика Claudy" width="100%" />
+</picture>
 
 <p><strong>Просмотр Markdown (GFM, оглавление, подсветка кода, Mermaid, KaTeX)</strong></p>
-<img src="docs/assets/markdown-viewer.png" alt="Просмотр Markdown в Claudy" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/markdown-viewer-dark.webp" />
+  <img src="docs/assets/markdown-viewer-light.webp" alt="Просмотр Markdown в Claudy" width="100%" />
+</picture>
 
 <p><strong>Мастер первоначальной настройки</strong></p>
-<img src="docs/assets/setup-wizard.png" alt="Setup Wizard Claudy" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/setup-wizard-dark.webp" />
+  <img src="docs/assets/setup-wizard-light.webp" alt="Setup Wizard Claudy" width="100%" />
+</picture>
 
 </details>
 

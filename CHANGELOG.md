@@ -2,6 +2,14 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.10] — 2026-12-20
+
+### Changed
+- Refined dark-theme cards and upload hover, and used tinted backgrounds in place of outlines on nested panels in both themes.
+- Grouped storage metrics into one panel and put traffic metrics and the bandwidth chart together.
+- Matched the desktop file context menu to the folder menu and made right-click switch directly between files in grid and list views.
+- Refreshed the README screenshots in both themes using demo data.
+
 ## [2.6.9] — 2026-12-20
 
 ### Changed

@@ -204,7 +204,7 @@
     {#if data.top_files.length === 0}
       <p class="text-[11px] text-muted-foreground">No file activity recorded yet.</p>
     {:else}
-      <div class="divide-y divide-border rounded-md border border-border">
+      <div class="divide-y divide-border rounded-md border border-border inset-surface">
         {#each data.top_files as f (f.id)}
           <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
             <div class="min-w-0 flex-1">

@@ -225,11 +225,12 @@
 
     <!-- 2. Physical Storage -->
     {#if storage}
-      <section class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="flex items-center justify-between text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Local SSD (Physical)</span>
-            <span class="font-mono">{storage.local_count}</span>
+      <section class="rounded-lg border border-border bg-card p-4">
+        <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
+        <div class="min-w-0">
+          <div class="flex items-center justify-between gap-2 text-muted-foreground">
+            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><HardDrive class="h-3.5 w-3.5 shrink-0" /> Local SSD (Physical)</span>
+            <span class="shrink-0 font-mono">{storage.local_count}</span>
           </div>
           <div class="mt-1 font-mono text-sm font-semibold">
             {formatBytes(storage.local_physical_bytes)}
@@ -240,69 +241,70 @@
           </div>
         </div>
 
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="flex items-center justify-between text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5"><Cloud class="h-3.5 w-3.5" /> Object Storage</span>
-            <span class="font-mono">{storage.oci_count}</span>
+        <div class="min-w-0">
+          <div class="flex items-center justify-between gap-2 text-muted-foreground">
+            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><Cloud class="h-3.5 w-3.5 shrink-0" /> Object Storage</span>
+            <span class="shrink-0 font-mono">{storage.oci_count}</span>
           </div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.oci_physical_bytes)}</div>
           <div class="mt-1 text-[11px] text-muted-foreground">{storage.oci_enabled ? 'Cloud connected' : 'Local Only'}</div>
         </div>
 
-        <div class="rounded-lg border border-border bg-card p-3">
+        <div class="min-w-0">
           <div class="text-muted-foreground">Total Physical</div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.total_physical_bytes)}</div>
           <div class="mt-1 text-[11px] text-muted-foreground">Logical: {formatBytes(storage.total_bytes)} (deduped)</div>
         </div>
 
-        <div class="rounded-lg border border-border bg-card p-3">
+        <div class="min-w-0">
           <div class="text-muted-foreground">Trash &amp; Pinned</div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.trash_bytes ?? 0)}</div>
           <div class="mt-1 text-[11px] text-muted-foreground">{storage.trash_count ?? 0} in Trash &middot; {storage.pinned_count} pinned</div>
+        </div>
         </div>
       </section>
     {/if}
 
     <!-- 3. Observed Traffic Summary + Rebuilt Bandwidth Chart -->
-    <section class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-      <div class="rounded-lg border border-border bg-card p-3">
-        <div class="flex items-center justify-between text-muted-foreground">
-          <span>Traffic In ({range})</span>
-          <ArrowDownToLine class="h-3.5 w-3.5" />
+    <section class="rounded-lg border border-border bg-card p-4 space-y-6">
+      <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
+      <div class="min-w-0">
+        <div class="flex items-center justify-between gap-2 text-muted-foreground">
+          <span class="min-w-0 truncate">Traffic In ({range})</span>
+          <ArrowDownToLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.inBytes)}</div>
         <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{totals.uploads} uploads</div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-3">
-        <div class="flex items-center justify-between text-muted-foreground">
-          <span>Traffic Out ({range})</span>
-          <ArrowUpFromLine class="h-3.5 w-3.5" />
+      <div class="min-w-0">
+        <div class="flex items-center justify-between gap-2 text-muted-foreground">
+          <span class="min-w-0 truncate">Traffic Out ({range})</span>
+          <ArrowUpFromLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.outBytes)}</div>
         <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{totals.downloads} downloads &middot; {totals.views} views</div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-3">
-        <div class="flex items-center justify-between text-muted-foreground">
-          <span>API Errors ({range})</span>
-          <AlertTriangle class="h-3.5 w-3.5" />
+      <div class="min-w-0">
+        <div class="flex items-center justify-between gap-2 text-muted-foreground">
+          <span class="min-w-0 truncate">API Errors ({range})</span>
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{totals.errors}</div>
         <div class="mt-0.5 text-[11px] text-muted-foreground">Observed 5xx/upload errors</div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-3">
-        <div class="flex items-center justify-between text-muted-foreground">
-          <span>Data Points</span>
-          <Activity class="h-3.5 w-3.5" />
+      <div class="min-w-0">
+        <div class="flex items-center justify-between gap-2 text-muted-foreground">
+          <span class="min-w-0 truncate">Data Points</span>
+          <Activity class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{series.length}</div>
         <div class="mt-0.5 text-[11px] text-muted-foreground">Hourly buckets</div>
       </div>
-    </section>
-
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3">
+      </div>
+      <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="font-medium">Bandwidth ({range})</div>
         <div class="flex items-center gap-4 text-[11px] text-muted-foreground">
@@ -378,7 +380,7 @@
 
           {#if hoverIdx !== null && series[hoverIdx]}
             {@const b = series[hoverIdx]}
-            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-1.5 font-mono text-[11px]">
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-1.5 inset-surface font-mono text-[11px]">
               <span class="text-muted-foreground">{new Date(b.bucket_ts * 1000).toLocaleString()}</span>
               <div class="flex flex-wrap items-center gap-3">
                 <span>Out: <strong class="text-foreground">{formatBytes(b.bytes_out)}</strong></span>
@@ -393,13 +395,14 @@
       {#if data?.note}
         <p class="text-[11px] text-muted-foreground">{data.note}</p>
       {/if}
+      </div>
     </section>
 
     <!-- Global Top Files -->
     {#if data && data.top.length > 0}
       <section class="rounded-lg border border-border bg-card p-4 space-y-3">
         <div class="font-medium">Top Files (Server-wide)</div>
-        <div class="divide-y divide-border rounded-md border border-border">
+        <div class="divide-y divide-border rounded-md border border-border inset-surface">
           {#each data.top as f (f.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
               <div class="min-w-0 flex-1">

@@ -42,7 +42,10 @@
 </table>
 
 <p align="center">
-  <img src="docs/assets/admin.png" alt="Claudy Admin Dashboard" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/admin-dark.webp" />
+    <img src="docs/assets/admin-light.webp" alt="Claudy Admin Dashboard" width="100%" />
+  </picture>
 </p>
 
 ## What Claudy Does
@@ -62,13 +65,22 @@ Claudy gives you a private, self-hosted home for screenshots, screen recordings,
 <summary>More screenshots (Analytics, Markdown Viewer, Setup Wizard)</summary>
 
 <p><strong>Analytics & Server Monitoring</strong></p>
-<img src="docs/assets/analytics.png" alt="Claudy Analytics" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/analytics-dark.webp" />
+  <img src="docs/assets/analytics-light.webp" alt="Claudy Analytics" width="100%" />
+</picture>
 
 <p><strong>Markdown Viewer (GFM, TOC, Code Highlighting, Mermaid, KaTeX)</strong></p>
-<img src="docs/assets/markdown-viewer.png" alt="Claudy Markdown Viewer" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/markdown-viewer-dark.webp" />
+  <img src="docs/assets/markdown-viewer-light.webp" alt="Claudy Markdown Viewer" width="100%" />
+</picture>
 
 <p><strong>First-Run Setup Wizard</strong></p>
-<img src="docs/assets/setup-wizard.png" alt="Claudy Setup Wizard" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/setup-wizard-dark.webp" />
+  <img src="docs/assets/setup-wizard-light.webp" alt="Claudy Setup Wizard" width="100%" />
+</picture>
 
 </details>
 

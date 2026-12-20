@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Component } from 'svelte';
+  import { onMount, tick, type Component } from 'svelte';
   import {
     AlertTriangle,
     ArrowLeftRight,
@@ -299,6 +299,35 @@
 
   // Modals & menus
   let menuFileId = $state<string | null>(null);
+  let fileMenu = $state<HTMLDivElement>();
+  let anchoredFileMenu = $state(false);
+
+  async function openFileMenu(event: MouseEvent, fileId: string) {
+    const contextClick = event.type === 'contextmenu';
+    if (contextClick) event.preventDefault();
+    else event.stopPropagation();
+    if (!contextClick && menuFileId === fileId) {
+      menuFileId = null;
+      return;
+    }
+
+    const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const point = contextClick && (event.clientX || event.clientY)
+      ? { x: event.clientX, y: event.clientY }
+      : { x: trigger.left, y: trigger.bottom };
+    anchoredFileMenu = contextClick || matchMedia('(pointer: fine)').matches;
+    menuFileId = fileId;
+    if (!anchoredFileMenu) return;
+
+    await tick();
+    if (menuFileId !== fileId || !fileMenu) return;
+    const { width, height } = fileMenu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(point.x, document.documentElement.clientWidth - width - 8));
+    const y = Math.max(8, Math.min(point.y, window.innerHeight - height - 8));
+    fileMenu.style.left = `${x}px`;
+    fileMenu.style.top = `${y}px`;
+    fileMenu.focus({ preventScroll: true });
+  }
   let deleteTarget = $state<FileItem | null>(null);
   let bulkDeleteOpen = $state(false);
   let deleting = $state(false);
@@ -1757,7 +1786,7 @@
             class={`flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 transition-all cursor-pointer ${
               dragActive
                 ? 'border-foreground bg-accent py-6'
-                : 'border-border bg-card/50 py-2.5 hover:border-muted-foreground/50 hover:bg-card'
+                : 'border-border bg-card/50 dark:bg-[#0a0a0a] py-2.5 hover:border-muted-foreground/50 hover:bg-card dark:hover:bg-[#121212]'
             }`}
           >
             <div class="flex min-w-0 items-center gap-2.5">
@@ -2355,10 +2384,11 @@
             {#each files as f (f.id)}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
+                data-file-id={f.id}
                 draggable={section !== 'trash'}
                 ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
                 ondragend={() => { dragItem = null; dropTargetFolderId = null; }}
-                oncontextmenu={(e) => { e.preventDefault(); menuFileId = f.id; }}
+                oncontextmenu={(e) => openFileMenu(e, f.id)}
                 onclick={(e) => {
                   if (selectionMode) {
                     e.preventDefault();
@@ -2510,10 +2540,7 @@
                         </button>
                         <button
                           type="button"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            menuFileId = menuFileId === f.id ? null : f.id;
-                          }}
+                          onclick={(e) => openFileMenu(e, f.id)}
                           title="More actions"
                           class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
@@ -2543,7 +2570,8 @@
               <tbody class="divide-y divide-border">
                 {#each files as f (f.id)}
                   <tr
-                    oncontextmenu={(e) => { e.preventDefault(); menuFileId = f.id; }}
+                    data-file-id={f.id}
+                    oncontextmenu={(e) => openFileMenu(e, f.id)}
                     class={`transition-colors hover:bg-muted/30 ${selectedIds.has(f.id) ? 'bg-accent/50' : ''}`}
                   >
                     <td class="px-3 py-2.5">
@@ -2590,7 +2618,7 @@
                         {:else}
                           <button type="button" onclick={() => toggleFavorite(f)} title={f.favorite ? 'Unfavorite' : 'Favorite'} class={`rounded p-1.5 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'text-muted-foreground hover:text-foreground'}`}><Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} /></button>
                           <button type="button" onclick={() => copy(f.url, 'Direct link copied')} title="Copy direct URL" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
-                          <button type="button" onclick={(e) => { e.stopPropagation(); menuFileId = menuFileId === f.id ? null : f.id; }} title="More actions" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><MoreHorizontal class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={(e) => openFileMenu(e, f.id)} title="More actions" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><MoreHorizontal class="h-3.5 w-3.5" /></button>
                         {/if}
                       </div>
                     </td>
@@ -2672,32 +2700,52 @@
   </div>
 {/if}
 
-<!-- Shared File Actions Sheet / Menu (works cleanly on mobile & desktop, grid & list) -->
+<svelte:window onresize={() => { if (anchoredFileMenu) menuFileId = null; }} />
+
 {#if menuFileId}
   {@const mf = files.find((x) => x.id === menuFileId)}
   {#if mf}
     <div
       role="presentation"
       onclick={() => (menuFileId = null)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        const overlay = e.currentTarget as HTMLElement;
+        const oldVisibility = overlay.style.visibility;
+        overlay.style.visibility = 'hidden';
+        const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-file-id]');
+        overlay.style.visibility = oldVisibility;
+        target?.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        }));
+      }}
       onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
-      class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 backdrop-blur-md"
+      class={`fixed inset-0 z-50 ${anchoredFileMenu ? '' : 'flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 backdrop-blur-md'}`}
     >
       <div
         role="menu"
         tabindex="-1"
+        bind:this={fileMenu}
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
-        class="w-full sm:max-w-xs max-h-[85dvh] overflow-y-auto rounded-t-xl sm:rounded-xl border-t sm:border border-border bg-card p-2 shadow-xl text-xs text-foreground safe-bottom"
+        class={`overflow-y-auto border-border text-xs text-foreground ${anchoredFileMenu
+          ? 'fixed w-44 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] rounded-lg border bg-card/95 backdrop-blur-md p-1 shadow-lg [&>button]:gap-2 [&>button]:px-2 [&>button]:py-1.5'
+          : 'w-full sm:max-w-xs max-h-[85dvh] rounded-t-xl sm:rounded-xl border-t sm:border bg-card p-2 safe-bottom'}`}
       >
-        <div class="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2 mb-1">
-          <div class="min-w-0">
-            <p class="truncate font-medium text-foreground">{mf.original_name}</p>
-            <p class="font-mono text-[10px] text-muted-foreground">{formatBytes(mf.size)} &middot; {mf.storage_type === 'local' ? 'SSD' : 'OCI'}</p>
+        {#if !anchoredFileMenu}
+          <div class="mb-1 flex items-center justify-between gap-2 border-b border-border px-2.5 py-2">
+            <div class="min-w-0">
+              <p class="truncate font-medium text-foreground">{mf.original_name}</p>
+              <p class="font-mono text-[10px] text-muted-foreground">{formatBytes(mf.size)} &middot; {mf.storage_type === 'local' ? 'SSD' : 'OCI'}</p>
+            </div>
+            <button type="button" onclick={() => (menuFileId = null)} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+              <X class="h-4 w-4" />
+            </button>
           </div>
-          <button type="button" onclick={() => (menuFileId = null)} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
-            <X class="h-4 w-4" />
-          </button>
-        </div>
+        {/if}
 
         {#if isOwnedFile}
           <button type="button" onclick={() => { openShareModal({ type: 'file', id: mf.id, name: mf.original_name, visibility: mf.visibility, effectivePrivate: mf.effective_private, directUrl: mf.url }); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">

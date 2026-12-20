@@ -169,7 +169,7 @@
       {:else if rows.length === 0}
         <p class="py-4 text-muted-foreground">No accounts match your filter.</p>
       {:else}
-        <div class="overflow-x-auto rounded-md border border-border">
+        <div class="overflow-x-auto rounded-md border border-border inset-surface">
           <table class="w-full text-left text-xs">
             <thead class="border-b border-border bg-muted/30 text-[11px] text-muted-foreground">
               <tr>

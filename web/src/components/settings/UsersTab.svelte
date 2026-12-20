@@ -574,7 +574,7 @@
       </div>
 
       {#if showCreateUser}
-        <form onsubmit={createUser} class="grid gap-2 rounded-md border border-border bg-background p-3 sm:grid-cols-5">
+        <form onsubmit={createUser} class="grid gap-2 rounded-md border border-border bg-background p-3 inset-surface sm:grid-cols-5">
           <input
             type="text"
             bind:value={newUsername}
@@ -630,7 +630,7 @@
       {:else if users.length === 0}
         <p class="py-3 text-muted-foreground">No accounts found.</p>
       {:else}
-        <div class="overflow-x-auto rounded-md border border-border">
+        <div class="overflow-x-auto rounded-md border border-border inset-surface">
           <table class="w-full text-left text-xs">
             <thead class="border-b border-border bg-muted/30 text-[11px] text-muted-foreground">
               <tr>
@@ -767,7 +767,7 @@
       {/if}
 
       {#if invites.length > 0}
-        <div class="divide-y divide-border rounded-md border border-border">
+        <div class="divide-y divide-border rounded-md border border-border inset-surface">
           {#each invites as inv (inv.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
               <div class="min-w-0 flex-1">
@@ -826,7 +826,7 @@
         {:else if auditEntries.length === 0}
           <p class="text-muted-foreground">No administrative file actions recorded yet.</p>
         {:else}
-          <div class="overflow-x-auto rounded-md border border-border">
+          <div class="overflow-x-auto rounded-md border border-border inset-surface">
             <table class="w-full text-left text-[11px]">
               <thead class="border-b border-border bg-muted/30 text-muted-foreground">
                 <tr>

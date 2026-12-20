@@ -119,7 +119,7 @@
     </div>
 
     {#if showS3Editor}
-      <div class="rounded-md border border-border bg-background p-3 space-y-2.5">
+      <div class="rounded-md border border-border bg-background p-3 space-y-2.5 inset-surface">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div>
             <label class="block text-[11px] text-muted-foreground mb-1" for="set-s3-p">S3 Provider</label>
@@ -190,7 +190,7 @@
     {/if}
 
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted-foreground">
-      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
           <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> Local Disk (Global)</span>
           <span class="font-mono">{storageCfg.usage.local_count} files</span>
@@ -201,7 +201,7 @@
       </div>
 
       {#if storageCfg.mode !== 'local'}
-        <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+        <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
           <div class="flex items-center justify-between text-foreground font-medium">
             <span class="inline-flex items-center gap-1.5">
               <Cloud class="h-3.5 w-3.5" />

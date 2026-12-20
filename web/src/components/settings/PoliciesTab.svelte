@@ -128,19 +128,19 @@
         <span>Server Upload Limits</span>
       </div>
       <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-[11px]">
-        <div class="rounded-md border border-border/60 bg-background/50 p-2.5">
+        <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
           <div class="text-muted-foreground">Max Image</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_image_bytes)}</div>
         </div>
-        <div class="rounded-md border border-border/60 bg-background/50 p-2.5">
+        <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
           <div class="text-muted-foreground">Max Video</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_video_bytes)}</div>
         </div>
-        <div class="rounded-md border border-border/60 bg-background/50 p-2.5">
+        <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
           <div class="text-muted-foreground">Max File</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_file_bytes)}</div>
         </div>
-        <div class="rounded-md border border-border/60 bg-background/50 p-2.5">
+        <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
           <div class="text-muted-foreground">Chunk Size</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.chunk_size_bytes)}</div>
         </div>

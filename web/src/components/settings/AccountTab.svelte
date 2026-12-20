@@ -143,7 +143,7 @@
       {/if}
 
       {#if multiUserEnabled && currentUser.role !== 'admin'}
-        <div class="flex items-start gap-2 rounded-md border border-border/70 bg-background/60 px-3 py-2 text-[11px] text-muted-foreground">
+        <div class="flex items-start gap-2 rounded-md border border-border/70 bg-background/60 px-3 py-2 inset-surface text-[11px] text-muted-foreground">
           <Info class="h-3.5 w-3.5 mt-0.5 shrink-0" />
           <span>Instance administrators can view and manage files in your library. Administrative actions on your files are recorded in the server audit log.</span>
         </div>

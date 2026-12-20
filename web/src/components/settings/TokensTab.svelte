@@ -127,7 +127,7 @@
       </div>
     {/if}
 
-    <div class="divide-y divide-border rounded-md border border-border">
+    <div class="divide-y divide-border rounded-md border border-border inset-surface">
       {#if tokens.length === 0}
         <p class="p-3 text-xs text-muted-foreground">No scoped API tokens yet.</p>
       {:else}
@@ -174,15 +174,15 @@
         {#if copiedEndpoint}<Check class="h-3 w-3 text-emerald-500" /> Copied URL{:else}<Copy class="h-3 w-3 text-muted-foreground" /> Copy URL{/if}
       </button>
     </div>
-    <div class="rounded-md border border-border bg-background px-3 py-2 font-mono text-[11px] break-all text-foreground">
+    <div class="rounded-md border border-border bg-background px-3 py-2 font-mono inset-surface text-[11px] break-all text-foreground">
       {window.location.origin}/api/upload
     </div>
     <div class="grid gap-2 sm:grid-cols-2 text-[11px] text-muted-foreground">
-      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 space-y-1">
+      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface space-y-1">
         <div class="font-medium text-foreground">MacShot / ShareX</div>
         <p>Method: <code class="font-mono text-foreground">POST</code> &middot; Header: <code class="font-mono text-foreground">X-Upload-Token</code> &middot; File field: <code class="font-mono text-foreground">file</code> &middot; URL: <code class="font-mono text-foreground">{'{json:url}'}</code></p>
       </div>
-      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 space-y-1">
+      <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface space-y-1">
         <div class="font-medium text-foreground">OBS / CLI (curl)</div>
         <code class="block break-all font-mono text-[10px] text-foreground">curl -H "X-Upload-Token: &lt;token&gt;" -F "file=@shot.png" {window.location.origin}/api/upload</code>
       </div>

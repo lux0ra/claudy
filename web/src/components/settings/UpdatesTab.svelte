@@ -148,7 +148,7 @@
     </div>
 
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted-foreground">
-      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
           <span>Current Version</span>
           <span class="font-mono">v{updateStatus.current_version}</span>
@@ -156,7 +156,7 @@
         <div class="font-mono text-[11px]">{updateStatus.os}/{updateStatus.arch} &middot; github.com/lux0ra/claudy</div>
       </div>
 
-      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1">
+      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
           <span>Available Version</span>
           {#if updateStatus.update_available && updateStatus.available_version}
@@ -200,7 +200,7 @@
     </div>
 
     {#if isInstalling || reconnecting}
-      <div class="space-y-1.5 rounded-md border border-border bg-background p-2.5">
+      <div class="space-y-1.5 rounded-md border border-border bg-background p-2.5 inset-surface">
         <div class="flex items-center justify-between text-[11px]">
           <span class="text-foreground">{reconnecting ? 'Restarting service — waiting for health check...' : (updateStatus.message || updateStatus.state)}</span>
           <span class="font-mono text-muted-foreground">{updateStatus.progress}%</span>
@@ -216,13 +216,13 @@
         {updateStatus.last_error}
       </div>
     {:else if updateStatus.last_result && !isBusy}
-      <div class="rounded-md border border-border bg-background px-3 py-2 text-[11px] text-muted-foreground">
+      <div class="rounded-md border border-border bg-background px-3 py-2 text-[11px] inset-surface text-muted-foreground">
         {updateStatus.last_result}
       </div>
     {/if}
 
     {#if updateStatus.update_available && updateStatus.release_notes}
-      <div class="rounded-md border border-border bg-background p-3 space-y-1.5">
+      <div class="rounded-md border border-border bg-background p-3 inset-surface space-y-1.5">
         <div class="flex items-center justify-between gap-2">
           <span class="font-medium text-foreground">Release Notes</span>
           {#if updateStatus.release_url}
