@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.11] — 2026-12-20
+
+### Changed
+- Set the shared dark-theme background for cards and primary panels to `#070707`.
+
 ## [2.6.10] — 2026-12-20
 
 ### Changed
