@@ -6,6 +6,14 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
 
+  /* 2px radius step system: 8px primary surfaces, 6px nested controls/elements */
+  --radius-xs: 4px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 8px;
+  --radius-2xl: 8px;
+
   --color-background: var(--bg);
   --color-foreground: var(--fg);
   --color-card: var(--card);
@@ -20,28 +28,46 @@
 
 :root {
   --bg: #fafafa;
-  --fg: #0a0a0a;
+  --fg: #141414;
   --card: #ffffff;
-  --muted: #f4f4f5;
-  --muted-fg: #737373;
+  --muted: #f2f2f2;
+  --muted-fg: #5c5c5c;
   --border: #e5e5e5;
-  --accent: #f0f0f0;
+  --accent: #eaeaea;
   --destructive: #dc2626;
 }
 
 .dark {
-  --bg: #0a0a0a;
-  --fg: #ededed;
-  --card: #0f0f0f;
-  --muted: #141414;
-  --muted-fg: #888888;
-  --border: #1f1f1f;
-  --accent: #1a1a1a;
+  --bg: #030303;
+  --fg: #f2f2f2;
+  --card: #0e0e0e;
+  --muted: #161616;
+  --muted-fg: #969696;
+  --border: #222222;
+  --accent: #1d1d1d;
   --destructive: #ef4444;
 }
 
 * {
   border-color: var(--border);
+}
+
+/* Primary card/panel surfaces: crisp 1px borders in light mode, clean borderless flat surfaces in dark mode (no shadows) */
+.dark section.bg-card,
+.dark div.bg-card.rounded-lg,
+.dark article.bg-card {
+  border-color: transparent;
+}
+
+.shadow-xs,
+.shadow-sm,
+.shadow,
+.shadow-md,
+.shadow-lg,
+.shadow-xl,
+[role="dialog"],
+[role="menu"] {
+  box-shadow: none !important;
 }
 
 html, body {

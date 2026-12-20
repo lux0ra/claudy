@@ -1408,10 +1408,10 @@
   </div>
 {:else}
   <div class="min-h-screen flex flex-col bg-background text-foreground mobile-main-pad">
-    <!-- Top Header -->
-    <header class="sticky top-0 z-20 border-b border-border bg-background/80 backdrop-blur-md">
+    <!-- Top navbar: borderless glass header with text navigation -->
+    <header class="sticky top-0 z-20 bg-background/85 backdrop-blur-md">
       <div class="mx-auto flex h-13 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
-        <div class="flex min-w-0 items-center gap-3 sm:gap-4">
+        <div class="flex min-w-0 items-center gap-4 sm:gap-6">
           <button
             type="button"
             onclick={() => switchTab('files')}
@@ -1425,69 +1425,48 @@
             <button
               type="button"
               onclick={() => switchTab('files')}
+              aria-current={activeTab === 'files' ? 'page' : undefined}
               class={`rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
-                activeTab === 'files' ? 'bg-accent text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+                activeTab === 'files' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Files <span class="ml-1 font-mono text-[11px] opacity-70">{stats?.personal?.total_count ?? stats?.storage.total_count ?? total}</span>
+              Files
             </button>
             <button
               type="button"
               onclick={() => switchTab('analytics')}
-              class={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
-                activeTab === 'analytics' ? 'bg-accent text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+              aria-current={activeTab === 'analytics' ? 'page' : undefined}
+              class={`rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
+                activeTab === 'analytics' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <BarChart3 class="h-3.5 w-3.5" />
-              <span>Analytics</span>
+              Analytics
             </button>
             <button
               type="button"
               onclick={() => switchTab('settings')}
-              class={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
-                activeTab === 'settings' ? 'bg-accent text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+              aria-current={activeTab === 'settings' ? 'page' : undefined}
+              class={`rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
+                activeTab === 'settings' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <SettingsIcon class="h-3.5 w-3.5" />
-              <span>Settings</span>
+              Settings
             </button>
           </nav>
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
-          {#if activeTab === 'files' && !managedUser}
-            {#if section !== 'trash'}
-              <button
-                type="button"
-                onclick={() => fileInputEl?.click()}
-                title="Upload files"
-                class="inline-flex sm:hidden h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
-              >
-                <Upload class="h-3.5 w-3.5" />
-                <span>Upload</span>
-              </button>
-            {/if}
-            <button
-              type="button"
-              onclick={() => (noteOpen = true)}
-              title="New Note"
-              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card sm:border-transparent sm:bg-foreground px-2.5 text-xs font-medium text-foreground sm:text-background hover:bg-accent sm:hover:bg-foreground sm:hover:opacity-90 cursor-pointer"
-            >
-              <StickyNote class="h-3.5 w-3.5" />
-              <span class="hidden sm:inline">New Note</span>
-            </button>
-            {#if !currentUser || currentUser.role === 'admin'}
+        <div class="flex items-center gap-1 shrink-0">
+          {#if activeTab === 'files' && !managedUser && (!currentUser || currentUser.role === 'admin')}
             <button
               type="button"
               onclick={handleSync}
               disabled={syncing}
               title="Sync existing files from storage"
-              class="hidden sm:inline-flex h-8 px-2.5 items-center justify-center gap-1.5 rounded-md border border-border bg-card text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+              class="hidden sm:inline-flex h-8 px-2.5 items-center justify-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw class={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>Sync</span>
             </button>
-            {/if}
           {/if}
           <ThemeToggle />
           <button
@@ -1495,7 +1474,7 @@
             onclick={() => handleLogout()}
             title="Sign out"
             aria-label="Sign out"
-            class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
           >
             <LogOut class="h-3.5 w-3.5" />
           </button>
@@ -1584,7 +1563,7 @@
         {/if}
 
         <!-- Finder/Vercel-inspired File Manager Layout: Flat Left Tree + Main Content -->
-        <div class="flex items-start gap-7">
+        <div class="flex items-start gap-8 lg:gap-10">
           {#if !sidebarCollapsed || mobileSidebarOpen}
             <FileSidebar
               {section}
@@ -1621,82 +1600,113 @@
           {/if}
 
           <div class="min-w-0 flex-1 space-y-4">
-            <!-- Compact Top Context Bar: Sidebar Toggle + Breadcrumbs/Title + Contextual Action -->
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex min-w-0 flex-1 items-center gap-2">
-                <button
-                  type="button"
-                  onclick={toggleSidebar}
-                  title="Toggle sidebar"
-                  aria-label="Toggle sidebar"
-                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground transition-colors cursor-pointer"
-                >
-                  <PanelLeft class="h-4 w-4" />
-                </button>
+            <!-- Workspace Header: Context Overline + Clean Heading + Contextual Task Actions -->
+            <div class="flex flex-wrap items-end justify-between gap-3 pb-0.5">
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <button
+                    type="button"
+                    onclick={toggleSidebar}
+                    title="Toggle sidebar"
+                    aria-label="Toggle sidebar"
+                    class="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <PanelLeft class="h-3.5 w-3.5" />
+                  </button>
+                  <span>{section === 'folders' ? 'Folders' : 'Library'}</span>
+                  {#if sharedFolderPerm === 'view'}
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
+                  {:else if sharedFolderPerm === 'edit'}
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
+                  {/if}
+                </div>
 
-                {#if section === 'folders'}
-                  <nav class="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap text-xs text-muted-foreground" aria-label="Folder breadcrumbs">
-                    <button
-                      type="button"
-                      onclick={() => openFolder('')}
-                      ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
-                      ondragleave={() => (dropTargetFolderId = null)}
-                      ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
-                      class={`shrink-0 rounded px-1.5 py-1 hover:text-foreground transition-colors cursor-pointer ${
-                        currentFolderId === '' ? 'font-medium text-foreground' : ''
-                      } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground/40' : ''}`}
-                    >
-                      Folders
-                    </button>
-                    {#each breadcrumbs as bc (bc.id)}
-                      <ChevronRight class="h-3.5 w-3.5 shrink-0 opacity-45" />
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                  {#if section === 'folders'}
+                    <nav class="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label="Folder breadcrumbs">
                       <button
                         type="button"
-                        onclick={() => openFolder(bc.id)}
-                        ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
+                        onclick={() => openFolder('')}
+                        ondragover={(e) => { if (dragItem) { e.preventDefault(); dropTargetFolderId = ''; } }}
                         ondragleave={() => (dropTargetFolderId = null)}
-                        ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
-                        class={`shrink-0 rounded px-1.5 py-1 hover:text-foreground transition-colors cursor-pointer ${
-                          currentFolderId === bc.id ? 'font-medium text-foreground' : ''
-                        } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
+                        ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
+                        class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
+                          currentFolderId === ''
+                            ? 'text-lg font-semibold tracking-tight text-foreground'
+                            : 'text-sm text-muted-foreground hover:text-foreground'
+                        } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground/40' : ''}`}
                       >
-                        {bc.name}
+                        Folders
                       </button>
-                    {/each}
-                    {#if sharedFolderPerm === 'view'}
-                      <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
-                    {:else if sharedFolderPerm === 'edit'}
-                      <span class="ml-1.5 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
-                    {/if}
-                  </nav>
-                {:else}
-                  <h2 class="text-sm font-medium text-foreground truncate">
-                    {section === 'all' ? 'All files' : section === 'favorites' ? 'Favorites' : section === 'recent' ? 'Recent' : 'Trash'}
-                  </h2>
-                {/if}
-
-                {#if selectedTagId}
-                  {@const activeTag = tags.find((t) => t.id === selectedTagId)}
-                  {#if activeTag}
-                    <button
-                      type="button"
-                      onclick={() => selectSidebarTag('')}
-                      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
-                    >
-                      <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(activeTag.color)}`}></span>
-                      <span>{activeTag.name}</span>
-                      <X class="h-3 w-3 text-muted-foreground" />
-                    </button>
+                      {#each breadcrumbs as bc (bc.id)}
+                        <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
+                        <button
+                          type="button"
+                          onclick={() => openFolder(bc.id)}
+                          ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
+                          ondragleave={() => (dropTargetFolderId = null)}
+                          ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
+                          class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
+                            currentFolderId === bc.id
+                              ? 'text-lg font-semibold tracking-tight text-foreground'
+                              : 'text-sm text-muted-foreground hover:text-foreground'
+                          } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
+                        >
+                          {bc.name}
+                        </button>
+                      {/each}
+                    </nav>
+                  {:else}
+                    <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">
+                      {section === 'all' ? 'All files' : section === 'favorites' ? 'Favorites' : section === 'recent' ? 'Recent' : 'Trash'}
+                    </h1>
                   {/if}
-                {/if}
+
+                  <span class="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                    {total}
+                  </span>
+
+                  {#if selectedTagId}
+                    {@const activeTag = tags.find((t) => t.id === selectedTagId)}
+                    {#if activeTag}
+                      <button
+                        type="button"
+                        onclick={() => selectSidebarTag('')}
+                        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
+                      >
+                        <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(activeTag.color)}`}></span>
+                        <span>{activeTag.name}</span>
+                        <X class="h-3 w-3 text-muted-foreground" />
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
               </div>
 
               <div class="flex items-center gap-1.5 text-xs">
+                {#if !managedUser && section !== 'trash' && !isReadOnlyShared}
+                  <button
+                    type="button"
+                    onclick={() => fileInputEl?.click()}
+                    class="inline-flex sm:hidden h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
+                  >
+                    <Upload class="h-3.5 w-3.5" />
+                    <span>Upload</span>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (noteOpen = true)}
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
+                  >
+                    <StickyNote class="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>New Note</span>
+                  </button>
+                {/if}
                 {#if section === 'folders' && !isReadOnlyShared}
                   <button
                     type="button"
                     onclick={() => openNewFolderModal(currentFolderId)}
-                    class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer"
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
                   >
                     <FolderPlus class="h-3.5 w-3.5" />
                     <span>New Folder</span>
@@ -1706,7 +1716,7 @@
                   <button
                     type="button"
                     onclick={() => (emptyTrashOpen = true)}
-                    class="inline-flex h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
                     <span>Empty Trash</span>

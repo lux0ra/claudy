@@ -13,7 +13,7 @@
   });
 </script>
 
-<footer class="mt-auto border-t border-border bg-background py-3 px-4 text-center text-[11px] text-muted-foreground">
+<footer class="mt-auto bg-background py-3 px-4 text-center text-[11px] text-muted-foreground">
   <span class="font-medium text-foreground/80">Claudy</span>
   {#if info?.version}
     <span class="font-mono"> v{info.version}</span>

@@ -110,8 +110,8 @@
 </script>
 
 <div class="space-y-5">
-  <div>
-    <h1 class="text-sm font-semibold">Settings</h1>
+  <div class="space-y-0.5">
+    <h1 class="text-lg font-semibold tracking-tight">Settings</h1>
     <p class="text-xs text-muted-foreground">
       {isAdmin ? 'Account, users, tokens, storage, policies, backups, and updates' : 'Account settings and personal upload tokens'}
     </p>

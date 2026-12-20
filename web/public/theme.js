@@ -6,5 +6,5 @@
     document.documentElement.classList.add('dark');
   }
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', isDark ? '#0a0a0a' : '#fafafa');
+  if (meta) meta.setAttribute('content', isDark ? '#030303' : '#fafafa');
 })();

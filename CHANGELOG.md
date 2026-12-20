@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.7] — 2026-12-20
+
+### Changed
+- Refined interface: neutral dark palette (`#030303` background, `#0e0e0e` surfaces) and lighter neutral light palette.
+- Removed all shadows; dark-mode cards are borderless flat surfaces, light-mode cards keep thin borders.
+- Unified corner radii (8px surfaces, 6px controls, 4px small elements).
+- Borderless glass top navbar with text navigation (Files, Analytics, Settings) and quieter action buttons; New Note moved into the Files header.
+- Unified page headings across Files, Analytics and Settings; removed the footer divider.
+
 ## [2.6.6] — 2026-12-20
 
 ### Fixed

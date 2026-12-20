@@ -82,8 +82,8 @@
 </script>
 
 <div class="space-y-5">
-  <div>
-    <h1 class="text-sm font-semibold">{isAdmin ? 'Analytics' : 'Personal Analytics'}</h1>
+  <div class="space-y-0.5">
+    <h1 class="text-lg font-semibold tracking-tight">{isAdmin ? 'Analytics' : 'Personal Analytics'}</h1>
     <p class="text-xs text-muted-foreground">
       {isAdmin ? 'Server telemetry, user storage breakdown, and personal activity' : 'Storage usage, quota, and file activity for your account'}
     </p>
