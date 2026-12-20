@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.13] — 2026-12-20
+
+### Changed
+- Spread analytics metric groups across their panels while keeping labels, icons, and counts together.
+
 ## [2.6.12] — 2026-12-20
 
 ### Changed
