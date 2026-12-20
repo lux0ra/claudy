@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.12] — 2026-12-20
+
+### Changed
+- Restored the shared dark card and panel background to `#090909`.
+- Shortened the file action to “Move to OBS” so it fits on one line.
+
+### Fixed
+- Opening a file or folder context menu closes the other menu.
+
 ## [2.6.11] — 2026-12-20
 
 ### Changed

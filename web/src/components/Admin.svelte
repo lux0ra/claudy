@@ -299,10 +299,12 @@
 
   // Modals & menus
   let menuFileId = $state<string | null>(null);
+  let fileSidebar = $state<{ closeCtx: () => void }>();
   let fileMenu = $state<HTMLDivElement>();
   let anchoredFileMenu = $state(false);
 
   async function openFileMenu(event: MouseEvent, fileId: string) {
+    fileSidebar?.closeCtx();
     const contextClick = event.type === 'contextmenu';
     if (contextClick) event.preventDefault();
     else event.stopPropagation();
@@ -1595,6 +1597,8 @@
         <div class="flex items-start gap-8 lg:gap-10">
           {#if !sidebarCollapsed || mobileSidebarOpen}
             <FileSidebar
+              bind:this={fileSidebar}
+              onOpenFolderMenu={() => (menuFileId = null)}
               {section}
               {currentFolderId}
               {allFolders}
@@ -2384,7 +2388,7 @@
             {#each files as f (f.id)}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
-                data-file-id={f.id}
+                data-context-menu-trigger
                 draggable={section !== 'trash'}
                 ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
                 ondragend={() => { dragItem = null; dropTargetFolderId = null; }}
@@ -2570,7 +2574,7 @@
               <tbody class="divide-y divide-border">
                 {#each files as f (f.id)}
                   <tr
-                    data-file-id={f.id}
+                    data-context-menu-trigger
                     oncontextmenu={(e) => openFileMenu(e, f.id)}
                     class={`transition-colors hover:bg-muted/30 ${selectedIds.has(f.id) ? 'bg-accent/50' : ''}`}
                   >
@@ -2713,7 +2717,7 @@
         const overlay = e.currentTarget as HTMLElement;
         const oldVisibility = overlay.style.visibility;
         overlay.style.visibility = 'hidden';
-        const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-file-id]');
+        const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-context-menu-trigger]');
         overlay.style.visibility = oldVisibility;
         target?.dispatchEvent(new MouseEvent('contextmenu', {
           bubbles: true,
@@ -2781,7 +2785,7 @@
           </button>
           {#if isOwnedFile && stats?.storage.oci_enabled}
             <button type="button" onclick={() => { moveStorage(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-              <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'Object Storage' : 'Local SSD'}
+              <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'OBS' : 'Local SSD'}
             </button>
           {/if}
           {#if isOwnedFile || stats?.storage.trash_enabled !== false}

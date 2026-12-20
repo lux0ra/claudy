@@ -41,6 +41,7 @@
     onToggleExpand,
     onSelectTag,
     onOpenTagManager,
+    onOpenFolderMenu,
     onCreateFolder,
     onRenameFolder,
     onShareFolder,
@@ -72,6 +73,7 @@
     onToggleExpand: (id: string, isShared: boolean) => void;
     onSelectTag: (tagId: string) => void;
     onOpenTagManager: () => void;
+    onOpenFolderMenu: () => void;
     onCreateFolder: (parentId: string) => void;
     onRenameFolder: (folder: FolderItem) => void;
     onShareFolder: (folder: FolderItem) => void;
@@ -131,12 +133,13 @@
   } | null>(null);
 
   function openContextMenu(e: MouseEvent, folder: FolderItem, sharedPerm: '' | 'view' | 'edit') {
+    onOpenFolderMenu();
     const x = Math.min(e.clientX, window.innerWidth - 184);
     const y = Math.min(e.clientY, window.innerHeight - 190);
     ctxMenu = { x: Math.max(8, x), y: Math.max(8, y), folder, sharedPerm };
   }
 
-  function closeCtx() {
+  export function closeCtx() {
     ctxMenu = null;
   }
 

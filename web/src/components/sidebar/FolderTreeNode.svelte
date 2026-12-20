@@ -53,6 +53,7 @@
     aria-selected={isActive}
     aria-expanded={hasChildren ? isExpanded : undefined}
     tabindex="-1"
+    data-context-menu-trigger={canWrite ? '' : undefined}
     draggable={!sharedPerm}
     ondragstart={(e) => {
       if (sharedPerm) return;
