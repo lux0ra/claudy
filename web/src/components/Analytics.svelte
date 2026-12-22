@@ -82,9 +82,9 @@
   });
 </script>
 
-<div class="space-y-5">
-  <div class="space-y-0.5">
-    <h1 class="text-lg font-semibold tracking-tight">{isAdmin ? t('analytics.title') : t('analytics.personalTitle')}</h1>
+<div class="space-y-6">
+  <div class="space-y-1">
+    <h1 class="text-2xl page-title text-foreground">{isAdmin ? t('analytics.title') : t('analytics.personalTitle')}</h1>
     <p class="text-xs text-muted-foreground">
       {isAdmin ? t('analytics.adminSubtitle') : t('analytics.userSubtitle')}
     </p>

@@ -236,7 +236,7 @@
 <svelte:window onkeydown={handleViewerKeydown} />
 
 <div class="min-h-screen flex flex-col bg-background text-foreground">
-  <header class="sticky top-0 z-20 border-b border-border bg-background">
+  <header class="sticky top-0 z-20 glass-header">
     <div class="mx-auto flex h-13 max-w-6xl items-center justify-between gap-3 px-4">
       <div class="flex min-w-0 items-center gap-2.5">
         <a href="/" class="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground shrink-0">
@@ -245,7 +245,7 @@
         </a>
         {#if file}
           <span class="text-border">/</span>
-          <span class="truncate text-sm text-muted-foreground font-mono" title={file.original_name}>
+          <span class="truncate text-sm font-medium text-foreground/90" title={file.original_name}>
             {file.original_name}
           </span>
           {#if file.pinned}
@@ -390,7 +390,7 @@
           </div>
         {:else if file.kind === 'audio'}
           <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 sm:p-8">
-            <p class="text-sm font-medium font-mono break-all text-center">{file.original_name}</p>
+            <p class="text-base font-semibold tracking-tight break-all text-center">{file.original_name}</p>
             <audio bind:this={audioEl} src={file.raw_url} controls preload="metadata" class="w-full max-w-lg"></audio>
             <div class="flex flex-wrap items-center justify-center gap-3 text-[11px] text-muted-foreground">
               <div class="inline-flex items-center gap-1.5">
@@ -672,7 +672,7 @@
               {/if}
             </div>
             <div>
-              <h1 class="text-sm font-semibold font-mono">{file.original_name}</h1>
+              <h1 class="text-base page-title text-foreground">{file.original_name}</h1>
               <p class="mt-1 text-xs text-muted-foreground">
                 {formatBytes(file.size)} &middot; {file.mime_type}
               </p>

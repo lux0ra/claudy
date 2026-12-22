@@ -1595,7 +1595,7 @@
 {:else}
   <div class="min-h-screen flex flex-col bg-background text-foreground mobile-main-pad">
     <!-- Top navbar: borderless glass header with text navigation -->
-    <header class="sticky top-0 z-20 bg-background/85 backdrop-blur-md">
+    <header class="sticky top-0 z-20 glass-header">
       <div class="mx-auto flex h-13 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
         <div class="flex min-w-0 items-center gap-4 sm:gap-6">
           <button
@@ -1771,6 +1771,7 @@
               {dropTargetFolderId}
               mobileOpen={mobileSidebarOpen}
               {tagDotClass}
+              onToggleCollapse={toggleSidebar}
               onCloseMobile={() => (mobileSidebarOpen = false)}
               onSelectSection={(s) => switchSection(s)}
               onSelectFolder={(id) => openFolder(id)}
@@ -1790,53 +1791,45 @@
           {/if}
 
           <div class="min-w-0 flex-1 space-y-4">
-            <!-- Workspace Header: Context Overline + Clean Heading + Contextual Task Actions -->
-            <div class="flex flex-wrap items-end justify-between gap-3 pb-0.5">
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <button
-                    type="button"
-                    onclick={toggleSidebar}
-                    title={t('nav.toggleSidebar')}
-                    aria-label={t('nav.toggleSidebar')}
-                    class="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
-                  >
-                    <PanelLeft class="h-3.5 w-3.5" />
-                  </button>
-                  <span>{section === 'folders' ? t('nav.folders') : t('nav.library')}</span>
-                  {#if sharedFolderPerm === 'view'}
-                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{t('nav.readOnly')}</span>
-                  {:else if sharedFolderPerm === 'edit'}
-                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">{t('nav.canEdit')}</span>
-                  {/if}
-                </div>
+            <!-- Workspace Header: Compact Heading + Contextual Task Actions -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-0.5">
+              <div class="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick={toggleSidebar}
+                  title={t('nav.toggleSidebar')}
+                  aria-label={t('nav.toggleSidebar')}
+                  class={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer ${sidebarCollapsed ? '' : 'lg:hidden'}`}
+                >
+                  <PanelLeft class="h-3.5 w-3.5" />
+                </button>
 
-                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <div class="inline-flex min-w-0 max-w-full items-center gap-2">
                   {#if section === 'folders'}
-                    <!-- Mobile folder header with back navigation and truncated current folder name (UX-04) -->
-                    <div class="flex sm:hidden min-w-0 flex-1 items-center gap-1.5">
+                    <!-- Mobile folder header with back navigation and truncated current folder name -->
+                    <div class="flex sm:hidden min-w-0 items-center gap-1.5">
                       {#if currentFolderId !== ''}
                         <button
                           type="button"
                           onclick={() => openFolder(parentFolderId)}
                           aria-label={t('nav.backToParent')}
                           title={t('common.back')}
-                          class="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+                          class="-ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
                         >
                           <ChevronLeft class="h-4 w-4" />
                         </button>
                         <h1
                           title={currentFolderName || t('nav.folders')}
-                          class="min-w-0 truncate text-lg font-semibold tracking-tight text-foreground"
+                          class="min-w-0 truncate text-xl page-title text-foreground"
                         >
                           {currentFolderName || t('nav.folders')}
                         </h1>
                       {:else}
-                        <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">{t('nav.folders')}</h1>
+                        <h1 class="text-xl page-title text-foreground truncate">{t('nav.folders')}</h1>
                       {/if}
                     </div>
 
-                    <!-- Desktop breadcrumbs (preserved as-is) -->
+                    <!-- Desktop breadcrumbs -->
                     <nav class="hidden sm:flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label={t('nav.folders')}>
                       <button
                         type="button"
@@ -1846,14 +1839,14 @@
                         ondrop={(e) => { e.preventDefault(); handleDropOnFolder(''); }}
                         class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
                           currentFolderId === ''
-                            ? 'text-lg font-semibold tracking-tight text-foreground'
+                            ? 'text-xl page-title text-foreground'
                             : 'text-sm text-muted-foreground hover:text-foreground'
                         } ${dropTargetFolderId === '' ? 'ring-1 ring-foreground/40' : ''}`}
                       >
-                        Folders
+                        {t('nav.folders')}
                       </button>
                       {#each breadcrumbs as bc (bc.id)}
-                        <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
+                        <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                         <button
                           type="button"
                           onclick={() => openFolder(bc.id)}
@@ -1862,7 +1855,7 @@
                           ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
                           class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
                             currentFolderId === bc.id
-                              ? 'text-lg font-semibold tracking-tight text-foreground'
+                              ? 'text-xl page-title text-foreground'
                               : 'text-sm text-muted-foreground hover:text-foreground'
                           } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
                         >
@@ -1871,30 +1864,36 @@
                       {/each}
                     </nav>
                   {:else}
-                    <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">
+                    <h1 class="text-xl page-title text-foreground truncate">
                       {section === 'all' ? t('nav.allFiles') : section === 'favorites' ? t('nav.favorites') : section === 'recent' ? t('nav.recent') : t('nav.trash')}
                     </h1>
                   {/if}
 
-                  <span class="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  <span class="shrink-0 rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                     {total}
                   </span>
-
-                  {#if selectedTagId}
-                    {@const activeTag = tags.find((t) => t.id === selectedTagId)}
-                    {#if activeTag}
-                      <button
-                        type="button"
-                        onclick={() => selectSidebarTag('')}
-                        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
-                      >
-                        <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(activeTag.color)}`}></span>
-                        <span>{activeTag.name}</span>
-                        <X class="h-3 w-3 text-muted-foreground" />
-                      </button>
-                    {/if}
-                  {/if}
                 </div>
+
+                {#if sharedFolderPerm === 'view'}
+                  <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{t('nav.readOnly')}</span>
+                {:else if sharedFolderPerm === 'edit'}
+                  <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">{t('nav.canEdit')}</span>
+                {/if}
+
+                {#if selectedTagId}
+                  {@const activeTag = tags.find((t) => t.id === selectedTagId)}
+                  {#if activeTag}
+                    <button
+                      type="button"
+                      onclick={() => selectSidebarTag('')}
+                      class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent cursor-pointer"
+                    >
+                      <span class={`h-1.5 w-1.5 rounded-full ${tagDotClass(activeTag.color)}`}></span>
+                      <span>{activeTag.name}</span>
+                      <X class="h-3 w-3 text-muted-foreground" />
+                    </button>
+                  {/if}
+                {/if}
               </div>
 
               <div class="flex items-center gap-1.5 text-xs">
@@ -2912,7 +2911,7 @@
     <!-- Mobile One-Handed Bottom Navigation -->
     <nav
       aria-label={t('files.mobileNavAria')}
-      class="fixed bottom-0 inset-x-0 z-20 flex sm:hidden items-center justify-around border-t border-border bg-background/80 mobile-bottom-nav text-[11px]"
+      class="fixed bottom-0 inset-x-0 z-20 flex sm:hidden items-center justify-around glass-header mobile-bottom-nav text-[11px]"
     >
       <button
         type="button"

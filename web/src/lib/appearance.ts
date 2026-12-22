@@ -55,15 +55,17 @@ export function applyAppearance(state: AppearanceState): boolean {
 
   let themeColor = '#fafafa';
   if (!isDark || state.preset === 'default') {
+    delete root.dataset.oled;
     for (const v of DARK_CSS_VARS) {
       root.style.removeProperty(v);
     }
     if (isDark) themeColor = '#030303';
   } else {
+    root.dataset.oled = '1';
     root.style.setProperty('--bg', OLED_DARK_PALETTE.bg);
     root.style.setProperty('--card', OLED_DARK_PALETTE.card);
     root.style.setProperty('--border', OLED_DARK_PALETTE.border);
-    root.style.setProperty('--card-border', OLED_DARK_PALETTE.border);
+    root.style.setProperty('--card-border', '#161616');
     themeColor = OLED_DARK_PALETTE.bg;
   }
 

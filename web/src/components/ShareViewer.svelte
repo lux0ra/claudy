@@ -88,7 +88,7 @@
 </script>
 
 <div class="min-h-screen flex flex-col bg-background text-foreground">
-  <header class="sticky top-0 z-20 border-b border-border bg-background/80 backdrop-blur-md">
+  <header class="sticky top-0 z-20 glass-header">
     <div class="mx-auto flex h-13 max-w-6xl items-center justify-between gap-3 px-4">
       <div class="flex min-w-0 items-center gap-2.5">
         <a href="/" class="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground shrink-0">
@@ -171,7 +171,7 @@
               <Download class="h-6 w-6" />
             </div>
             <div class="space-y-1">
-              <h1 class="text-sm font-semibold font-mono break-all">{f.original_name}</h1>
+              <h1 class="text-base page-title text-foreground break-all">{f.original_name}</h1>
               <p class="text-xs text-muted-foreground">
                 {formatBytes(f.size)} &middot; {f.mime_type}
               </p>
@@ -201,7 +201,7 @@
           </div>
         {:else if f.kind === 'audio'}
           <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-8">
-            <p class="text-sm font-medium font-mono">{f.original_name}</p>
+            <p class="text-base font-semibold tracking-tight">{f.original_name}</p>
             <audio src={data.download_url} controls preload="metadata" class="w-full max-w-lg"></audio>
           </div>
         {:else if mdRendered}
@@ -220,7 +220,7 @@
           <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-10 text-center">
             <FileIcon class="h-8 w-8 text-muted-foreground" />
             <div>
-              <h1 class="text-sm font-semibold font-mono">{f.original_name}</h1>
+              <h1 class="text-base page-title text-foreground">{f.original_name}</h1>
               <p class="mt-1 text-xs text-muted-foreground">{formatBytes(f.size)} &middot; {f.mime_type}</p>
             </div>
             <a

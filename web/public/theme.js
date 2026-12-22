@@ -14,10 +14,11 @@
       try { isOled = JSON.parse(raw).preset === 'oled'; } catch (_) {}
     }
     if (isOled) {
+      root.dataset.oled = '1';
       root.style.setProperty('--bg', '#000000');
       root.style.setProperty('--card', '#090909');
       root.style.setProperty('--border', '#1B1B1B');
-      root.style.setProperty('--card-border', '#1B1B1B');
+      root.style.setProperty('--card-border', '#161616');
       themeColor = '#000000';
     }
   }

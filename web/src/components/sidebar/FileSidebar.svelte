@@ -5,6 +5,7 @@
     FolderInput,
     FolderPlus,
     HardDrive,
+    PanelLeft,
     Pencil,
     Plus,
     Share2,
@@ -36,6 +37,7 @@
     dropTargetFolderId = null,
     mobileOpen = false,
     tagDotClass,
+    onToggleCollapse,
     onCloseMobile,
     onSelectSection,
     onSelectFolder,
@@ -69,6 +71,7 @@
     dropTargetFolderId?: string | null;
     mobileOpen?: boolean;
     tagDotClass: (color?: string) => string;
+    onToggleCollapse?: () => void;
     onCloseMobile: () => void;
     onSelectSection: (s: SidebarSection) => void;
     onSelectFolder: (id: string) => void;
@@ -172,7 +175,20 @@
     <div class="flex-1 overflow-y-auto no-scrollbar space-y-5 pr-1">
       <!-- Library -->
       <div class="space-y-1 lg:space-y-0.5">
-        <div class="px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">{t('nav.library')}</div>
+        <div class="flex items-center justify-between px-1.5 pb-1 select-none">
+          <span class="text-xs lg:text-[11px] font-medium text-muted-foreground">{t('nav.library')}</span>
+          {#if onToggleCollapse}
+            <button
+              type="button"
+              onclick={onToggleCollapse}
+              title={t('nav.toggleSidebar')}
+              aria-label={t('nav.toggleSidebar')}
+              class="hidden lg:flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+            >
+              <PanelLeft class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+        </div>
 
         <button
           type="button"
@@ -252,7 +268,7 @@
             onDropOnFolder('');
           }}
           class={`flex items-center justify-between rounded-md px-1.5 pb-1 text-xs lg:text-[11px] font-medium select-none ${
-            dropTargetFolderId === '' ? 'ring-1 ring-foreground/40 text-foreground' : 'text-muted-foreground/65'
+            dropTargetFolderId === '' ? 'ring-1 ring-foreground/40 text-foreground' : 'text-muted-foreground'
           }`}
         >
           <button
@@ -269,9 +285,9 @@
             title={t('nav.newFolder')}
             aria-label={t('nav.newFolder')}
             onclick={() => onCreateFolder('')}
-            class="flex h-6 w-6 lg:h-4 lg:w-4 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground cursor-pointer"
+            class="flex h-6 w-6 lg:h-5 lg:w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
           >
-            <Plus class="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+            <Plus class="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -340,7 +356,7 @@
 
       <!-- Tags -->
       <div class="space-y-1 lg:space-y-0.5">
-        <div class="flex items-center justify-between px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">
+        <div class="flex items-center justify-between px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground select-none">
           <span>{t('nav.tags')}</span>
           <button
             type="button"
@@ -350,9 +366,9 @@
               onCloseMobile();
               onOpenTagManager();
             }}
-            class="flex h-6 w-6 lg:h-4 lg:w-4 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground cursor-pointer"
+            class="flex h-6 w-6 lg:h-5 lg:w-5 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
           >
-            <Plus class="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+            <Plus class="h-3.5 w-3.5" />
           </button>
         </div>
 

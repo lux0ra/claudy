@@ -146,9 +146,9 @@
   });
 </script>
 
-<div class="space-y-5">
-  <div class="space-y-0.5">
-    <h1 class="text-lg font-semibold tracking-tight">{t('settings.title')}</h1>
+<div class="space-y-6">
+  <div class="space-y-1">
+    <h1 class="text-2xl page-title text-foreground">{t('settings.title')}</h1>
     <p class="text-xs text-muted-foreground">
       {isAdmin ? t('settings.adminSubtitle') : t('settings.userSubtitle')}
     </p>

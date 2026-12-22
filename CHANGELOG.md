@@ -2,6 +2,14 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.7.6] — 2026-12-23
+
+### Changed
+- **Geist Sans Typography:** Embedded local Geist Sans 1.400 Variable WOFF2 (`web/src/assets/fonts/geist.woff2`, 58 512 bytes, with SIL OFL 1.1 license notice `geist-OFL.txt`) bundled via Vite into `/assets/` across the entire interface without external CDNs; kept monospace strictly for code and technical values rather than ordinary filenames.
+- **Typographic Hierarchy, OLED Palette & Motion:** Introduced landing-inspired `.page-title`, `.section-eyebrow`, `.kpi-value`, borderless `.glass-header` (top navbar and mobile bottom bar without divider borders), refined OLED dark tokens (`data-oled="1"`, `#000000` background, `#090909` panels, `#161616` card border), thin custom scrollbars, `2px` keyboard focus ring (`outline-offset: 2px`), and subtle `160ms` menu/dialog/toast entrance motion respecting `prefers-reduced-motion`.
+- **Sidebar & File Manager:** Moved the desktop Sidebar collapse button directly into `FileSidebar` to the right of the Library heading, displayed the open button to the left of the File Manager title when collapsed, removed the freed overline row above the title, grouped section heading with file count badge so they never wrap separately, improved secondary `+` button contrast, and localized the desktop Folders root breadcrumb.
+- **Public Viewers & Headings:** Applied borderless `.glass-header` and clean non-monospace filename typography to `Viewer` and `ShareViewer`, and updated page title typography in `Analytics` and `Settings`.
+
 ## [2.7.5] — 2026-12-22
 
 ### Added
