@@ -21,12 +21,14 @@
     ListTree,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
+  import LanguageToggle from './LanguageToggle.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { api, type FileItem } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
-  import { copyToClipboard, formatBytes, formatDate, formatDuration, formatRetention } from '../lib/utils';
+  import { copyToClipboard, formatDuration } from '../lib/utils';
+  import { formatBytes, formatDate, formatRetention, t, tp, translateError } from '../lib/i18n/index.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -74,7 +76,7 @@
         highlightedLines = html.split('\n');
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : 'File not found';
+      error = translateError(e, 'viewer.fileNotFoundDesc');
     } finally {
       loading = false;
     }
@@ -145,10 +147,10 @@
           >
             {#if copiedView}
               <Check class="h-3.5 w-3.5 text-emerald-500" />
-              <span>Copied</span>
+              <span>{t('common.copied')}</span>
             {:else}
               <Copy class="h-3.5 w-3.5 text-muted-foreground" />
-              <span class="hidden sm:inline">Copy Link</span>
+              <span class="hidden sm:inline">{t('common.copyLink')}</span>
             {/if}
           </button>
 
@@ -156,7 +158,8 @@
             <button
               type="button"
               onclick={enterFullscreen}
-              title="Fullscreen"
+              title={t('viewer.fullscreen')}
+              aria-label={t('viewer.fullscreen')}
               class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
             >
               <Maximize2 class="h-3.5 w-3.5" />
@@ -169,9 +172,10 @@
             class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
           >
             <Download class="h-3.5 w-3.5" />
-            <span class="hidden sm:inline">Download</span>
+            <span class="hidden sm:inline">{t('common.download')}</span>
           </a>
         {/if}
+        <LanguageToggle />
         <ThemeToggle />
       </div>
     </div>
@@ -183,9 +187,9 @@
     {:else if error || !file}
       <div class="my-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-card p-8 text-center">
         <FileWarning class="h-8 w-8 text-muted-foreground" />
-        <h1 class="text-base font-medium">File not found</h1>
+        <h1 class="text-base font-medium">{t('viewer.fileNotFound')}</h1>
         <p class="text-xs text-muted-foreground">
-          {error || 'This file may have expired or been removed.'}
+          {error || t('viewer.fileNotFoundDesc')}
         </p>
       </div>
     {:else}
@@ -234,7 +238,7 @@
                     }`}
                   >
                     <BookOpen class="h-3.5 w-3.5" />
-                    <span>Preview</span>
+                    <span>{t('viewer.preview')}</span>
                   </button>
                   <button
                     type="button"
@@ -244,7 +248,7 @@
                     }`}
                   >
                     <Code2 class="h-3.5 w-3.5" />
-                    <span>Source</span>
+                    <span>{t('viewer.source')}</span>
                   </button>
                 </div>
 
@@ -257,7 +261,7 @@
                     }`}
                   >
                     <ListTree class="h-3.5 w-3.5" />
-                    <span>Contents ({mdRendered.toc.length})</span>
+                    <span>{t('viewer.contents', { count: mdRendered.toc.length })}</span>
                   </button>
                 {/if}
               </div>
@@ -272,7 +276,7 @@
                     }`}
                   >
                     <WrapText class="h-3 w-3" />
-                    <span>Wrap</span>
+                    <span>{t('viewer.wrap')}</span>
                   </button>
                 {/if}
                 <button
@@ -282,10 +286,10 @@
                 >
                   {#if copiedText}
                     <Check class="h-3 w-3 text-emerald-500" />
-                    <span>Copied source</span>
+                    <span>{t('viewer.copiedSource')}</span>
                   {:else}
                     <Copy class="h-3 w-3 text-muted-foreground" />
-                    <span>Copy source</span>
+                    <span>{t('viewer.copySource')}</span>
                   {/if}
                 </button>
               </div>
@@ -297,7 +301,7 @@
                   <aside class="lg:w-60 shrink-0 border-b lg:border-b-0 lg:border-r border-border bg-muted/20 p-4">
                     <div class="lg:sticky lg:top-18 space-y-1">
                       <p class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        On this page
+                        {t('viewer.onThisPage')}
                       </p>
                       <nav class="space-y-1 max-h-[65vh] overflow-y-auto pr-1">
                         {#each mdRendered.toc as item}
@@ -349,7 +353,7 @@
                 <FileCode2 class="h-3.5 w-3.5" />
                 <span>{file.language || 'plaintext'}</span>
                 <span>&middot;</span>
-                <span>{highlightedLines.length} lines</span>
+                <span>{tp('plural.line', highlightedLines.length)}</span>
               </div>
               <div class="flex items-center gap-1.5">
                 <button
@@ -360,7 +364,7 @@
                   }`}
                 >
                   <WrapText class="h-3 w-3" />
-                  <span>Wrap</span>
+                  <span>{t('viewer.wrap')}</span>
                 </button>
                 <button
                   type="button"
@@ -369,10 +373,10 @@
                 >
                   {#if copiedText}
                     <Check class="h-3 w-3 text-emerald-500" />
-                    <span>Copied</span>
+                    <span>{t('common.copied')}</span>
                   {:else}
                     <Copy class="h-3 w-3 text-muted-foreground" />
-                    <span>Copy code</span>
+                    <span>{t('viewer.copyCode')}</span>
                   {/if}
                 </button>
               </div>
@@ -418,7 +422,7 @@
                   class="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-background px-4 text-xs font-medium text-foreground hover:bg-accent"
                 >
                   <ExternalLink class="h-3.5 w-3.5" />
-                  <span>Open PDF</span>
+                  <span>{t('viewer.openPdf')}</span>
                 </a>
               {/if}
               <a
@@ -427,7 +431,7 @@
                 class="inline-flex h-9 items-center gap-2 rounded-md bg-foreground px-4 text-xs font-medium text-background hover:opacity-90"
               >
                 <Download class="h-3.5 w-3.5" />
-                <span>Download original file</span>
+                <span>{t('viewer.downloadOriginal')}</span>
               </a>
             </div>
           </div>
@@ -466,10 +470,10 @@
             >
               {#if copiedRaw}
                 <Check class="h-3 w-3 text-emerald-500" />
-                <span>Direct URL copied</span>
+                <span>{t('viewer.directUrlCopied')}</span>
               {:else}
                 <Copy class="h-3 w-3 text-muted-foreground" />
-                <span>Copy Direct URL</span>
+                <span>{t('viewer.copyDirectUrl')}</span>
               {/if}
             </button>
             <a
@@ -478,7 +482,7 @@
               rel="noopener noreferrer"
               class="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent"
             >
-              <span>Raw</span>
+              <span>{t('viewer.raw')}</span>
               <ExternalLink class="h-3 w-3 text-muted-foreground" />
             </a>
           </div>

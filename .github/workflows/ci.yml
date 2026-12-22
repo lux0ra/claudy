@@ -29,6 +29,7 @@ jobs:
         working-directory: web
         run: |
           npm ci
+          npm run i18n:check
           npm test
           npm run check
           npm run build

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type AdminStats, type DetailedUserAnalytics, type UserProfile } from '../lib/api';
+  import { t, translateError } from '../lib/i18n/index.svelte';
   import ServerAnalyticsTab from './analytics/ServerAnalyticsTab.svelte';
   import UsersAnalyticsTab from './analytics/UsersAnalyticsTab.svelte';
   import PersonalAnalyticsView from './analytics/PersonalAnalyticsView.svelte';
@@ -22,11 +23,11 @@
   } = $props();
 
   const isAdmin = $derived(!currentUser || currentUser.role === 'admin');
-  const tabs: Array<{ id: AnalyticsTabId; label: string }> = [
-    { id: 'server', label: 'Server' },
-    { id: 'users', label: 'Users' },
-    { id: 'personal', label: 'Personal' },
-  ];
+  const tabs = $derived<Array<{ id: AnalyticsTabId; label: string }>>([
+    { id: 'server', label: t('analytics.tab.server') },
+    { id: 'users', label: t('analytics.tab.users') },
+    { id: 'personal', label: t('analytics.tab.personal') },
+  ]);
 
   function resolveInitialTab(): AnalyticsTabId {
     if (!isAdmin) return 'personal';
@@ -51,7 +52,7 @@
       const res = await api.analytics('24h', 'personal');
       personalData = res.personal ?? null;
     } catch (e) {
-      personalError = e instanceof Error ? e.message : 'Failed to load personal analytics';
+      personalError = translateError(e);
     } finally {
       personalLoading = false;
     }
@@ -83,16 +84,16 @@
 
 <div class="space-y-5">
   <div class="space-y-0.5">
-    <h1 class="text-lg font-semibold tracking-tight">{isAdmin ? 'Analytics' : 'Personal Analytics'}</h1>
+    <h1 class="text-lg font-semibold tracking-tight">{isAdmin ? t('analytics.title') : t('analytics.personalTitle')}</h1>
     <p class="text-xs text-muted-foreground">
-      {isAdmin ? 'Server telemetry, user storage breakdown, and personal activity' : 'Storage usage, quota, and file activity for your account'}
+      {isAdmin ? t('analytics.adminSubtitle') : t('analytics.userSubtitle')}
     </p>
   </div>
 
   {#if isAdmin}
     <!-- Lightweight borderless horizontal tabs directly on page background -->
     <nav
-      aria-label="Analytics sections"
+      aria-label={t('analytics.navAria')}
       class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
     >
       {#each tabs as tab (tab.id)}
@@ -136,7 +137,7 @@
       {:else if personalError && !personalData}
         <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center text-xs space-y-2">
           <p class="text-destructive">{personalError}</p>
-          <button type="button" onclick={loadPersonal} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Retry</button>
+          <button type="button" onclick={loadPersonal} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.retry')}</button>
         </div>
       {:else if personalData}
         <PersonalAnalyticsView data={personalData} />

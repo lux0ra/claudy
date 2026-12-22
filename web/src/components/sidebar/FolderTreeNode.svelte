@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChevronRight, Folder, FolderOpen, MoreHorizontal } from 'lucide-svelte';
   import type { FolderItem } from '../../lib/api';
+  import { t } from '../../lib/i18n/index.svelte';
   import Self from './FolderTreeNode.svelte';
 
   let {
@@ -93,7 +94,7 @@
     {#if hasChildren}
       <button
         type="button"
-        aria-label={isExpanded ? 'Collapse folder' : 'Expand folder'}
+        aria-label={isExpanded ? t('nav.collapseFolder') : t('nav.expandFolder')}
         onclick={(e) => {
           e.stopPropagation();
           onToggleExpand(folder.id, !!sharedPerm);
@@ -123,11 +124,11 @@
     </button>
 
     {#if sharedPerm === 'view'}
-      <span class="shrink-0 text-[11px] lg:text-[10px] text-muted-foreground/60">View</span>
+      <span class="shrink-0 text-[11px] lg:text-[10px] text-muted-foreground/60">{t('nav.viewPerm')}</span>
     {:else if canWrite}
       <button
         type="button"
-        aria-label={`Folder actions for ${folder.name}`}
+        aria-label={t('nav.folderActions', { name: folder.name })}
         onclick={(e) => {
           e.stopPropagation();
           onOpenContextMenu(e, folder, sharedPerm);

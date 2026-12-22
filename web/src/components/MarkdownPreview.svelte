@@ -1,6 +1,7 @@
 <script lang="ts">
   import { copyToClipboard } from '../lib/utils';
   import type { MathBlock } from '../lib/markdown';
+  import { t } from '../lib/i18n/index.svelte';
 
   let {
     html,
@@ -40,9 +41,9 @@
       if (Number.isNaN(idx) || idx < 0 || idx >= codeBlocks.length) return;
       const ok = await copyToClipboard(codeBlocks[idx]);
       if (ok) {
-        btn.textContent = 'Copied';
+        btn.textContent = t('md.copied');
         setTimeout(() => {
-          btn.textContent = 'Copy';
+          btn.textContent = t('md.copy');
         }, 1500);
       }
     };
@@ -81,7 +82,7 @@
             output: 'html',
           });
         } catch (err) {
-          slot.textContent = `Math syntax error: ${err instanceof Error ? err.message : 'invalid expression'}`;
+          slot.textContent = t('md.mathError', { msg: err instanceof Error ? err.message : 'invalid expression' });
           slot.classList.add('md-error');
         }
       }
@@ -130,7 +131,7 @@
           slot.classList.remove('md-error');
         } catch (err) {
           if (cancelled) return;
-          slot.textContent = `Mermaid syntax error: ${err instanceof Error ? err.message : 'invalid diagram'}`;
+          slot.textContent = t('md.mermaidError', { msg: err instanceof Error ? err.message : 'invalid diagram' });
           slot.classList.add('md-error');
         }
       }
@@ -144,7 +145,7 @@
 
 {#if truncated}
   <div class="mb-4 rounded-md border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-    Document exceeds 300 KB — preview truncated for browser responsiveness. Switch to Source or download the original file to view the full document.
+    {t('md.truncated')}
   </div>
 {/if}
 

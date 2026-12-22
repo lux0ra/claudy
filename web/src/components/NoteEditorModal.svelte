@@ -20,6 +20,7 @@
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { api, type FileItem } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
+  import { t, tp, translateError } from '../lib/i18n/index.svelte';
 
   const DRAFT_KEY = 'claudy-note-draft';
 
@@ -234,9 +235,9 @@
       const { promise } = api.uploadSmart(img, { retentionDays });
       const uploaded = await promise;
       insertSnippet(`![${uploaded.original_name}](${uploaded.url})`);
-      onToast('Image uploaded & inserted');
+      onToast(t('common.copied'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Image upload failed', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       uploadingImg = false;
     }
@@ -280,7 +281,7 @@
       localStorage.removeItem(DRAFT_KEY);
       onCreated(created);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed creating note', 'err');
+      onToast(translateError(err, 'note.saveFailed'), 'err');
     } finally {
       saving = false;
     }
@@ -303,16 +304,16 @@
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-border px-4 py-3">
       <div class="flex items-center gap-2.5">
-        <h2 id="note-modal-title" class="text-sm font-semibold">{isMarkdown ? 'Markdown Document' : 'Text / Code Note'}</h2>
+        <h2 id="note-modal-title" class="text-sm font-semibold">{isMarkdown ? t('note.markdownTitle') : t('note.textTitle')}</h2>
         {#if draftRestored}
-          <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">Draft restored</span>
-          <button type="button" onclick={clearDraft} class="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer">Clear</button>
+          <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{t('note.draftRestored')}</span>
+          <button type="button" onclick={clearDraft} class="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer">{t('common.clear')}</button>
         {/if}
         {#if uploadingImg}
-          <span class="text-[11px] text-muted-foreground animate-pulse">Uploading image...</span>
+          <span class="text-[11px] text-muted-foreground animate-pulse">{t('note.uploadingImage')}</span>
         {/if}
       </div>
-      <button type="button" onclick={onClose} aria-label="Close" class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+      <button type="button" onclick={onClose} aria-label={t('common.close')} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
         <X class="h-4 w-4" />
       </button>
     </div>
@@ -326,7 +327,7 @@
             type="text"
             bind:value={title}
             oninput={scheduleDraftSave}
-            placeholder={isMarkdown ? 'Title (e.g. notes.md)' : 'Title (e.g. snippet.go)'}
+            placeholder={isMarkdown ? t('note.titleMdPlaceholder') : t('note.titleTextPlaceholder')}
             class="h-8 flex-1 min-w-[160px] max-w-xs rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
           <select
@@ -354,11 +355,11 @@
             <option value="css">CSS</option>
           </select>
           <select bind:value={retentionDays} class="h-8 rounded-md border border-border bg-background px-2 text-xs">
-            <option value={1}>24h</option>
-            <option value={7}>7d</option>
-            <option value={30}>30d</option>
-            <option value={90}>90d</option>
-            <option value={0}>Never</option>
+            <option value={1}>{t('time.hours24')}</option>
+            <option value={7}>{t('time.days7')}</option>
+            <option value={30}>{t('time.days30')}</option>
+            <option value={90}>{t('time.days90')}</option>
+            <option value={0}>{t('time.permanent')}</option>
           </select>
         </div>
 
@@ -371,7 +372,7 @@
                 mode === 'edit' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Pencil class="h-3 w-3" /> Edit
+              <Pencil class="h-3 w-3" /> {t('note.modeEdit')}
             </button>
             <button
               type="button"
@@ -380,7 +381,7 @@
                 mode === 'split' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Columns2 class="h-3 w-3" /> Split
+              <Columns2 class="h-3 w-3" /> {t('note.modeSplit')}
             </button>
             <button
               type="button"
@@ -389,7 +390,7 @@
                 mode === 'preview' ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Eye class="h-3 w-3" /> Preview
+              <Eye class="h-3 w-3" /> {t('note.modePreview')}
             </button>
           </div>
         {/if}
@@ -398,20 +399,20 @@
       <!-- Compact Markdown Formatting Toolbar -->
       {#if isMarkdown && mode !== 'preview'}
         <div class="flex flex-wrap items-center gap-0.5 border-b border-border bg-background px-3 py-1.5 text-muted-foreground">
-          <button type="button" title="Heading" onclick={() => insertAtLineStart('## ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Heading2 class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Bold (Cmd/Ctrl+B)" onclick={() => wrapSelection('**', '**', 'bold')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Bold class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Italic (Cmd/Ctrl+I)" onclick={() => wrapSelection('*', '*', 'italic')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Italic class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Strikethrough" onclick={() => wrapSelection('~~', '~~', 'text')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Strikethrough class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolHeading')} onclick={() => insertAtLineStart('## ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Heading2 class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolBold')} onclick={() => wrapSelection('**', '**', 'bold')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Bold class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolItalic')} onclick={() => wrapSelection('*', '*', 'italic')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Italic class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolStrike')} onclick={() => wrapSelection('~~', '~~', 'text')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Strikethrough class="h-3.5 w-3.5" /></button>
           <span class="mx-1 h-4 w-px bg-border"></span>
-          <button type="button" title="Inline Code (Cmd/Ctrl+E)" onclick={() => wrapSelection('`', '`', 'code')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Code class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Code Block" onclick={() => insertSnippet('\n```go\n\n```\n')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Code2 class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Link (Cmd/Ctrl+K)" onclick={() => wrapSelection('[', '](https://)', 'link')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Link class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolCode')} onclick={() => wrapSelection('`', '`', 'code')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Code class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolCodeBlock')} onclick={() => insertSnippet('\n```go\n\n```\n')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Code2 class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolLink')} onclick={() => wrapSelection('[', '](https://)', 'link')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Link class="h-3.5 w-3.5" /></button>
           <span class="mx-1 h-4 w-px bg-border"></span>
-          <button type="button" title="List" onclick={() => insertAtLineStart('- ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><List class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Task Checkbox" onclick={() => insertAtLineStart('- [ ] ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><CheckSquare class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Quote" onclick={() => insertAtLineStart('> ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Quote class="h-3.5 w-3.5" /></button>
-          <button type="button" title="Table" onclick={() => insertSnippet('\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Table class="h-3.5 w-3.5" /></button>
-          <span class="ml-auto hidden sm:inline text-[11px] font-mono">Paste image with Cmd/Ctrl+V</span>
+          <button type="button" title={t('note.toolList')} onclick={() => insertAtLineStart('- ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><List class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolTask')} onclick={() => insertAtLineStart('- [ ] ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><CheckSquare class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolQuote')} onclick={() => insertAtLineStart('> ')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Quote class="h-3.5 w-3.5" /></button>
+          <button type="button" title={t('note.toolTable')} onclick={() => insertSnippet('\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n')} class="rounded p-1.5 hover:bg-accent hover:text-foreground cursor-pointer"><Table class="h-3.5 w-3.5" /></button>
+          <span class="ml-auto hidden sm:inline text-[11px] font-mono">{t('note.pasteHint')}</span>
         </div>
       {/if}
 
@@ -425,7 +426,7 @@
             onkeydown={handleKeydown}
             onpaste={handlePaste}
             required
-            placeholder={isMarkdown ? '# Heading\n\nWrite GitHub Flavored Markdown here...' : 'Paste text or source code...'}
+            placeholder={isMarkdown ? t('note.placeholderMd') : t('note.placeholderText')}
             class="h-full min-h-[120px] sm:min-h-[300px] w-full resize-none bg-background p-4 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
           ></textarea>
         {/if}
@@ -441,7 +442,7 @@
                 truncated={preview.truncated}
               />
             {:else}
-              <p class="text-xs text-muted-foreground">Live Markdown preview will appear here...</p>
+              <p class="text-xs text-muted-foreground">{t('note.previewPlaceholder')}</p>
             {/if}
           </div>
         {/if}
@@ -452,21 +453,21 @@
         <div class="flex items-center gap-3 text-muted-foreground">
           <label class="inline-flex items-center gap-1.5 text-foreground cursor-pointer">
             <input type="checkbox" bind:checked={pinned} class="accent-foreground" />
-            <span>Pin</span>
+            <span>{t('files.pin')}</span>
           </label>
-          <span class="font-mono text-[11px]">{lineCount} lines &middot; {charCount} chars</span>
+          <span class="font-mono text-[11px]">{tp('plural.line', lineCount)} &middot; {tp('plural.char', charCount)}</span>
         </div>
 
         <div class="flex items-center gap-2">
           <button type="button" onclick={onClose} class="h-8 rounded-md border border-border bg-background px-3 hover:bg-accent cursor-pointer">
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="submit"
             disabled={saving || uploadingImg}
             class="h-8 rounded-md bg-foreground px-3.5 font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {saving ? 'Saving...' : 'Publish & Copy Link'}
+            {saving ? t('common.saving') : t('note.publishCopy')}
           </button>
         </div>
       </div>

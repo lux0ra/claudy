@@ -14,7 +14,7 @@
     X,
   } from 'lucide-svelte';
   import type { AdminStats, FolderItem, FolderShareItem, TagItem, UserProfile } from '../../lib/api';
-  import { formatBytes } from '../../lib/utils';
+  import { formatBytes, t } from '../../lib/i18n/index.svelte';
   import FolderTreeNode from './FolderTreeNode.svelte';
 
   export type SidebarSection = 'all' | 'recent' | 'folders' | 'favorites' | 'trash';
@@ -172,7 +172,7 @@
     <div class="flex-1 overflow-y-auto no-scrollbar space-y-5 pr-1">
       <!-- Library -->
       <div class="space-y-1 lg:space-y-0.5">
-        <div class="px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">Library</div>
+        <div class="px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">{t('nav.library')}</div>
 
         <button
           type="button"
@@ -183,7 +183,7 @@
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
             <FileIcon class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={section === 'all' && !selectedTagId ? 2.1 : 1.75} />
-            <span class="truncate">All files</span>
+            <span class="truncate">{t('nav.allFiles')}</span>
           </span>
           {#if stats}
             <span class="font-mono text-xs lg:text-[11px] text-muted-foreground/65">{totalCount}</span>
@@ -199,7 +199,7 @@
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
             <Star class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={section === 'favorites' ? 2.1 : 1.75} />
-            <span class="truncate">Favorites</span>
+            <span class="truncate">{t('nav.favorites')}</span>
           </span>
           {#if favoritesCount > 0}
             <span class="font-mono text-xs lg:text-[11px] text-muted-foreground/65">{favoritesCount}</span>
@@ -215,7 +215,7 @@
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
             <Clock class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={section === 'recent' ? 2.1 : 1.75} />
-            <span class="truncate">Recent</span>
+            <span class="truncate">{t('nav.recent')}</span>
           </span>
         </button>
 
@@ -228,7 +228,7 @@
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
             <Trash2 class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={section === 'trash' ? 2.1 : 1.75} />
-            <span class="truncate">Trash</span>
+            <span class="truncate">{t('nav.trash')}</span>
           </span>
           {#if trashCount > 0}
             <span class="font-mono text-xs lg:text-[11px] text-muted-foreground/65">{trashCount}</span>
@@ -262,12 +262,12 @@
               section === 'folders' && currentFolderId === '' ? 'text-foreground' : ''
             }`}
           >
-            Folders
+            {t('nav.folders')}
           </button>
           <button
             type="button"
-            title="New folder"
-            aria-label="New folder"
+            title={t('nav.newFolder')}
+            aria-label={t('nav.newFolder')}
             onclick={() => onCreateFolder('')}
             class="flex h-6 w-6 lg:h-4 lg:w-4 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground cursor-pointer"
           >
@@ -276,7 +276,7 @@
         </div>
 
         {#if rootFolders.length > 0}
-          <div role="tree" aria-label="Folders">
+          <div role="tree" aria-label={t('nav.folders')}>
             {#each rootFolders as folder (folder.id)}
               <FolderTreeNode
                 {folder}
@@ -304,7 +304,7 @@
             class="flex w-full items-center gap-2.5 lg:gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-xs text-muted-foreground/60 hover:text-foreground transition-colors cursor-pointer"
           >
             <FolderPlus class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>New folder</span>
+            <span>{t('nav.newFolder')}</span>
           </button>
         {/if}
       </div>
@@ -312,8 +312,8 @@
       <!-- Shared with me (only shown when Multi-user is enabled and folders are shared) -->
       {#if multiUserEnabled && sharedFolders.length > 0}
         <div class="space-y-1 lg:space-y-0.5">
-          <div class="px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">Shared with me</div>
-          <div role="tree" aria-label="Shared folders">
+          <div class="px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">{t('nav.sharedWithMe')}</div>
+          <div role="tree" aria-label={t('nav.sharedWithMe')}>
             {#each sharedFolders as sf (sf.folder_id)}
               <FolderTreeNode
                 folder={asFolderItem(sf)}
@@ -341,11 +341,11 @@
       <!-- Tags -->
       <div class="space-y-1 lg:space-y-0.5">
         <div class="flex items-center justify-between px-1.5 pb-1 text-xs lg:text-[11px] font-medium text-muted-foreground/65 select-none">
-          <span>Tags</span>
+          <span>{t('nav.tags')}</span>
           <button
             type="button"
-            title="Manage tags"
-            aria-label="Manage tags"
+            title={t('nav.manageTags')}
+            aria-label={t('nav.manageTags')}
             onclick={() => {
               onCloseMobile();
               onOpenTagManager();
@@ -385,7 +385,7 @@
             class="flex w-full items-center gap-2.5 lg:gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-xs text-muted-foreground/60 hover:text-foreground transition-colors cursor-pointer"
           >
             <Tag class="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>Add tag</span>
+            <span>{t('common.add')}</span>
           </button>
         {/if}
       </div>
@@ -402,7 +402,7 @@
           <div class="flex items-center justify-between gap-1">
             <span class="inline-flex items-center gap-1.5 text-muted-foreground/80">
               <HardDrive class="h-3.5 w-3.5 lg:h-3 lg:w-3 shrink-0" />
-              <span>{hasQuota ? 'Quota' : 'Storage'}</span>
+              <span>{hasQuota ? t('analytics.colQuota') : t('nav.storageLabel')}</span>
             </span>
             <span class="font-mono text-[11px] lg:text-[10px] text-foreground">
               {formatBytes(p.quota_used_bytes)}{#if hasQuota} / {formatBytes(p.quota_bytes)}{/if}
@@ -413,11 +413,11 @@
               <div class={`h-full rounded-full transition-all ${qPct >= 90 ? 'bg-destructive' : 'bg-foreground/80'}`} style={`width: ${qPct}%`}></div>
             </div>
             <div class="text-[11px] lg:text-[10px] text-muted-foreground/70 font-mono">
-              {formatBytes(p.quota_remaining_bytes)} available
+              {t('analytics.remaining', { size: formatBytes(p.quota_remaining_bytes) })}
             </div>
           {:else}
             <div class="text-[11px] lg:text-[10px] text-muted-foreground/70">
-              {multiUserEnabled || currentUser?.role === 'user' ? 'Unlimited account quota' : `${formatBytes(stats.storage.local_physical_bytes)} / ${formatBytes(stats.storage.local_limit_bytes)} disk`}
+              {multiUserEnabled || currentUser?.role === 'user' ? t('analytics.unlimitedQuota') : `${formatBytes(stats.storage.local_physical_bytes)} / ${formatBytes(stats.storage.local_limit_bytes)}`}
             </div>
             {#if !multiUserEnabled && stats.storage.local_limit_bytes > 0}
               <div class="h-1.5 lg:h-1 w-full overflow-hidden rounded-full bg-foreground/10">
@@ -433,7 +433,7 @@
 
 <!-- Desktop Sidebar: flat on page background, zero borders/shadows/fills -->
 <aside
-  aria-label="File navigation"
+  aria-label={t('nav.toggleSidebar')}
   class="hidden lg:block w-52 shrink-0 sticky top-[68px] h-[calc(100vh-5.5rem)]"
 >
   {@render navBody()}
@@ -448,14 +448,14 @@
       class="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
     ></div>
     <aside
-      aria-label="File navigation"
+      aria-label={t('nav.toggleSidebar')}
       class="relative z-10 flex h-full w-72 max-w-[86vw] flex-col bg-background px-4 py-5 shadow-xl"
     >
       <div class="mb-4 flex items-center justify-between px-1.5">
-        <span class="text-sm font-semibold text-foreground">Navigation</span>
+        <span class="text-sm font-semibold text-foreground">{t('nav.library')}</span>
         <button
           type="button"
-          aria-label="Close navigation"
+          aria-label={t('common.close')}
           onclick={onCloseMobile}
           class="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
         >
@@ -488,7 +488,7 @@
       }}
       class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer"
     >
-      <FolderPlus class="h-3.5 w-3.5 text-muted-foreground" /> New subfolder
+      <FolderPlus class="h-3.5 w-3.5 text-muted-foreground" /> {t('nav.newSubfolder')}
     </button>
     <button
       type="button"
@@ -498,7 +498,7 @@
       }}
       class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer"
     >
-      <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> Rename
+      <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> {t('common.rename')}
     </button>
     {#if !m.sharedPerm}
       <button
@@ -509,7 +509,7 @@
         }}
         class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer"
       >
-        <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> Share &amp; access
+        <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.shareAccess')}
       </button>
       <button
         type="button"
@@ -519,7 +519,7 @@
         }}
         class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer"
       >
-        <FolderInput class="h-3.5 w-3.5 text-muted-foreground" /> Move to...
+        <FolderInput class="h-3.5 w-3.5 text-muted-foreground" /> {t('common.moveTo')}
       </button>
       <div class="my-1 h-px bg-border"></div>
       <button
@@ -530,7 +530,7 @@
         }}
         class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 cursor-pointer"
       >
-        <Trash2 class="h-3.5 w-3.5" /> {trashEnabled ? 'Move to Trash' : 'Delete permanently'}
+        <Trash2 class="h-3.5 w-3.5" /> {trashEnabled ? t('files.moveToTrash') : t('common.deletePermanent')}
       </button>
     {/if}
   </div>

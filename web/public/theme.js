@@ -24,4 +24,21 @@
 
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', themeColor);
+
+  try {
+    var pref = localStorage.getItem('claudy-locale');
+    var lang = 'en';
+    if (pref === 'ru' || pref === 'en') {
+      lang = pref;
+    } else if (navigator.languages && navigator.languages.length) {
+      for (var i = 0; i < navigator.languages.length; i++) {
+        var l = String(navigator.languages[i] || '').toLowerCase();
+        if (l === 'ru' || l.indexOf('ru-') === 0) { lang = 'ru'; break; }
+        if (l === 'en' || l.indexOf('en-') === 0) { lang = 'en'; break; }
+      }
+    } else if (navigator.language && String(navigator.language).toLowerCase().indexOf('ru') === 0) {
+      lang = 'ru';
+    }
+    root.lang = lang;
+  } catch (_) {}
 })();

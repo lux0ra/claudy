@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Sun, Moon } from 'lucide-svelte';
   import { APPEARANCE_EVENT, ensureSystemThemeSync, setThemeMode } from '../lib/appearance';
+  import { t } from '../lib/i18n/index.svelte';
 
   let dark = $state(document.documentElement.classList.contains('dark'));
 
@@ -22,8 +23,8 @@
 <button
   type="button"
   onclick={toggle}
-  title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-  aria-label="Toggle theme"
+  title={dark ? t('theme.toLight') : t('theme.toDark')}
+  aria-label={t('theme.toggle')}
   class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
 >
   {#if dark}

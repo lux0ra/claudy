@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { Database } from 'lucide-svelte';
   import { api, type BackupInfo } from '../../lib/api';
-  import { formatBytes, formatDate } from '../../lib/utils';
+  import { formatBytes, formatDate, t, translateError } from '../../lib/i18n/index.svelte';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
 
@@ -18,7 +18,7 @@
       lastLocalBackup = bRes.last_local_at || '';
       lastCloudBackup = bRes.last_cloud_at || '';
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to load backups', 'err');
+      onToast(translateError(e), 'err');
     }
   }
 
@@ -29,9 +29,9 @@
     try {
       await api.createBackup();
       await load();
-      onToast('SQLite backup created & verified');
+      onToast(t('backups.created'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Backup failed', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       creatingBackup = false;
     }
@@ -42,7 +42,7 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2 text-xs font-medium">
       <Database class="h-4 w-4 text-muted-foreground" />
-      <span>SQLite Metadata Backups</span>
+      <span>{t('backups.title')}</span>
     </div>
     <button
       type="button"
@@ -50,21 +50,21 @@
       disabled={creatingBackup}
       class="inline-flex h-8 sm:h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent disabled:opacity-50 cursor-pointer"
     >
-      {creatingBackup ? 'Backing up...' : 'Backup now'}
+      {creatingBackup ? t('backups.backingUp') : t('backups.backupNow')}
     </button>
   </div>
   <p class="text-[11px] text-muted-foreground leading-relaxed">
-    Daily verified snapshots via <code class="font-mono text-foreground">VACUUM INTO</code> (keeps last 7 copies).
-    <strong class="font-medium text-foreground">Metadata only:</strong> includes SQLite records (files, folders, tags, users, settings, share links), not the physical uploaded file contents on disk or cloud storage.
+    {t('backups.descPrefix')} <code class="font-mono text-foreground">VACUUM INTO</code> {t('backups.descKeep')}
+    <strong class="font-medium text-foreground">{t('backups.metaOnly')}</strong> {t('backups.metaOnlyDesc')}
   </p>
   <div class="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
-    <span>Local: {lastLocalBackup ? formatDate(lastLocalBackup) : 'Never'}</span>
-    <span>Cloud: {lastCloudBackup ? formatDate(lastCloudBackup) : 'Never'}</span>
+    <span>{t('backups.local', { date: lastLocalBackup ? formatDate(lastLocalBackup) : t('common.never') })}</span>
+    <span>{t('backups.cloud', { date: lastCloudBackup ? formatDate(lastCloudBackup) : t('common.never') })}</span>
   </div>
 
   <div class="divide-y divide-border rounded-md border border-border inset-surface">
     {#if backups.length === 0}
-      <p class="p-3 text-xs text-muted-foreground">No backups created yet.</p>
+      <p class="p-3 text-xs text-muted-foreground">{t('backups.empty')}</p>
     {:else}
       {#each backups as b}
         <div class="flex flex-wrap items-center justify-between gap-1 px-3 py-2 text-xs">

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { Clock, Shield, Trash2 } from 'lucide-svelte';
   import { api, type AdminStats, type TrashSettings } from '../../lib/api';
-  import { formatBytes } from '../../lib/utils';
+  import { formatBytes, t, translateError } from '../../lib/i18n/index.svelte';
 
   let {
     stats = null,
@@ -19,7 +19,7 @@
     try {
       trashCfg = await api.getTrashSettings();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to load policies', 'err');
+      onToast(translateError(e), 'err');
     }
   }
 
@@ -29,9 +29,9 @@
     savingTrash = true;
     try {
       trashCfg = await api.updateTrashSettings(payload);
-      onToast('Trash policy updated');
+      onToast(t('policies.updated'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save trash policy', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       savingTrash = false;
     }
@@ -45,7 +45,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 font-medium">
           <Trash2 class="h-4 w-4 text-muted-foreground" />
-          <span>Trash &amp; Soft Delete Policy</span>
+          <span>{t('policies.trashTitle')}</span>
         </div>
         <button
           type="button"
@@ -57,16 +57,16 @@
               : 'border-border bg-background text-muted-foreground hover:text-foreground'
           }`}
         >
-          {trashCfg.enabled ? 'Available' : 'Disabled'}
+          {trashCfg.enabled ? t('common.available') : t('common.disabled')}
         </button>
       </div>
       <p class="text-[11px] text-muted-foreground">
-        Controls whether accounts can use Trash. Disabling Trash does not automatically purge items already in Trash.
+        {t('policies.trashDesc')}
       </p>
       {#if trashCfg.enabled}
         <div class="flex flex-wrap items-center gap-4 pt-1">
           <div class="flex items-center gap-2">
-            <span class="text-muted-foreground">Default retention:</span>
+            <span class="text-muted-foreground">{t('policies.defaultRetention')}</span>
             <div class="inline-flex rounded-md border border-border bg-background p-0.5">
               {#each [1, 7, 14, 30].filter((d) => d <= trashCfg!.max_retention_days) as d}
                 <button
@@ -79,14 +79,14 @@
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {d}d
+                  {t('time.daysShort', { count: d })}
                 </button>
               {/each}
             </div>
           </div>
 
           <div class="flex items-center gap-2">
-            <span class="text-muted-foreground">Max allowed:</span>
+            <span class="text-muted-foreground">{t('policies.maxAllowed')}</span>
             <div class="inline-flex rounded-md border border-border bg-background p-0.5">
               {#each [7, 14, 30, 60, 90] as d}
                 <button
@@ -99,7 +99,7 @@
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {d}d
+                  {t('time.daysShort', { count: d })}
                 </button>
               {/each}
             </div>
@@ -114,34 +114,33 @@
     <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
       <div class="flex items-center gap-2 font-medium">
         <Clock class="h-4 w-4 text-muted-foreground" />
-        <span>Default File Auto-Expiry</span>
+        <span>{t('policies.expiryTitle')}</span>
       </div>
       <p class="text-[11px] text-muted-foreground">
-        Configured via <code class="font-mono text-foreground">RETENTION_DAYS</code>. Unpinned uploads default to
-        <strong class="font-mono text-foreground">{stats.storage.retention_days} days</strong> unless overridden per upload; pinned files never auto-expire.
+        {t('policies.expiryDesc', { days: stats.storage.retention_days })}
       </p>
     </section>
 
     <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
       <div class="flex items-center gap-2 font-medium">
         <Shield class="h-4 w-4 text-muted-foreground" />
-        <span>Server Upload Limits</span>
+        <span>{t('policies.limitsTitle')}</span>
       </div>
       <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-[11px]">
         <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
-          <div class="text-muted-foreground">Max Image</div>
+          <div class="text-muted-foreground">{t('policies.maxImage')}</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_image_bytes)}</div>
         </div>
         <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
-          <div class="text-muted-foreground">Max Video</div>
+          <div class="text-muted-foreground">{t('policies.maxVideo')}</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_video_bytes)}</div>
         </div>
         <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
-          <div class="text-muted-foreground">Max File</div>
+          <div class="text-muted-foreground">{t('policies.maxFile')}</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.max_file_bytes)}</div>
         </div>
         <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface">
-          <div class="text-muted-foreground">Chunk Size</div>
+          <div class="text-muted-foreground">{t('policies.chunkSize')}</div>
           <div class="mt-0.5 font-mono font-medium text-foreground">{formatBytes(stats.storage.chunk_size_bytes)}</div>
         </div>
       </div>

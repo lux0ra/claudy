@@ -15,12 +15,13 @@
     Music,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
+  import LanguageToggle from './LanguageToggle.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { api, type FileItem, type PublicShareResponse } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
-  import { formatBytes, formatDate } from '../lib/utils';
+  import { formatBytes, formatDate, t, tp, translateError } from '../lib/i18n/index.svelte';
 
   let { key }: { key: string } = $props();
 
@@ -41,7 +42,7 @@
     try {
       data = await api.getPublicShare(key, folderId);
       if (data.locked) {
-        document.title = 'Protected Share — Claudy';
+        document.title = `${t('share.protectedTitle')} — Claudy`;
       } else if (data.target_type === 'file' && data.file) {
         document.title = `${data.file.original_name} — Claudy`;
         const f = data.file;
@@ -61,7 +62,7 @@
         document.title = `${data.folder.name} — Claudy`;
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Share link unavailable';
+      error = translateError(e, 'share.linkInvalid');
     } finally {
       loading = false;
     }
@@ -77,7 +78,7 @@
       password = '';
       await load();
     } catch (err) {
-      unlockError = err instanceof Error ? err.message : 'Incorrect password';
+      unlockError = translateError(err, 'share.incorrectPassword');
     } finally {
       unlocking = false;
     }
@@ -110,9 +111,10 @@
             class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90"
           >
             <Download class="h-3.5 w-3.5" />
-            <span>Download</span>
+            <span>{t('common.download')}</span>
           </a>
         {/if}
+        <LanguageToggle />
         <ThemeToggle />
       </div>
     </div>
@@ -124,8 +126,8 @@
     {:else if error || !data}
       <div class="my-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-card p-8 text-center">
         <FileWarning class="h-8 w-8 text-muted-foreground" />
-        <h1 class="text-base font-medium">Link unavailable</h1>
-        <p class="text-xs text-muted-foreground">{error || 'This share link is invalid or has expired.'}</p>
+        <h1 class="text-base font-medium">{t('share.linkUnavailable')}</h1>
+        <p class="text-xs text-muted-foreground">{error || t('share.linkInvalid')}</p>
       </div>
     {:else if data.locked}
       <div class="my-auto w-full max-w-xs rounded-xl border border-border bg-card p-6 shadow-xs space-y-4">
@@ -134,15 +136,15 @@
             <Lock class="h-4 w-4" />
           </div>
           <div>
-            <h1 class="text-sm font-semibold">Protected link</h1>
-            <p class="text-xs text-muted-foreground">Enter password to continue</p>
+            <h1 class="text-sm font-semibold">{t('share.protectedLink')}</h1>
+            <p class="text-xs text-muted-foreground">{t('share.enterPassword')}</p>
           </div>
         </div>
         <form onsubmit={handleUnlock} class="flex flex-col gap-3">
           <input
             type="password"
             bind:value={password}
-            placeholder="Share password"
+            placeholder={t('share.passwordPlaceholder')}
             required
             class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
           />
@@ -154,7 +156,7 @@
             disabled={unlocking}
             class="h-9 w-full rounded-md bg-foreground text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {unlocking ? 'Checking...' : 'Unlock'}
+            {unlocking ? t('share.checking') : t('share.unlock')}
           </button>
         </form>
       </div>
@@ -175,8 +177,8 @@
               </p>
               <p class="text-[11px] text-muted-foreground">
                 {isOneTime
-                  ? 'One-time download link — expires immediately after downloading.'
-                  : `Downloads used: ${data.download_count ?? 0} / ${data.max_downloads}`}
+                  ? t('share.oneTimeHint')
+                  : t('share.downloadsUsed', { used: data.download_count ?? 0, max: data.max_downloads ?? 0 })}
               </p>
             </div>
             <a
@@ -185,7 +187,7 @@
               class="inline-flex h-9 items-center gap-2 rounded-md bg-foreground px-4 text-xs font-medium text-background hover:opacity-90"
             >
               <Download class="h-3.5 w-3.5" />
-              <span>{isOneTime ? 'Download (1-time)' : 'Download file'}</span>
+              <span>{isOneTime ? t('share.downloadOneTime') : t('share.downloadFile')}</span>
             </a>
           </div>
         {:else if f.kind === 'image'}
@@ -227,7 +229,7 @@
               class="inline-flex h-9 items-center gap-2 rounded-md bg-foreground px-4 text-xs font-medium text-background hover:opacity-90"
             >
               <Download class="h-3.5 w-3.5" />
-              <span>Download</span>
+              <span>{t('common.download')}</span>
             </a>
           </div>
         {/if}
@@ -237,7 +239,7 @@
             <span class="font-mono text-foreground">{formatBytes(f.size)}</span>
             <span>{formatDate(f.uploaded_at)}</span>
             {#if data.expires_at}
-              <span class="inline-flex items-center gap-1"><Clock class="h-3 w-3" /> Link expires {formatDate(data.expires_at)}</span>
+              <span class="inline-flex items-center gap-1"><Clock class="h-3 w-3" /> {t('share.linkExpires', { date: formatDate(data.expires_at) })}</span>
             {/if}
           </div>
           {#if data.label}
@@ -264,7 +266,7 @@
             {/each}
           </nav>
           <div class="flex items-center gap-3 text-[11px] font-mono text-muted-foreground">
-            <span>{data.total ?? 0} files</span>
+            <span>{tp('plural.file', data.total ?? 0)}</span>
             {#if data.expires_at}
               <span class="inline-flex items-center gap-1"><Clock class="h-3 w-3" /> {formatDate(data.expires_at)}</span>
             {/if}
@@ -284,7 +286,7 @@
                 <div class="min-w-0">
                   <div class="truncate font-medium text-foreground">{sf.name}</div>
                   <div class="font-mono text-[10px] text-muted-foreground">
-                    {sf.file_count} files{sf.subfolder_count > 0 ? ` · ${sf.subfolder_count} folders` : ''}
+                    {tp('plural.file', sf.file_count)}{sf.subfolder_count > 0 ? ` · ${tp('plural.folder', sf.subfolder_count)}` : ''}
                   </div>
                 </div>
               </button>
@@ -295,7 +297,7 @@
         <!-- Files -->
         {#if (data.files || []).length === 0}
           <div class="rounded-lg border border-border bg-card py-12 text-center text-xs text-muted-foreground">
-            No files in this folder.
+            {t('share.emptyFolder')}
           </div>
         {:else}
           <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
@@ -332,7 +334,7 @@
                   <a
                     href={`${f.raw_url}?download=1`}
                     download={f.original_name}
-                    title="Download"
+                    title={t('common.download')}
                     class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
                   >
                     <Download class="h-3.5 w-3.5" />
@@ -370,10 +372,10 @@
             download={previewFile.original_name}
             class="inline-flex h-7 items-center gap-1 rounded bg-foreground px-2.5 text-[11px] font-medium text-background"
           >
-            <Download class="h-3 w-3" /> Download
+            <Download class="h-3 w-3" /> {t('common.download')}
           </a>
           <button type="button" onclick={() => (previewFile = null)} class="rounded px-2 py-1 text-muted-foreground hover:bg-accent cursor-pointer">
-            Close
+            {t('common.close')}
           </button>
         </div>
       </div>
@@ -393,7 +395,7 @@
               download={previewFile.original_name}
               class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background"
             >
-              <Download class="h-3.5 w-3.5" /> Download file
+              <Download class="h-3.5 w-3.5" /> {t('share.downloadFile')}
             </a>
           </div>
         {/if}

@@ -1756,8 +1756,79 @@ func jsonReply(w http.ResponseWriter, status int, val any) {
 	}
 }
 
+func errorCodeFor(status int, msg string) string {
+	low := strings.ToLower(msg)
+	switch {
+	case status == http.StatusUnauthorized:
+		if strings.Contains(low, "password") || strings.Contains(low, "credential") || strings.Contains(low, "invalid") {
+			return "auth.invalid_credentials"
+		}
+		return "auth.unauthorized"
+	case status == http.StatusForbidden:
+		if strings.Contains(low, "csrf") || strings.Contains(low, "origin") {
+			return "auth.csrf_rejected"
+		}
+		if strings.Contains(low, "disabled") {
+			return "auth.account_disabled"
+		}
+		return "auth.forbidden"
+	case status == http.StatusTooManyRequests:
+		return "common.rate_limited"
+	case status == http.StatusRequestEntityTooLarge || strings.Contains(low, "quota"):
+		return "upload.quota_exceeded"
+	case status == http.StatusConflict:
+		if strings.Contains(low, "trash is disabled") {
+			return "trash.disabled"
+		}
+		if strings.Contains(low, "slug") || strings.Contains(low, "short url") {
+			return "share.slug_conflict"
+		}
+		if strings.Contains(low, "username") {
+			return "users.username_taken"
+		}
+		return "common.conflict"
+	case status == http.StatusNotFound:
+		if strings.Contains(low, "share") || strings.Contains(low, "link") {
+			return "share.not_found"
+		}
+		if strings.Contains(low, "folder") {
+			return "folder.not_found"
+		}
+		if strings.Contains(low, "file") {
+			return "file.not_found"
+		}
+		if strings.Contains(low, "user") {
+			return "users.not_found"
+		}
+		return "common.not_found"
+	case status == http.StatusBadRequest:
+		if strings.Contains(low, "password") {
+			return "auth.invalid_password"
+		}
+		if strings.Contains(low, "slug") || strings.Contains(low, "short url") {
+			return "share.invalid_slug"
+		}
+		if strings.Contains(low, "visibility") {
+			return "file.invalid_visibility"
+		}
+		return "common.bad_request"
+	case status == http.StatusServiceUnavailable:
+		if strings.Contains(low, "password") || strings.Contains(low, "hash") {
+			return "auth.busy"
+		}
+		return "common.unavailable"
+	case status >= 500:
+		return "common.server_error"
+	default:
+		return "common.error"
+	}
+}
+
 func jsonError(w http.ResponseWriter, status int, msg string) {
-	jsonReply(w, status, map[string]string{"error": msg})
+	jsonReply(w, status, map[string]string{
+		"error": msg,
+		"code":  errorCodeFor(status, msg),
+	})
 }
 
 func (s *Server) compensate(rec db.FileRecord, in finalizeInput) {

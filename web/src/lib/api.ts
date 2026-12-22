@@ -488,7 +488,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), {
+      status: res.status,
+      code: typeof data.code === 'string' ? data.code : undefined,
+    });
   }
   return data as T;
 }

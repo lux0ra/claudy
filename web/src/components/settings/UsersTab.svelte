@@ -27,7 +27,8 @@
     type UserItem,
     type UserProfile,
   } from '../../lib/api';
-  import { copyToClipboard, formatBytes, formatDate } from '../../lib/utils';
+  import { copyToClipboard } from '../../lib/utils';
+  import { formatBytes, formatDate, t, translateError } from '../../lib/i18n/index.svelte';
 
   let {
     currentUser = null,
@@ -64,7 +65,7 @@
   }
 
   function formatQuota(bytes: number): string {
-    return bytes > 0 ? formatBytes(bytes) : 'Unlimited';
+    return bytes > 0 ? formatBytes(bytes) : t('common.unlimited');
   }
 
   // Multi-user toggle & registration settings
@@ -172,7 +173,7 @@
       ]);
       invites = iRes.invites;
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to load users', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       loading = false;
     }
@@ -200,13 +201,13 @@
       muCfg = updated;
       confirmDisableOpen = false;
       onMultiUserChanged?.(updated.enabled, updated.registration_mode);
-      onToast(updated.enabled ? 'Multi-user mode enabled' : 'Multi-user mode disabled');
+      onToast(updated.enabled ? t('common.enabled') : t('common.disabled'));
       if (updated.enabled) {
         const iRes = await api.listInvites();
         invites = iRes.invites;
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to update multi-user mode', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       savingMU = false;
     }
@@ -218,7 +219,7 @@
     if (defaultQuotaDirty) {
       const parsed = quotaFieldToBytes(defaultQuotaUnlimited, defaultQuotaVal, defaultQuotaUnit);
       if (parsed === null) {
-        onToast('Enter a positive default quota or check Unlimited', 'err');
+        onToast(t('users.errQuotaPositive'), 'err');
         return;
       }
       nextDefaultBytes = parsed;
@@ -234,9 +235,9 @@
       defaultQuotaDirty = false;
       syncNewDefaults(updated.default_user_quota_bytes);
       onMultiUserChanged?.(updated.enabled, updated.registration_mode);
-      onToast('Registration settings saved');
+      onToast(t('users.regSaved'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to save registration settings', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       savingReg = false;
     }
@@ -253,12 +254,12 @@
   async function createUser(e: SubmitEvent) {
     e.preventDefault();
     if (!newUsername.trim() || newPassword.length < 8) {
-      onToast('Username and 8+ char password required', 'err');
+      onToast(t('users.errUserPassReq'), 'err');
       return;
     }
     const qBytes = quotaFieldToBytes(newUserUnlimited, newUserQuotaVal, newUserQuotaUnit);
     if (qBytes === null) {
-      onToast('Enter a positive quota or check Unlimited', 'err');
+      onToast(t('users.errQuotaPositive'), 'err');
       return;
     }
     creatingUser = true;
@@ -273,10 +274,10 @@
       newPassword = '';
       newRole = 'user';
       showCreateUser = false;
-      onToast('Account created');
+      onToast(t('users.accountCreated'));
       await loadUsersPage();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to create account', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       creatingUser = false;
     }
@@ -303,14 +304,14 @@
     if ((mode === 'full' || mode === 'quota') && (editQuotaDirty || mode === 'quota')) {
       const parsed = quotaFieldToBytes(editUnlimited, editQuotaVal, editQuotaUnit);
       if (parsed === null) {
-        onToast('Enter a positive quota or check Unlimited', 'err');
+        onToast(t('users.errQuotaPositive'), 'err');
         return;
       }
       if (parsed !== u.quota_bytes) payload.quota_bytes = parsed;
     }
     if ((mode === 'full' || mode === 'password') && editResetPw.trim()) {
       if (editResetPw.length < 8) {
-        onToast('New password must be at least 8 characters', 'err');
+        onToast(t('users.errPassShort'), 'err');
         return;
       }
       payload.password = editResetPw;
@@ -323,10 +324,10 @@
     try {
       await api.updateUser(u.id, payload);
       editModal = null;
-      onToast(`Updated @${u.username}`);
+      onToast(t('users.accountUpdated', { username: u.username }));
       await loadUsersPage();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to update account', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       savingEdit = false;
     }
@@ -336,10 +337,10 @@
     openMenu = null;
     try {
       await api.updateUser(u.id, { disabled: !u.disabled });
-      onToast(u.disabled ? `Enabled @${u.username}` : `Disabled @${u.username} (sessions & tokens revoked)`);
+      onToast(u.disabled ? t('users.accountEnabled', { username: u.username }) : t('users.accountDisabled', { username: u.username }));
       await loadUsersPage();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to update status', 'err');
+      onToast(translateError(e), 'err');
     }
   }
 
@@ -350,10 +351,10 @@
       const target = deleteConfirmUser;
       const res = await api.deleteUser(target.id);
       deleteConfirmUser = null;
-      onToast(`Deleted @${target.username} (${res.files_purged} files removed)`);
+      onToast(t('users.accountDeleted', { username: target.username, count: res.files_purged }));
       await loadUsersPage();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to delete account', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       deletingUser = false;
     }
@@ -363,7 +364,7 @@
     e.preventDefault();
     const qBytes = quotaFieldToBytes(invUnlimited, invQuotaVal, invQuotaUnit);
     if (qBytes === null) {
-      onToast('Enter a positive invite quota or check Unlimited', 'err');
+      onToast(t('users.errQuotaPositive'), 'err');
       return;
     }
     creatingInvite = true;
@@ -379,12 +380,12 @@
       if (copied) {
         copiedInviteId = inv.id;
         setTimeout(() => (copiedInviteId = null), 2000);
-        onToast('Invite created and copied to clipboard');
+        onToast(t('users.inviteCreatedCopied'));
       } else {
-        onToast('Invite created — copy the code manually below');
+        onToast(t('users.inviteCreatedManual'));
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to create invite', 'err');
+      onToast(translateError(e), 'err');
     } finally {
       creatingInvite = false;
     }
@@ -395,9 +396,9 @@
       await api.deleteInvite(id);
       invites = invites.filter((i) => i.id !== id);
       if (lastCreatedInvite?.id === id) lastCreatedInvite = null;
-      onToast('Invite deleted');
+      onToast(t('users.inviteDeleted'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to delete invite', 'err');
+      onToast(translateError(e), 'err');
     }
   }
 
@@ -406,10 +407,10 @@
     if (ok) {
       copiedInviteId = inv.id;
       setTimeout(() => (copiedInviteId = null), 1500);
-      onToast('Invite code copied');
+      onToast(t('users.inviteCopied'));
     } else {
       lastCreatedInvite = inv;
-      onToast('Clipboard unavailable — copy manually from the box above', 'err');
+      onToast(t('users.inviteClipboardWarn'), 'err');
     }
   }
 
@@ -422,7 +423,7 @@
         auditEntries = res.entries;
         auditTotal = res.total;
       } catch (e) {
-        onToast(e instanceof Error ? e.message : 'Failed to load audit log', 'err');
+        onToast(translateError(e), 'err');
       } finally {
         auditLoading = false;
       }
@@ -447,15 +448,13 @@
         <div class="space-y-0.5">
           <div class="flex items-center gap-2 font-medium">
             <Users class="h-4 w-4 text-muted-foreground" />
-            <span>Multi-user Mode</span>
+            <span>{t('users.multiUserTitle')}</span>
             <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-              {muCfg.enabled ? 'Enabled' : 'Single-user'}
+              {muCfg.enabled ? t('common.enabled') : t('common.disabled')}
             </span>
           </div>
           <p class="text-[11px] text-muted-foreground">
-            {muCfg.enabled
-              ? 'Multiple accounts, per-user quotas, invites, and folder sharing are active.'
-              : 'Single-user mode is active. Enable Multi-user for separate accounts, quotas, invites, and folder sharing.'}
+            {t('users.multiUserDesc')}
           </p>
         </div>
         <button
@@ -468,7 +467,7 @@
               : 'bg-foreground text-background hover:opacity-90'
           }`}
         >
-          {savingMU ? 'Saving...' : muCfg.enabled ? 'Disable Multi-user' : 'Enable Multi-user'}
+          {savingMU ? t('common.saving') : muCfg.enabled ? t('users.disable') : t('users.enable')}
         </button>
       </div>
     </section>
@@ -477,23 +476,23 @@
   {#if muCfg?.enabled}
     <!-- Registration & Default Quota -->
     <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-      <div class="font-medium">Registration &amp; Default Quota</div>
+      <div class="font-medium">{t('users.registrationMode')} &amp; {t('users.defaultQuota')}</div>
       <div class="grid gap-3 sm:grid-cols-3 items-end">
         <label class="space-y-1">
-          <span class="block text-[11px] text-muted-foreground">Registration Mode</span>
+          <span class="block text-[11px] text-muted-foreground">{t('users.registrationMode')}</span>
           <select
             bind:value={regMode}
             class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
           >
-            <option value="closed">Closed (Admin only)</option>
-            <option value="invite">Invite only</option>
-            <option value="open">Open registration</option>
+            <option value="closed">{t('users.regClosed')}</option>
+            <option value="invite">{t('users.regInvite')}</option>
+            <option value="open">{t('users.regOpen')}</option>
           </select>
         </label>
 
         <div class="space-y-1">
           <div class="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Default Quota</span>
+            <span>{t('users.defaultQuota')}</span>
             <label class="inline-flex items-center gap-1 cursor-pointer select-none text-foreground">
               <input
                 type="checkbox"
@@ -505,12 +504,12 @@
                 }}
                 class="rounded border-border accent-foreground"
               />
-              <span>Unlimited</span>
+              <span>{t('common.unlimited')}</span>
             </label>
           </div>
           {#if defaultQuotaUnlimited}
             <div class="flex h-8 items-center rounded-md border border-border bg-muted/40 px-2.5 text-[11px] text-muted-foreground">
-              Unlimited account quota
+              {t('analytics.unlimitedQuota')}
             </div>
           {:else}
             <div class="flex gap-1.5">
@@ -541,7 +540,7 @@
           disabled={savingReg}
           class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
         >
-          {savingReg ? 'Saving...' : 'Save Registration'}
+          {savingReg ? t('common.saving') : t('common.save')}
         </button>
       </div>
     </section>
@@ -550,7 +549,7 @@
     <section class="rounded-lg border border-border bg-card p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 font-medium">
-          <span>Accounts ({usersTotal})</span>
+          <span>{t('users.accountsTitle')} ({usersTotal})</span>
         </div>
         <div class="flex items-center gap-2">
           <div class="relative">
@@ -559,7 +558,7 @@
               type="text"
               bind:value={userSearch}
               oninput={onSearchInput}
-              placeholder="Search users..."
+              placeholder={t('analytics.searchUsername')}
               class="h-7 w-40 sm:w-48 rounded-md border border-border bg-background pl-8 pr-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
             />
           </div>
@@ -568,7 +567,7 @@
             onclick={() => (showCreateUser = !showCreateUser)}
             class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs hover:bg-accent cursor-pointer"
           >
-            <UserPlus class="h-3.5 w-3.5" /> New User
+            <UserPlus class="h-3.5 w-3.5" /> {t('users.createUser')}
           </button>
         </div>
       </div>
@@ -578,26 +577,26 @@
           <input
             type="text"
             bind:value={newUsername}
-            placeholder="Username"
+            placeholder={t('auth.username')}
             required
             class="h-8 rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
           <input
             type="password"
             bind:value={newPassword}
-            placeholder="Password (8+)"
+            placeholder={t('users.passwordShortPlaceholder')}
             required
             class="h-8 rounded-md border border-border bg-card px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
           <select bind:value={newRole} class="h-8 rounded-md border border-border bg-card px-2 text-xs">
-            <option value="user">User</option>
-            <option value="admin">Admin</option>
+            <option value="user">{t('users.roleUser')}</option>
+            <option value="admin">{t('users.roleAdmin')}</option>
           </select>
           <div class="flex items-center gap-1.5">
             {#if newUserUnlimited}
               <label class="flex h-8 flex-1 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground cursor-pointer">
                 <input type="checkbox" bind:checked={newUserUnlimited} class="rounded border-border accent-foreground" />
-                <span>Unlimited</span>
+                <span>{t('common.unlimited')}</span>
               </label>
             {:else}
               <input
@@ -605,14 +604,14 @@
                 min="1"
                 step="any"
                 bind:value={newUserQuotaVal}
-                placeholder="Quota"
+                placeholder={t('users.quotaPlaceholder')}
                 class="h-8 w-full min-w-0 rounded-md border border-border bg-card px-2 text-xs"
               />
               <select bind:value={newUserQuotaUnit} class="h-8 rounded-md border border-border bg-card px-1.5 text-xs">
                 <option value="MB">MB</option>
                 <option value="GB">GB</option>
               </select>
-              <button type="button" onclick={() => (newUserUnlimited = true)} class="text-[10px] text-muted-foreground hover:text-foreground cursor-pointer" title="Set unlimited">&infin;</button>
+              <button type="button" onclick={() => (newUserUnlimited = true)} class="text-[10px] text-muted-foreground hover:text-foreground cursor-pointer" title={t('users.setUnlimitedTitle')}>&infin;</button>
             {/if}
           </div>
           <button
@@ -620,26 +619,26 @@
             disabled={creatingUser}
             class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {creatingUser ? 'Creating...' : 'Create'}
+            {creatingUser ? t('shareModal.creating') : t('common.create')}
           </button>
         </form>
       {/if}
 
       {#if loading}
-        <p class="py-3 text-muted-foreground">Loading accounts...</p>
+        <p class="py-3 text-muted-foreground">{t('users.loadingAccounts')}</p>
       {:else if users.length === 0}
-        <p class="py-3 text-muted-foreground">No accounts found.</p>
+        <p class="py-3 text-muted-foreground">{t('users.noAccounts')}</p>
       {:else}
         <div class="overflow-x-auto rounded-md border border-border inset-surface">
           <table class="w-full text-left text-xs">
             <thead class="border-b border-border bg-muted/30 text-[11px] text-muted-foreground">
               <tr>
-                <th class="px-3 py-2 font-medium">Username</th>
-                <th class="px-3 py-2 font-medium">Role</th>
-                <th class="px-3 py-2 font-medium">Status</th>
-                <th class="px-3 py-2 font-medium text-right">Files</th>
-                <th class="px-3 py-2 font-medium text-right">Storage used</th>
-                <th class="px-3 py-2 font-medium text-right">Quota</th>
+                <th class="px-3 py-2 font-medium">{t('analytics.colUsername')}</th>
+                <th class="px-3 py-2 font-medium">{t('users.role')}</th>
+                <th class="px-3 py-2 font-medium">{t('analytics.colStatus')}</th>
+                <th class="px-3 py-2 font-medium text-right">{t('analytics.colFiles')}</th>
+                <th class="px-3 py-2 font-medium text-right">{t('analytics.colStorageUsed')}</th>
+                <th class="px-3 py-2 font-medium text-right">{t('analytics.colQuota')}</th>
                 <th class="w-10 px-2 py-2"></th>
               </tr>
             </thead>
@@ -649,7 +648,7 @@
                   <td class="px-3 py-2 font-medium text-foreground">
                     <span>@{u.username}</span>
                     {#if u.id === currentUser?.id}
-                      <span class="ml-1 text-[10px] text-muted-foreground">(you)</span>
+                      <span class="ml-1 text-[10px] text-muted-foreground">{t('users.you')}</span>
                     {/if}
                   </td>
                   <td class="px-3 py-2">
@@ -657,9 +656,9 @@
                   </td>
                   <td class="px-3 py-2">
                     {#if u.disabled}
-                      <span class="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] text-destructive">Disabled</span>
+                      <span class="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] text-destructive">{t('analytics.disabled')}</span>
                     {:else}
-                      <span class="text-muted-foreground">Active</span>
+                      <span class="text-muted-foreground">{t('analytics.active')}</span>
                     {/if}
                   </td>
                   <td class="px-3 py-2 text-right font-mono text-muted-foreground">{u.file_count ?? 0}</td>
@@ -668,7 +667,7 @@
                   <td class="px-2 py-2 text-right">
                     <button
                       type="button"
-                      aria-label={`Actions for @${u.username}`}
+                      aria-label={t('users.actionsFor', { username: u.username })}
                       onclick={(e) => openRowMenu(e, u)}
                       class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
                     >
@@ -683,7 +682,7 @@
 
         {#if usersTotal > PAGE_SIZE}
           <div class="flex items-center justify-between pt-1 text-[11px] text-muted-foreground">
-            <span>Showing {userOffset + 1}–{Math.min(usersTotal, userOffset + users.length)} of {usersTotal}</span>
+            <span>{t('files.pageInfo', { from: userOffset + 1, to: Math.min(usersTotal, userOffset + users.length), total: usersTotal })}</span>
             <div class="flex items-center gap-1.5">
               <button
                 type="button"
@@ -691,7 +690,7 @@
                 onclick={() => { userOffset = Math.max(0, userOffset - PAGE_SIZE); loadUsersPage(); }}
                 class="h-7 rounded border border-border px-2.5 hover:bg-accent disabled:opacity-40 cursor-pointer"
               >
-                Prev
+                {t('files.prevPage')}
               </button>
               <button
                 type="button"
@@ -699,7 +698,7 @@
                 onclick={() => { userOffset += PAGE_SIZE; loadUsersPage(); }}
                 class="h-7 rounded border border-border px-2.5 hover:bg-accent disabled:opacity-40 cursor-pointer"
               >
-                Next
+                {t('files.nextPage')}
               </button>
             </div>
           </div>
@@ -710,43 +709,43 @@
     <!-- Registration Invites (clearly separated from Accounts) -->
     <section class="rounded-lg border border-border bg-card p-4 space-y-3">
       <div>
-        <div class="font-medium">Registration Invites ({invites.length})</div>
-        <p class="text-[11px] text-muted-foreground">Single-use codes for Invite-only registration. Quota defaults to your setting above.</p>
+        <div class="font-medium">{t('users.invitesTitle')} ({invites.length})</div>
+        <p class="text-[11px] text-muted-foreground">{t('users.inviteDesc')}</p>
       </div>
 
       <form onsubmit={createInvite} class="grid gap-2 sm:grid-cols-4 items-end">
         <label class="space-y-1">
-          <span class="block text-[10px] text-muted-foreground">Role</span>
+          <span class="block text-[10px] text-muted-foreground">{t('users.role')}</span>
           <select bind:value={invRole} class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs">
-            <option value="user">User</option>
-            <option value="admin">Admin</option>
+            <option value="user">{t('users.roleUser')}</option>
+            <option value="admin">{t('users.roleAdmin')}</option>
           </select>
         </label>
         <label class="space-y-1">
-          <span class="block text-[10px] text-muted-foreground">Expires</span>
+          <span class="block text-[10px] text-muted-foreground">{t('users.inviteExpires')}</span>
           <select bind:value={invExpiresHours} class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs">
-            <option value="24">24 hours</option>
-            <option value="72">3 days</option>
-            <option value="168">7 days</option>
-            <option value="0">Never</option>
+            <option value="24">{t('time.hours24')}</option>
+            <option value="72">{t('time.daysShort', { count: 3 })}</option>
+            <option value="168">{t('time.days7')}</option>
+            <option value="0">{t('common.never')}</option>
           </select>
         </label>
         <div class="flex items-center gap-1.5 sm:col-span-2">
           {#if invUnlimited}
             <label class="inline-flex h-8 items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
               <input type="checkbox" bind:checked={invUnlimited} class="rounded border-border accent-foreground" />
-              <span>Unlimited</span>
+              <span>{t('common.unlimited')}</span>
             </label>
           {:else}
-            <input type="number" min="1" step="any" bind:value={invQuotaVal} placeholder="Quota" class="h-8 w-20 rounded-md border border-border bg-background px-2 text-xs" />
+            <input type="number" min="1" step="any" bind:value={invQuotaVal} placeholder={t('users.quotaPlaceholder')} class="h-8 w-20 rounded-md border border-border bg-background px-2 text-xs" />
             <select bind:value={invQuotaUnit} class="h-8 rounded-md border border-border bg-background px-1.5 text-xs">
               <option value="MB">MB</option>
               <option value="GB">GB</option>
             </select>
-            <button type="button" onclick={() => (invUnlimited = true)} class="text-[10px] text-muted-foreground hover:text-foreground cursor-pointer" title="Set unlimited">&infin;</button>
+            <button type="button" onclick={() => (invUnlimited = true)} class="text-[10px] text-muted-foreground hover:text-foreground cursor-pointer" title={t('users.setUnlimitedTitle')}>&infin;</button>
           {/if}
           <button type="submit" disabled={creatingInvite} class="ml-auto inline-flex h-8 items-center justify-center gap-1 rounded-md bg-foreground px-3 font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer">
-            <Plus class="h-3.5 w-3.5" /> Create Invite
+            <Plus class="h-3.5 w-3.5" /> {t('users.createInvite')}
           </button>
         </div>
       </form>
@@ -754,19 +753,21 @@
       {#if lastCreatedInvite}
         <div class="rounded-md border border-foreground/30 bg-background p-3 space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-medium">
-            <span>Invite code (manual copy)</span>
-            <button type="button" onclick={() => (lastCreatedInvite = null)} class="text-muted-foreground hover:text-foreground cursor-pointer">Dismiss</button>
+            <span>{t('users.inviteManualCopy')}</span>
+            <button type="button" onclick={() => (lastCreatedInvite = null)} class="text-muted-foreground hover:text-foreground cursor-pointer">{t('common.dismiss')}</button>
           </div>
           <div class="flex items-center gap-2">
             <code class="flex-1 select-all break-all rounded bg-muted px-2 py-1 font-mono text-[11px]">{lastCreatedInvite.code}</code>
             <button type="button" onclick={() => copyInvite(lastCreatedInvite!)} class="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-border px-2 text-[11px] hover:bg-accent cursor-pointer">
-              <Copy class="h-3 w-3" /> Copy
+              <Copy class="h-3 w-3" /> {t('common.copy')}
             </button>
           </div>
         </div>
       {/if}
 
-      {#if invites.length > 0}
+      {#if invites.length === 0}
+        <p class="text-[11px] text-muted-foreground">{t('users.noInvites')}</p>
+      {:else}
         <div class="divide-y divide-border rounded-md border border-border inset-surface">
           {#each invites as inv (inv.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
@@ -776,21 +777,21 @@
                   <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{inv.role}</span>
                   <span class="font-mono text-[11px] text-muted-foreground">{formatQuota(inv.quota_bytes)}</span>
                   {#if inv.used_by}
-                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">Used</span>
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{t('users.inviteUsed')}</span>
                   {/if}
                 </div>
                 <p class="text-[11px] text-muted-foreground">
-                  Created {formatDate(inv.created_at)}
-                  {#if inv.expires_at} &middot; Expires {formatDate(inv.expires_at)}{/if}
+                  {t('tokens.createdAt', { date: formatDate(inv.created_at) })}
+                  {#if inv.expires_at} &middot; {t('tokens.expiresAt', { date: formatDate(inv.expires_at) })}{/if}
                 </p>
               </div>
               <div class="flex items-center gap-1.5">
                 {#if !inv.used_by}
                   <button type="button" onclick={() => copyInvite(inv)} class="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-[11px] hover:bg-accent cursor-pointer">
-                    {#if copiedInviteId === inv.id}<Check class="h-3 w-3" /> Copied{:else}<Copy class="h-3 w-3" /> Copy{/if}
+                    {#if copiedInviteId === inv.id}<Check class="h-3 w-3" /> {t('common.copied')}{:else}<Copy class="h-3 w-3" /> {t('common.copy')}{/if}
                   </button>
                 {/if}
-                <button type="button" onclick={() => removeInvite(inv.id)} class="h-7 rounded border border-border px-2 text-[11px] text-destructive hover:bg-destructive/10 cursor-pointer" title="Delete invite">
+                <button type="button" onclick={() => removeInvite(inv.id)} class="h-7 rounded border border-border px-2 text-[11px] text-destructive hover:bg-destructive/10 cursor-pointer" title={t('users.inviteDeleteTitle')} aria-label={t('users.inviteDeleteTitle')}>
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -809,7 +810,7 @@
       >
         <div class="flex items-center gap-2 font-medium">
           <History class="h-4 w-4 text-muted-foreground" />
-          <span>Admin File Management Audit Log</span>
+          <span>{t('users.auditTitle')}</span>
           {#if auditTotal > 0}
             <span class="font-mono text-[11px] text-muted-foreground">({auditTotal})</span>
           {/if}
@@ -819,23 +820,23 @@
 
       {#if showAuditLog}
         <p class="text-[11px] text-muted-foreground">
-          Records administrative actions on other users' libraries (retained for 30 days). Never logs file contents, passwords, tokens, or share secrets.
+          {t('users.auditDesc')}
         </p>
         {#if auditLoading}
-          <p class="text-muted-foreground">Loading audit log...</p>
+          <p class="text-muted-foreground">{t('users.auditLoading')}</p>
         {:else if auditEntries.length === 0}
-          <p class="text-muted-foreground">No administrative file actions recorded yet.</p>
+          <p class="text-muted-foreground">{t('users.noAudit')}</p>
         {:else}
           <div class="overflow-x-auto rounded-md border border-border inset-surface">
             <table class="w-full text-left text-[11px]">
               <thead class="border-b border-border bg-muted/30 text-muted-foreground">
                 <tr>
-                  <th class="px-2.5 py-1.5 font-medium">Time</th>
-                  <th class="px-2.5 py-1.5 font-medium">Admin</th>
-                  <th class="px-2.5 py-1.5 font-medium">Owner</th>
-                  <th class="px-2.5 py-1.5 font-medium">Action</th>
-                  <th class="px-2.5 py-1.5 font-medium">Object</th>
-                  <th class="px-2.5 py-1.5 font-medium">Result</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditTime')}</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditAdmin')}</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditOwner')}</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditAction')}</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditObject')}</th>
+                  <th class="px-2.5 py-1.5 font-medium">{t('users.auditResult')}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border font-mono">
@@ -875,7 +876,7 @@
         onclick={() => { onManageUserFiles?.(m.user); openMenu = null; }}
         class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
       >
-        <FolderOpen class="h-3.5 w-3.5 text-muted-foreground" /> Manage files
+        <FolderOpen class="h-3.5 w-3.5 text-muted-foreground" /> {t('users.manageFiles')}
       </button>
     {/if}
     {#if onViewUserAnalytics}
@@ -884,7 +885,7 @@
         onclick={() => { onViewUserAnalytics?.(m.user); openMenu = null; }}
         class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
       >
-        <BarChart3 class="h-3.5 w-3.5 text-muted-foreground" /> View analytics
+        <BarChart3 class="h-3.5 w-3.5 text-muted-foreground" /> {t('users.viewAnalytics')}
       </button>
     {/if}
     <div class="my-1 h-px bg-border"></div>
@@ -893,21 +894,21 @@
       onclick={() => openEditModal(m.user, 'full')}
       class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
     >
-      <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> Edit account
+      <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> {t('common.edit')}
     </button>
     <button
       type="button"
       onclick={() => openEditModal(m.user, 'quota')}
       class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
     >
-      <SlidersHorizontal class="h-3.5 w-3.5 text-muted-foreground" /> Change quota
+      <SlidersHorizontal class="h-3.5 w-3.5 text-muted-foreground" /> {t('analytics.colQuota')}
     </button>
     <button
       type="button"
       onclick={() => openEditModal(m.user, 'password')}
       class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
     >
-      <KeyRound class="h-3.5 w-3.5 text-muted-foreground" /> Reset password
+      <KeyRound class="h-3.5 w-3.5 text-muted-foreground" /> {t('users.resetPassword')}
     </button>
     {#if m.user.id !== currentUser?.id}
       <div class="my-1 h-px bg-border"></div>
@@ -917,9 +918,9 @@
         class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent cursor-pointer"
       >
         {#if m.user.disabled}
-          <ShieldCheck class="h-3.5 w-3.5 text-muted-foreground" /> Enable account
+          <ShieldCheck class="h-3.5 w-3.5 text-muted-foreground" /> {t('users.enable')}
         {:else}
-          <ShieldBan class="h-3.5 w-3.5 text-muted-foreground" /> Disable account
+          <ShieldBan class="h-3.5 w-3.5 text-muted-foreground" /> {t('users.disable')}
         {/if}
       </button>
       <button
@@ -927,7 +928,7 @@
         onclick={() => { deleteConfirmUser = m.user; openMenu = null; }}
         class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/10 cursor-pointer"
       >
-        <Trash2 class="h-3.5 w-3.5" /> Delete account
+        <Trash2 class="h-3.5 w-3.5" /> {t('common.delete')}
       </button>
     {/if}
   </div>
@@ -955,15 +956,15 @@
       class="space-y-3"
     >
       <h2 class="text-sm font-semibold">
-        {m.mode === 'quota' ? `Change quota for @${m.user.username}` : m.mode === 'password' ? `Reset password for @${m.user.username}` : `Edit @${m.user.username}`}
+        {m.mode === 'quota' ? t('users.editQuotaTitle', { username: m.user.username }) : m.mode === 'password' ? t('users.editPasswordTitle', { username: m.user.username }) : t('users.editAccountTitle', { username: m.user.username })}
       </h2>
 
       {#if m.mode === 'full'}
         <label class="block space-y-1">
-          <span class="text-[11px] text-muted-foreground">Role</span>
+          <span class="text-[11px] text-muted-foreground">{t('users.role')}</span>
           <select bind:value={editRole} class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs">
-            <option value="user">User</option>
-            <option value="admin">Admin</option>
+            <option value="user">{t('users.roleUser')}</option>
+            <option value="admin">{t('users.roleAdmin')}</option>
           </select>
         </label>
       {/if}
@@ -971,7 +972,7 @@
       {#if m.mode === 'full' || m.mode === 'quota'}
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Storage Quota</span>
+            <span>{t('analytics.colQuota')}</span>
             <label class="inline-flex items-center gap-1 cursor-pointer text-foreground">
               <input
                 type="checkbox"
@@ -983,7 +984,7 @@
                 }}
                 class="rounded border-border accent-foreground"
               />
-              <span>Unlimited</span>
+              <span>{t('common.unlimited')}</span>
             </label>
           </div>
           {#if !editUnlimited}
@@ -994,7 +995,7 @@
                 step="any"
                 bind:value={editQuotaVal}
                 oninput={() => (editQuotaDirty = true)}
-                placeholder="Quota"
+                placeholder={t('users.quotaPlaceholder')}
                 class="h-8 flex-1 rounded-md border border-border bg-background px-2.5 text-xs"
               />
               <select
@@ -1012,11 +1013,11 @@
 
       {#if m.mode === 'full' || m.mode === 'password'}
         <label class="block space-y-1">
-          <span class="text-[11px] text-muted-foreground">{m.mode === 'password' ? 'New password (8+ chars)' : 'Reset password (optional)'}</span>
+          <span class="text-[11px] text-muted-foreground">{m.mode === 'password' ? t('account.newPassword') : t('users.resetPasswordOpt')}</span>
           <input
             type="password"
             bind:value={editResetPw}
-            placeholder="New password (8+ chars)"
+            placeholder={t('account.newPassword')}
             required={m.mode === 'password'}
             class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs"
           />
@@ -1024,9 +1025,9 @@
       {/if}
 
       <div class="flex justify-end gap-2 pt-2">
-        <button type="button" onclick={() => (editModal = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={() => (editModal = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
         <button type="submit" disabled={savingEdit} class="h-8 rounded-md bg-foreground px-3 font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer">
-          {savingEdit ? 'Saving...' : 'Save'}
+          {savingEdit ? t('common.saving') : t('common.save')}
         </button>
       </div>
     </form>
@@ -1050,14 +1051,14 @@
       onkeydown={(e) => e.key === 'Escape' && (deleteConfirmUser = null)}
       class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs"
     >
-      <h2 class="text-sm font-semibold">Delete account @{deleteConfirmUser.username}?</h2>
+      <h2 class="text-sm font-semibold">{t('users.deleteAccountTitle', { username: deleteConfirmUser.username })}</h2>
       <p class="text-muted-foreground leading-relaxed">
-        This permanently deletes <strong class="text-foreground">@{deleteConfirmUser.username}</strong> and all of their files, folders, tags, tokens, and share links. Shared blobs still referenced by other users are preserved.
+        {t('users.deleteAccountDesc', { username: deleteConfirmUser.username })}
       </p>
       <div class="flex justify-end gap-2 pt-2">
-        <button type="button" onclick={() => (deleteConfirmUser = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={() => (deleteConfirmUser = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
         <button type="button" onclick={confirmDeleteUser} disabled={deletingUser} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer">
-          {deletingUser ? 'Deleting...' : 'Delete account'}
+          {deletingUser ? t('common.deleting') : t('common.delete')}
         </button>
       </div>
     </div>
@@ -1075,27 +1076,26 @@
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Disable Multi-user mode"
+      aria-label={t('users.disableMultiUser')}
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && (confirmDisableOpen = false)}
       class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3"
     >
-      <h2 class="text-sm font-semibold">Disable Multi-user mode?</h2>
+      <h2 class="text-sm font-semibold">{t('users.disableMultiUserTitle')}</h2>
       <p class="text-xs text-muted-foreground leading-relaxed">
         {#if activeNonAdminCount > 0}
-          <strong class="text-foreground">{activeNonAdminCount}</strong> active non-admin {activeNonAdminCount === 1 ? 'account' : 'accounts'} will immediately lose access and be signed out.
+          {t('users.disableMultiUserActive', { count: activeNonAdminCount })}
         {:else}
-          Non-admin accounts will not be able to sign in while Multi-user mode is disabled.
+          {t('users.disableMultiUserNone')}
         {/if}
-        All accounts, files, folders, and privacy settings will be preserved and restored if you re-enable Multi-user later.
       </p>
       <div class="flex justify-end gap-2 pt-2 text-xs">
         <button type="button" onclick={() => (confirmDisableOpen = false)} disabled={savingMU} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">
-          Cancel
+          {t('common.cancel')}
         </button>
         <button type="button" onclick={() => setMultiUserEnabled(false)} disabled={savingMU} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer">
-          {savingMU ? 'Disabling...' : 'Disable Multi-user'}
+          {savingMU ? t('users.disabling') : t('users.disableMultiUser')}
         </button>
       </div>
     </div>

@@ -15,7 +15,7 @@ import (
 
 // Version and Commit are overridden at build time via -ldflags.
 var (
-	Version = "2.6.15"
+	Version = "2.7.0"
 	Commit  = "dev"
 )
 

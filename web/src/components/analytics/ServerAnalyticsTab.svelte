@@ -14,7 +14,16 @@
     MemoryStick,
   } from 'lucide-svelte';
   import { api, type AdminStats, type AnalyticsResponse, type TrafficBucket } from '../../lib/api';
-  import { formatBytes, formatUptime } from '../../lib/utils';
+  import {
+    formatBytes,
+    formatDateHour,
+    formatDateTime,
+    formatTime,
+    formatUptime,
+    t,
+    tp,
+    translateError,
+  } from '../../lib/i18n/index.svelte';
 
   let { stats = null }: { stats?: AdminStats | null } = $props();
 
@@ -37,7 +46,7 @@
       loadedRange = targetRange;
     } catch (e) {
       if (seq !== loadSeq) return;
-      error = e instanceof Error ? e.message : 'Failed to load server analytics';
+      error = translateError(e);
     } finally {
       if (seq === loadSeq) loading = false;
     }
@@ -98,12 +107,19 @@
       : ''
   );
 
+  const loadedRangeLabel = $derived(
+    loadedRange === '24h' ? t('time.hours24') : loadedRange === '7d' ? t('time.days7') : t('time.days30')
+  );
+  const requestedRangeLabel = $derived(
+    range === '24h' ? t('time.hours24') : range === '7d' ? t('time.days7') : t('time.days30')
+  );
+
   function fmtBucketTime(ts: number): string {
     const d = new Date(ts * 1000);
     if (loadedRange === '24h') {
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return formatTime(d);
     }
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit' });
+    return formatDateHour(d);
   }
 
   const xTicks = $derived.by(() => {
@@ -128,10 +144,10 @@
 <div class="space-y-5 text-xs">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <p class="text-[11px] text-muted-foreground">
-      System resources, Claudy runtime metrics, physical storage, and observed API traffic.
+      {t('analytics.serverDesc')}
     </p>
     <div class="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
-      {#each [['24h', '24h'], ['7d', '7d'], ['30d', '30d']] as [val, label]}
+      {#each [['24h', t('time.hours24')], ['7d', t('time.days7')], ['30d', t('time.days30')]] as [val, label]}
         <button
           type="button"
           onclick={() => { range = val as '24h' | '7d' | '30d'; load(range); }}
@@ -152,24 +168,24 @@
   {:else if error && !data}
     <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center space-y-2">
       <p class="text-destructive">{error}</p>
-      <button type="button" onclick={() => load(range)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Retry</button>
+      <button type="button" onclick={() => load(range)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.retry')}</button>
     </div>
   {:else}
     {#if error && data}
       <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
-        <span>Showing {loadedRange} data — failed to load {range}: {error}</span>
-        <button type="button" onclick={() => load(range)} class="h-7 rounded-md border border-destructive/40 bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer">Retry</button>
+        <span>{t('analytics.rangeStaleError', { loaded: loadedRangeLabel, requested: requestedRangeLabel, error })}</span>
+        <button type="button" onclick={() => load(range)} class="h-7 rounded-md border border-destructive/40 bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer">{t('common.retry')}</button>
       </div>
     {/if}
     <!-- 1. System Resources vs Claudy Process (strictly separated metrics) -->
     {#if sys}
       <div class="grid gap-3 lg:grid-cols-2">
         <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Host System</div>
+          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('analytics.hostSystem')}</div>
           <div class="grid grid-cols-2 gap-3">
             <div class="space-y-1">
               <div class="flex items-center gap-1.5 text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> CPU</span>
+                <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> {t('analytics.cpu')}</span>
                 <span class="font-mono text-[11px]">{sys.cpu_cores} vCPU</span>
               </div>
               {#if sys.cpu_available}
@@ -178,14 +194,14 @@
                   <div class="h-full bg-foreground" style={`width: ${Math.min(100, sys.cpu_percent)}%`}></div>
                 </div>
               {:else}
-                <div class="font-mono text-sm text-muted-foreground">Unavailable</div>
-                <div class="text-[10px] text-muted-foreground">Host /proc/stat not present</div>
+                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
+                <div class="text-[10px] text-muted-foreground">{t('analytics.cpuNoProc')}</div>
               {/if}
             </div>
 
             <div class="space-y-1">
               <div class="flex items-center gap-1.5 text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> System RAM</span>
+                <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> {t('analytics.systemRam')}</span>
                 {#if sys.mem_available}
                   <span class="font-mono text-[11px]">{sys.mem_percent.toFixed(0)}%</span>
                 {/if}
@@ -198,34 +214,34 @@
                   <div class="h-full bg-foreground" style={`width: ${Math.min(100, sys.mem_percent)}%`}></div>
                 </div>
               {:else}
-                <div class="font-mono text-sm text-muted-foreground">Unavailable</div>
-                <div class="text-[10px] text-muted-foreground">Host /proc/meminfo not present</div>
+                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
+                <div class="text-[10px] text-muted-foreground">{t('analytics.ramNoProc')}</div>
               {/if}
             </div>
           </div>
         </section>
 
         <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Claudy Process</div>
+          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('analytics.claudyProcess')}</div>
           <div class="grid grid-cols-3 gap-3">
             <div class="space-y-1">
-              <div class="text-[11px] text-muted-foreground">Process RSS</div>
+              <div class="text-[11px] text-muted-foreground">{t('analytics.processRss')}</div>
               {#if sys.process_rss_available}
                 <div class="font-mono text-sm font-semibold">{formatBytes(sys.process_rss_bytes ?? 0)}</div>
               {:else}
-                <div class="font-mono text-sm text-muted-foreground">Unavailable</div>
+                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
               {/if}
-              <div class="text-[10px] text-muted-foreground">Resident memory</div>
+              <div class="text-[10px] text-muted-foreground">{t('analytics.residentMemory')}</div>
             </div>
             <div class="space-y-1">
-              <div class="text-[11px] text-muted-foreground">Go Process Heap</div>
+              <div class="text-[11px] text-muted-foreground">{t('analytics.goHeap')}</div>
               <div class="font-mono text-sm font-semibold">{formatBytes(sys.go_alloc_bytes)}</div>
-              <div class="text-[10px] text-muted-foreground">Live Go objects</div>
+              <div class="text-[10px] text-muted-foreground">{t('analytics.liveGoObjects')}</div>
             </div>
             <div class="space-y-1">
-              <div class="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Clock class="h-3 w-3" /> Uptime</div>
+              <div class="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Clock class="h-3 w-3" /> {t('analytics.uptime')}</div>
               <div class="font-mono text-sm font-semibold">{formatUptime(sys.uptime_seconds)}</div>
-              <div class="text-[10px] text-muted-foreground">Since start</div>
+              <div class="text-[10px] text-muted-foreground">{t('analytics.sinceStart')}</div>
             </div>
           </div>
         </section>
@@ -238,7 +254,7 @@
         <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:flex lg:justify-between">
         <div class="min-w-0 lg:w-[22%]">
           <div class="flex items-center gap-2 text-muted-foreground">
-            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><HardDrive class="h-3.5 w-3.5 shrink-0" /> Local SSD (Physical)</span>
+            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><HardDrive class="h-3.5 w-3.5 shrink-0" /> {t('analytics.localSsdPhysical')}</span>
             <span class="shrink-0 font-mono">{storage.local_count}</span>
           </div>
           <div class="mt-1 font-mono text-sm font-semibold">
@@ -252,23 +268,23 @@
 
         <div class="min-w-0 lg:w-[22%]">
           <div class="flex items-center gap-2 text-muted-foreground">
-            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><Cloud class="h-3.5 w-3.5 shrink-0" /> Object Storage</span>
+            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><Cloud class="h-3.5 w-3.5 shrink-0" /> {t('analytics.objectStorage')}</span>
             <span class="shrink-0 font-mono">{storage.oci_count}</span>
           </div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.oci_physical_bytes)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">{storage.oci_enabled ? 'Cloud connected' : 'Local Only'}</div>
+          <div class="mt-1 text-[11px] text-muted-foreground">{storage.oci_enabled ? t('analytics.cloudConnected') : t('analytics.localOnly')}</div>
         </div>
 
         <div class="min-w-0 lg:w-[22%]">
-          <div class="text-muted-foreground">Total Physical</div>
+          <div class="text-muted-foreground">{t('analytics.totalPhysical')}</div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.total_physical_bytes)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">Logical: {formatBytes(storage.total_bytes)} (deduped)</div>
+          <div class="mt-1 text-[11px] text-muted-foreground">{t('analytics.logicalDeduped', { size: formatBytes(storage.total_bytes) })}</div>
         </div>
 
         <div class="min-w-0 lg:w-[22%]">
-          <div class="text-muted-foreground">Trash &amp; Pinned</div>
+          <div class="text-muted-foreground">{t('analytics.trashAndPinned')}</div>
           <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.trash_bytes ?? 0)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">{storage.trash_count ?? 0} in Trash &middot; {storage.pinned_count} pinned</div>
+          <div class="mt-1 text-[11px] text-muted-foreground">{t('analytics.trashPinnedMeta', { trash: storage.trash_count ?? 0, pinned: storage.pinned_count })}</div>
         </div>
         </div>
       </section>
@@ -279,56 +295,56 @@
       <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:flex lg:justify-between">
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">Traffic In ({loadedRange})</span>
+          <span class="min-w-0 truncate">{t('analytics.trafficIn', { range: loadedRangeLabel })}</span>
           <ArrowDownToLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.inBytes)}</div>
-        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{totals.uploads} uploads</div>
+        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{tp('plural.upload', totals.uploads)}</div>
       </div>
 
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">Traffic Out ({loadedRange})</span>
+          <span class="min-w-0 truncate">{t('analytics.trafficOut', { range: loadedRangeLabel })}</span>
           <ArrowUpFromLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.outBytes)}</div>
-        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{totals.downloads} downloads &middot; {totals.views} views</div>
+        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{t('analytics.trafficOutMeta', { downloads: totals.downloads, views: totals.views })}</div>
       </div>
 
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">API Errors ({loadedRange})</span>
+          <span class="min-w-0 truncate">{t('analytics.apiErrors', { range: loadedRangeLabel })}</span>
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{totals.errors}</div>
-        <div class="mt-0.5 text-[11px] text-muted-foreground">Observed 5xx/upload errors</div>
+        <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.apiErrorsMeta')}</div>
       </div>
 
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">Data Points</span>
+          <span class="min-w-0 truncate">{t('analytics.dataPoints')}</span>
           <Activity class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{series.length}</div>
-        <div class="mt-0.5 text-[11px] text-muted-foreground">Hourly buckets</div>
+        <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.hourlyBuckets')}</div>
       </div>
       </div>
       <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="font-medium">Bandwidth ({loadedRange})</div>
+        <div class="font-medium">{t('analytics.bandwidth', { range: loadedRangeLabel })}</div>
         <div class="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span class="inline-flex items-center gap-1.5">
-            <span class="h-2 w-2 rounded-full bg-foreground"></span> Traffic Out
+            <span class="h-2 w-2 rounded-full bg-foreground"></span> {t('analytics.legendOut')}
           </span>
           <span class="inline-flex items-center gap-1.5">
-            <span class="h-2 w-2 rounded-full border border-foreground bg-background"></span> Traffic In
+            <span class="h-2 w-2 rounded-full border border-foreground bg-background"></span> {t('analytics.legendIn')}
           </span>
         </div>
       </div>
 
       {#if series.length === 0}
         <div class="flex h-36 items-center justify-center rounded-md border border-dashed border-border text-[11px] text-muted-foreground">
-          No traffic recorded in the selected {loadedRange} window.
+          {t('analytics.noTraffic', { range: loadedRangeLabel })}
         </div>
       {:else}
         <div class="relative">
@@ -336,7 +352,7 @@
             viewBox={`0 0 ${W} ${H}`}
             class="h-44 w-full overflow-visible text-foreground"
             role="img"
-            aria-label={`Bandwidth chart for ${loadedRange}`}
+            aria-label={t('analytics.chartAria', { range: loadedRangeLabel })}
             onmouseleave={() => (hoverIdx = null)}
           >
             <!-- Horizontal gridlines + Y labels -->
@@ -390,11 +406,11 @@
           {#if hoverIdx !== null && series[hoverIdx]}
             {@const b = series[hoverIdx]}
             <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-1.5 inset-surface font-mono text-[11px]">
-              <span class="text-muted-foreground">{new Date(b.bucket_ts * 1000).toLocaleString()}</span>
+              <span class="text-muted-foreground">{formatDateTime(new Date(b.bucket_ts * 1000))}</span>
               <div class="flex flex-wrap items-center gap-3">
-                <span>Out: <strong class="text-foreground">{formatBytes(b.bytes_out)}</strong></span>
-                <span>In: <strong class="text-foreground">{formatBytes(b.bytes_in)}</strong></span>
-                <span class="text-muted-foreground">{b.uploads} up &middot; {b.downloads} dl &middot; {b.views} views</span>
+                <span>{t('analytics.legendOut')}: <strong class="text-foreground">{formatBytes(b.bytes_out)}</strong></span>
+                <span>{t('analytics.legendIn')}: <strong class="text-foreground">{formatBytes(b.bytes_in)}</strong></span>
+                <span class="text-muted-foreground">{tp('plural.upload', b.uploads)} &middot; {tp('plural.download', b.downloads)} &middot; {tp('plural.view', b.views)}</span>
               </div>
             </div>
           {/if}
@@ -402,7 +418,7 @@
       {/if}
 
       {#if data?.note}
-        <p class="text-[11px] text-muted-foreground">{data.note}</p>
+        <p class="text-[11px] text-muted-foreground">{t('analytics.trafficNote')}</p>
       {/if}
       </div>
     </section>
@@ -410,7 +426,7 @@
     <!-- Global Top Files -->
     {#if data && data.top.length > 0}
       <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div class="font-medium">Top Files (Server-wide)</div>
+        <div class="font-medium">{t('analytics.topFilesServer')}</div>
         <div class="divide-y divide-border rounded-md border border-border inset-surface">
           {#each data.top as f (f.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">

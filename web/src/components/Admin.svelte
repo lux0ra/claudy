@@ -50,6 +50,7 @@
     X,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
+  import LanguageToggle from './LanguageToggle.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
@@ -69,13 +70,18 @@
   } from '../lib/api';
   import {
     copyToClipboard,
+    formatDuration,
+  } from '../lib/utils';
+  import {
     formatBytes,
     formatDate,
-    formatDuration,
     formatETA,
     formatRetention,
     formatSpeed,
-  } from '../lib/utils';
+    t,
+    tp,
+    translateError,
+  } from '../lib/i18n/index.svelte';
 
   let { initialTab = 'files' }: { initialTab?: 'files' | 'analytics' | 'settings' } = $props();
 
@@ -672,7 +678,7 @@
       }
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
-      showToast(e instanceof Error ? e.message : 'Failed to load files', 'err');
+      showToast(translateError(e, 'files.loadFailed'), 'err');
     } finally {
       loadingFiles = false;
     }
@@ -841,7 +847,7 @@
       if (statsInterval) clearInterval(statsInterval);
       statsInterval = setInterval(loadStats, 15000);
     } catch (err) {
-      loginError = err instanceof Error ? err.message : 'Invalid credentials';
+      loginError = translateError(err, 'err.auth.invalid_credentials');
     } finally {
       loggingIn = false;
     }
@@ -851,7 +857,7 @@
     try {
       await api.logout(everywhere);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Sign out failed', 'err');
+      showToast(translateError(error), 'err');
       return;
     }
     authenticated = false;
@@ -939,7 +945,7 @@
         const isAbort =
           (err instanceof DOMException && err.name === 'AbortError') ||
           (err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('cancelled')));
-        const msg = isAbort ? 'Cancelled' : err instanceof Error ? err.message : 'Upload failed';
+        const msg = isAbort ? t('common.cancelled') : translateError(err, 'files.uploadFailed');
         const st = isAbort ? 'cancelled' : 'error';
         queue = queue.map((q) => (q.uid === uid ? { ...q, status: st, error: msg } : q));
       })
@@ -1002,13 +1008,13 @@
       const nextTotal = Math.max(0, total - 1);
       deleteTarget = null;
       deletePermanent = false;
-      showToast(res.trashed ? 'Moved to Trash' : 'Permanently deleted');
+      showToast(res.trashed ? t('files.movedToTrash') : t('files.permanentlyDeleted'));
       if (files.length <= 1 && pageOffset > 0 && nextTotal > 0) {
         pageOffset = Math.floor((nextTotal - 1) / PAGE_SIZE) * PAGE_SIZE;
       }
       await loadAll();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Delete failed', 'err');
+      showToast(translateError(e), 'err');
     } finally {
       deleting = false;
     }
@@ -1017,10 +1023,10 @@
   async function restoreSingleFile(f: FileItem) {
     try {
       await api.restoreFile(f.id);
-      showToast(`Restored ${f.original_name}`);
+      showToast(t('files.fileRestored'));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Restore failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1033,10 +1039,10 @@
       } else {
         files = files.map((x) => (x.id === updated.id ? updated : x));
       }
-      showToast(updated.favorite ? 'Added to Favorites' : 'Removed from Favorites');
+      showToast(updated.favorite ? t('files.addedFavorite') : t('files.removedFavorite'));
       loadStats();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1056,10 +1062,10 @@
       newFolderName = '';
       newFolderParentId = '';
       newFolderOpen = false;
-      showToast('Folder created');
+      showToast(t('files.folderCreated'));
       await loadFolders();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create folder', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1069,10 +1075,10 @@
     try {
       await api.updateFolder(renameFolderTarget.id, { name: renameFolderValue.trim() });
       renameFolderTarget = null;
-      showToast('Folder renamed');
+      showToast(t('files.folderRenamed'));
       await loadFolders();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1084,17 +1090,17 @@
     }
     try {
       const res = await api.deleteFolder(folder.id, false, 'trash');
-      showToast(res.trashed ? 'Folder moved to Trash' : 'Folder deleted');
+      showToast(res.trashed ? t('files.folderMovedToTrash') : t('files.folderDeleted'));
       await loadAll();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Delete folder failed';
+      const msg = err instanceof Error ? err.message : '';
       // If Trash policy was disabled while UI was open, require explicit permanent-delete confirmation (F-01).
       if (msg.toLowerCase().includes('trash is disabled')) {
         loadStats();
         deleteFolderTarget = folder;
         return;
       }
-      showToast(msg, 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1106,9 +1112,9 @@
       const res = await api.deleteFolder(target.id, true, 'permanent');
       deleteFolderTarget = null;
       if (res.pending_cleanup) {
-        showToast('Folder deleted (physical storage cleanup queued)');
+        showToast(t('files.folderDeletedPending'));
       } else {
-        showToast('Folder permanently deleted');
+        showToast(t('files.folderDeletedPerm'));
       }
       if (currentFolderId === target.id) {
         currentFolderId = parentFolderId;
@@ -1116,7 +1122,7 @@
       }
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete folder failed', 'err');
+      showToast(translateError(err), 'err');
     } finally {
       deletingFolder = false;
     }
@@ -1125,10 +1131,10 @@
   async function restoreFolderItem(folder: FolderItem) {
     try {
       await api.restoreFolder(folder.id);
-      showToast(`Restored folder ${folder.name}`);
+      showToast(t('files.folderRestored', { name: folder.name }));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Restore failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1142,15 +1148,15 @@
         const ids = selectedIds.has(item.id) ? Array.from(selectedIds) : [item.id];
         await api.bulkFiles('move_folder', ids, { folderId: targetFolderId });
         selectedIds = new Set();
-        showToast(`Moved ${ids.length} file(s)`);
+        showToast(t('files.movedCount', { count: ids.length }));
       } else {
         if (item.id === targetFolderId) return;
         await api.updateFolder(item.id, { parent_id: targetFolderId });
-        showToast('Folder moved');
+        showToast(t('files.folderMoved'));
       }
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1162,10 +1168,10 @@
       moveModalFiles = null;
       selectedIds = new Set();
       selectionMode = false;
-      showToast('Moved to folder');
+      showToast(t('files.movedToFolder'));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1175,10 +1181,10 @@
     try {
       await api.updateFolder(moveFolderTarget.id, { parent_id: moveTargetFolderId });
       moveFolderTarget = null;
-      showToast('Folder moved');
+      showToast(t('files.folderMoved'));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Move folder failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1207,9 +1213,9 @@
   );
 
   const uploadOptionsSummary = $derived.by(() => {
-    const target = uploadStorage === 'local' ? 'SSD' : uploadStorage === 'oci' ? 'OCI' : 'Auto';
-    const exp = uploadRetention === 0 ? 'Never' : uploadRetention === 1 ? '24h' : `${uploadRetention}d`;
-    return uploadPinned ? `${target} · ${exp} · Pinned` : `${target} · ${exp}`;
+    const target = uploadStorage === 'local' ? 'SSD' : uploadStorage === 'oci' ? 'OCI' : t('files.auto');
+    const exp = uploadRetention === 0 ? t('time.permanent') : uploadRetention === 1 ? t('time.hours24') : t('time.daysShort', { count: uploadRetention });
+    return uploadPinned ? `${target} · ${exp} · ${t('time.pinned')}` : `${target} · ${exp}`;
   });
 
   // Tag actions
@@ -1235,10 +1241,10 @@
       const updated = await api.updateFile(tagEditorFile.id, { tag_ids: Array.from(tagEditorSelected) });
       files = files.map((x) => (x.id === updated.id ? updated : x));
       tagEditorFile = null;
-      showToast('Tags updated');
+      showToast(t('files.tagsUpdated'));
       loadTags();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update tags', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1255,9 +1261,9 @@
       }
       newTagName = '';
       newTagColor = '';
-      showToast(`Tag "${created.name}" created`);
+      showToast(t('files.tagCreated', { name: created.name }));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create tag', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1265,10 +1271,10 @@
     try {
       await api.deleteTag(id);
       if (selectedTagId === id) selectedTagId = '';
-      showToast('Tag deleted');
+      showToast(t('files.tagDeleted'));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to delete tag', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1276,10 +1282,10 @@
     try {
       const res = await api.emptyTrash();
       emptyTrashOpen = false;
-      showToast(`Emptied Trash (${res.purged} file(s) permanently removed)`);
+      showToast(t('files.trashEmptied', { count: res.purged }));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Empty Trash failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1290,9 +1296,9 @@
       const updated = await api.updateFile(renameTarget.id, { original_name: renameValue.trim() });
       files = files.map((f) => (f.id === updated.id ? updated : f));
       renameTarget = null;
-      showToast('Renamed');
+      showToast(t('files.fileRenamed'));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1300,10 +1306,10 @@
     try {
       const updated = await api.updateFile(f.id, { pinned: !f.pinned });
       files = files.map((x) => (x.id === updated.id ? updated : x));
-      showToast(updated.pinned ? 'Pinned (excluded from auto-delete)' : 'Unpinned');
+      showToast(updated.pinned ? t('files.pinned') : t('files.unpinned'));
       loadStats();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1320,22 +1326,22 @@
       const updated = await api.updateFile(retentionTarget.id, payload);
       files = files.map((x) => (x.id === updated.id ? updated : x));
       retentionTarget = null;
-      showToast('Retention updated');
+      showToast(t('files.retentionUpdated'));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
   async function moveStorage(f: FileItem) {
     const target = f.storage_type === 'local' ? 'oci' : 'local';
     try {
-      showToast(`Moving to ${target.toUpperCase()}...`);
+      showToast(t('files.movingTo', { target: target.toUpperCase() }));
       const updated = await api.moveFile(f.id, target);
       files = files.map((x) => (x.id === updated.id ? updated : x));
-      showToast(`Moved to ${target.toUpperCase()} (URL unchanged)`);
+      showToast(t('files.movedToStorage', { target: target.toUpperCase() }));
       loadStats();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1352,10 +1358,10 @@
       lastSelectedId = '';
       bulkDeleteOpen = false;
       deletePermanent = false;
-      showToast(`Updated ${res.affected} file(s)`);
+      showToast(t('files.bulkUpdated', { count: res.affected }));
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bulk action failed', 'err');
+      showToast(translateError(err), 'err');
     } finally {
       deleting = false;
     }
@@ -1365,10 +1371,10 @@
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     try {
-      showToast('Streaming ZIP archive...');
+      showToast(t('files.streamingZip'));
       await api.downloadZip(ids);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'ZIP download failed', 'err');
+      showToast(translateError(err), 'err');
     }
   }
 
@@ -1378,7 +1384,7 @@
     noteInitContent = '';
     noteInitLang = 'markdown';
     const copied = await copyToClipboard(created.view_url);
-    showToast(copied ? 'Note published & link copied' : `Note published (${created.view_url})`);
+    showToast(copied ? t('files.notePublishedCopied') : t('files.notePublished', { url: created.view_url }));
     await loadAll();
   }
 
@@ -1386,16 +1392,16 @@
     syncing = true;
     try {
       const res = await api.sync();
-      showToast(res.added > 0 ? `Indexed ${res.added} existing files` : 'Index is up to date');
+      showToast(res.added > 0 ? t('files.syncDone', { count: res.added }) : t('files.syncUpToDate'));
       await loadAll();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Sync failed', 'err');
+      showToast(translateError(e), 'err');
     } finally {
       syncing = false;
     }
   }
 
-  async function copy(url: string, label = 'Link copied') {
+  async function copy(url: string, label = t('shareModal.linkCopied')) {
     if (await copyToClipboard(url)) showToast(label);
   }
 
@@ -1423,7 +1429,8 @@
   />
 {:else if !authenticated}
   <div class="min-h-screen flex flex-col items-center justify-center bg-background p-4">
-    <div class="absolute top-4 right-4">
+    <div class="absolute top-4 right-4 flex items-center gap-1">
+      <LanguageToggle />
       <ThemeToggle />
     </div>
     <div class="w-full max-w-xs rounded-xl border border-border bg-card p-6 shadow-xs">
@@ -1433,7 +1440,7 @@
         </div>
         <div>
           <h1 class="text-sm font-semibold tracking-tight">Claudy</h1>
-          <p class="text-xs text-muted-foreground">Personal file host</p>
+          <p class="text-xs text-muted-foreground">{t('brand.subtitle')}</p>
         </div>
       </div>
 
@@ -1444,14 +1451,14 @@
             onclick={() => { authMode = 'login'; loginError = ''; }}
             class={`rounded py-1 font-medium cursor-pointer ${authMode === 'login' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
           >
-            Sign in
+            {t('auth.signIn')}
           </button>
           <button
             type="button"
             onclick={() => { authMode = 'register'; loginError = ''; }}
             class={`rounded py-1 font-medium cursor-pointer ${authMode === 'register' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
           >
-            Register
+            {t('auth.switchToRegister')}
           </button>
         </div>
       {/if}
@@ -1461,7 +1468,7 @@
           <input
             type="text"
             bind:value={loginUsername}
-            placeholder="Username"
+            placeholder={t('auth.username')}
             autocomplete="username"
             required
             class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
@@ -1470,7 +1477,7 @@
         <input
           type="password"
           bind:value={password}
-          placeholder={multiUser.enabled ? (authMode === 'register' ? 'Password (8+ chars)' : 'Password') : 'Admin password'}
+          placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
           autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
           required
           class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
@@ -1479,7 +1486,7 @@
           <input
             type="text"
             bind:value={regInviteCode}
-            placeholder="Invite code"
+            placeholder={t('auth.inviteCode')}
             required
             class="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
           />
@@ -1493,8 +1500,8 @@
           class="h-9 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
         >
           {loggingIn
-            ? (authMode === 'register' ? 'Creating account...' : 'Signing in...')
-            : (authMode === 'register' ? 'Create account' : 'Sign in')}
+            ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
+            : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
         </button>
       </form>
     </div>
@@ -1514,7 +1521,7 @@
             <span>Claudy</span>
           </button>
 
-          <nav class="hidden sm:flex items-center gap-1 text-xs" aria-label="Primary navigation">
+          <nav class="hidden sm:flex items-center gap-1 text-xs" aria-label={t('nav.library')}>
             <button
               type="button"
               onclick={() => switchTab('files')}
@@ -1523,7 +1530,7 @@
                 activeTab === 'files' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Files
+              {t('nav.files')}
             </button>
             <button
               type="button"
@@ -1533,7 +1540,7 @@
                 activeTab === 'analytics' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Analytics
+              {t('nav.analytics')}
             </button>
             <button
               type="button"
@@ -1543,7 +1550,7 @@
                 activeTab === 'settings' ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Settings
+              {t('nav.settings')}
             </button>
           </nav>
         </div>
@@ -1554,19 +1561,20 @@
               type="button"
               onclick={handleSync}
               disabled={syncing}
-              title="Sync existing files from storage"
+              title={t('files.syncStorage')}
               class="hidden sm:inline-flex h-8 px-2.5 items-center justify-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw class={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>Sync</span>
+              <span>{t('files.syncStorage')}</span>
             </button>
           {/if}
+          <LanguageToggle />
           <ThemeToggle />
           <button
             type="button"
             onclick={() => handleLogout()}
-            title="Sign out"
-            aria-label="Sign out"
+            title={t('auth.logout')}
+            aria-label={t('auth.logout')}
             class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
           >
             <LogOut class="h-3.5 w-3.5" />
@@ -1631,7 +1639,7 @@
         {#if stats?.storage.oci_lifecycle_warn}
           <div class="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
             <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-            <span>OCI bucket has an active lifecycle delete policy that may override pinned files stored in OCI.</span>
+            <span>{t('files.ociLifecycleWarn')}</span>
           </div>
         {/if}
 
@@ -1641,8 +1649,8 @@
             <div class="flex items-center gap-2 min-w-0">
               <Users class="h-4 w-4 shrink-0 text-foreground" />
               <span class="truncate">
-                Managing files of <strong class="font-mono text-foreground">@{managedUser.username}</strong>
-                <span class="hidden sm:inline text-muted-foreground">&middot; Ownership preserved &middot; Uploads disabled</span>
+                {t('files.managingUser', { username: managedUser.username })}
+                <span class="hidden sm:inline text-muted-foreground">&middot; {t('files.managingHint')}</span>
               </span>
             </div>
             <button
@@ -1650,7 +1658,7 @@
               onclick={exitManagedMode}
               class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
             >
-              Exit management
+              {t('files.exitManagement')}
             </button>
           </div>
         {/if}
@@ -1703,17 +1711,17 @@
                   <button
                     type="button"
                     onclick={toggleSidebar}
-                    title="Toggle sidebar"
-                    aria-label="Toggle sidebar"
+                    title={t('nav.toggleSidebar')}
+                    aria-label={t('nav.toggleSidebar')}
                     class="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
                   >
                     <PanelLeft class="h-3.5 w-3.5" />
                   </button>
-                  <span>{section === 'folders' ? 'Folders' : 'Library'}</span>
+                  <span>{section === 'folders' ? t('nav.folders') : t('nav.library')}</span>
                   {#if sharedFolderPerm === 'view'}
-                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Read-only</span>
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{t('nav.readOnly')}</span>
                   {:else if sharedFolderPerm === 'edit'}
-                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">Can edit</span>
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">{t('nav.canEdit')}</span>
                   {/if}
                 </div>
 
@@ -1725,25 +1733,25 @@
                         <button
                           type="button"
                           onclick={() => openFolder(parentFolderId)}
-                          aria-label="Back to parent folder"
-                          title="Back"
+                          aria-label={t('nav.backToParent')}
+                          title={t('common.back')}
                           class="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
                         >
                           <ChevronLeft class="h-4 w-4" />
                         </button>
                         <h1
-                          title={currentFolderName || 'Folder'}
+                          title={currentFolderName || t('nav.folders')}
                           class="min-w-0 truncate text-lg font-semibold tracking-tight text-foreground"
                         >
-                          {currentFolderName || 'Folder'}
+                          {currentFolderName || t('nav.folders')}
                         </h1>
                       {:else}
-                        <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">Folders</h1>
+                        <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">{t('nav.folders')}</h1>
                       {/if}
                     </div>
 
                     <!-- Desktop breadcrumbs (preserved as-is) -->
-                    <nav class="hidden sm:flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label="Folder breadcrumbs">
+                    <nav class="hidden sm:flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label={t('nav.folders')}>
                       <button
                         type="button"
                         onclick={() => openFolder('')}
@@ -1778,7 +1786,7 @@
                     </nav>
                   {:else}
                     <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">
-                      {section === 'all' ? 'All files' : section === 'favorites' ? 'Favorites' : section === 'recent' ? 'Recent' : 'Trash'}
+                      {section === 'all' ? t('nav.allFiles') : section === 'favorites' ? t('nav.favorites') : section === 'recent' ? t('nav.recent') : t('nav.trash')}
                     </h1>
                   {/if}
 
@@ -1811,7 +1819,7 @@
                     class="inline-flex sm:hidden h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
                   >
                     <Upload class="h-3.5 w-3.5" />
-                    <span>Upload</span>
+                    <span>{t('files.upload')}</span>
                   </button>
                   <button
                     type="button"
@@ -1819,7 +1827,7 @@
                     class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
                   >
                     <StickyNote class="h-3.5 w-3.5 text-muted-foreground" />
-                    <span>New Note</span>
+                    <span>{t('files.newNote')}</span>
                   </button>
                 {/if}
                 {#if section === 'folders' && !isReadOnlyShared}
@@ -1829,7 +1837,7 @@
                     class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
                   >
                     <FolderPlus class="h-3.5 w-3.5" />
-                    <span>New Folder</span>
+                    <span>{t('nav.newFolder')}</span>
                   </button>
                 {/if}
                 {#if section === 'trash' && ((stats?.personal?.trash_count ?? stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
@@ -1839,7 +1847,7 @@
                     class="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
-                    <span>Empty Trash</span>
+                    <span>{t('files.emptyTrash')}</span>
                   </button>
                 {/if}
               </div>
@@ -1884,12 +1892,12 @@
               <Upload class="h-4 w-4 shrink-0 text-muted-foreground" />
               <div class="min-w-0">
                 <p class="truncate text-xs font-medium text-foreground">
-                  <span class="hidden sm:inline">Drop files, click to upload, or paste (⌘V)</span>
-                  <span class="sm:hidden">Tap to upload files</span>
+                  <span class="hidden sm:inline">{t('files.dropPromptDesktop')}</span>
+                  <span class="sm:hidden">{t('files.dropPromptMobile')}</span>
                 </p>
                 {#if section === 'folders' && breadcrumbs.length > 0}
                   <p class="truncate text-[11px] text-muted-foreground">
-                    Into <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span>
+                    {t('files.uploadInto')} <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span>
                   </p>
                 {/if}
               </div>
@@ -1904,7 +1912,7 @@
                     ? 'border-foreground/50 bg-accent text-foreground'
                     : 'border-border bg-background text-muted-foreground hover:text-foreground'
                 }`}
-                title="Upload target, expiry, and pin options"
+                title={t('files.uploadOptionsTitle')}
               >
                 <span>{uploadOptionsSummary}</span>
                 <ChevronDown class={`h-3 w-3 transition-transform ${showUploadOptions ? 'rotate-180' : ''}`} />
@@ -1915,38 +1923,38 @@
           {#if showUploadOptions}
             <div class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
               <label class="inline-flex items-center gap-1.5">
-                <span>Target</span>
+                <span>{t('files.target')}</span>
                 <select
                   bind:value={uploadStorage}
                   class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground"
                 >
-                  <option value="">Auto</option>
-                  <option value="local">Local SSD</option>
-                  <option value="oci">Object Storage</option>
+                  <option value="">{t('files.auto')}</option>
+                  <option value="local">{t('files.storageLocal')}</option>
+                  <option value="oci">{t('files.storageOci')}</option>
                 </select>
               </label>
 
               <label class="inline-flex items-center gap-1.5">
-                <span>Expires</span>
+                <span>{t('files.expires')}</span>
                 <select
                   bind:value={uploadRetention}
                   class="h-7 rounded border border-border bg-background px-2 text-xs text-foreground"
                 >
-                  <option value={1}>24 hours</option>
-                  <option value={7}>7 days</option>
-                  <option value={30}>30 days</option>
-                  <option value={90}>90 days</option>
-                  <option value={0}>Never</option>
+                  <option value={1}>{t('time.hours24')}</option>
+                  <option value={7}>{t('time.days7')}</option>
+                  <option value={30}>{t('time.days30')}</option>
+                  <option value={90}>{t('time.days90')}</option>
+                  <option value={0}>{t('time.permanent')}</option>
                 </select>
               </label>
 
               <label class="inline-flex items-center gap-1.5 cursor-pointer text-foreground">
                 <input type="checkbox" bind:checked={uploadPinned} class="accent-foreground" />
-                <span>Pin</span>
+                <span>{t('files.pin')}</span>
               </label>
 
               <span class="hidden sm:inline ml-auto text-[11px] text-muted-foreground">
-                Up to 2 GB resumable &middot; SHA-256 deduplicated
+                {t('files.uploadLimitHint')}
               </span>
             </div>
           {/if}
@@ -1955,9 +1963,9 @@
           {#if queue.length > 0}
             <div class="rounded-lg border border-border bg-card divide-y divide-border text-xs">
               <div class="flex items-center justify-between px-3 py-2 text-muted-foreground">
-                <span class="font-medium text-foreground">Upload Queue ({queue.length})</span>
+                <span class="font-medium text-foreground">{t('files.uploadQueue')} ({queue.length})</span>
                 <button type="button" onclick={clearFinishedQueue} class="hover:text-foreground cursor-pointer">
-                  Clear finished
+                  {t('files.clearCompleted')}
                 </button>
               </div>
               {#each queue as q (q.uid)}
@@ -1969,9 +1977,13 @@
                         {#if q.status === 'uploading'}
                           {q.percent}% {formatSpeed(q.speedBps)} {q.etaSeconds ? `· ${formatETA(q.etaSeconds)}` : ''}
                         {:else if q.status === 'done'}
-                          Done
+                          {t('common.done')}
                         {:else if q.status === 'error'}
                           {q.error}
+                        {:else if q.status === 'queued'}
+                          {t('files.queued')}
+                        {:else if q.status === 'cancelled'}
+                          {t('common.cancelled')}
                         {:else}
                           {q.status}
                         {/if}
@@ -1989,7 +2001,8 @@
                       <button
                         type="button"
                         onclick={() => retryQueueItem(q.uid)}
-                        title="Retry"
+                        title={t('common.retry')}
+                        aria-label={t('common.retry')}
                         class="rounded p-1 hover:bg-accent cursor-pointer"
                       >
                         <RotateCcw class="h-3.5 w-3.5" />
@@ -1999,7 +2012,8 @@
                       <button
                         type="button"
                         onclick={() => cancelQueueItem(q.uid)}
-                        title="Cancel"
+                        title={t('common.cancel')}
+                        aria-label={t('common.cancel')}
                         class="rounded p-1 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
                       >
                         <X class="h-3.5 w-3.5" />
@@ -2050,33 +2064,33 @@
                       {/if}
                     </div>
                     <div class="font-mono text-[10px] text-muted-foreground">
-                      {folder.file_count} files{folder.subfolder_count > 0 ? ` · ${folder.subfolder_count} folders` : ''}
+                      {tp('plural.file', folder.file_count)}{folder.subfolder_count > 0 ? ` · ${tp('plural.folder', folder.subfolder_count)}` : ''}
                     </div>
                   </div>
                 </div>
                 <div class="flex items-center gap-0.5 shrink-0" role="presentation" onclick={(e) => e.stopPropagation()}>
                   {#if section === 'trash'}
-                    <button type="button" onclick={() => restoreFolderItem(folder)} title="Restore folder" class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => restoreFolderItem(folder)} title={t('files.restoreFolderTooltip')} aria-label={t('files.restoreFolderTooltip')} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
                       <RotateCcw class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => removeFolder(folder, true)} title="Delete permanently" class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                    <button type="button" onclick={() => removeFolder(folder, true)} title={t('files.deleteFolderPermTooltip')} aria-label={t('files.deleteFolderPermTooltip')} class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else if !sharedFolderPerm}
-                    <button type="button" onclick={() => openShareModal({ type: 'folder', id: folder.id, name: folder.name, visibility: folder.visibility })} title="Share & access" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => openShareModal({ type: 'folder', id: folder.id, name: folder.name, visibility: folder.visibility })} title={t('files.shareAccess')} aria-label={t('files.shareAccess')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Share2 class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title={t('files.renameFolderTooltip')} aria-label={t('files.renameFolderTooltip')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Pencil class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => { moveFolderTarget = folder; moveTargetFolderId = folder.parent_id || ''; }} title="Move folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => { moveFolderTarget = folder; moveTargetFolderId = folder.parent_id || ''; }} title={t('files.moveFolderTooltip')} aria-label={t('files.moveFolderTooltip')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <FolderInput class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => removeFolder(folder, false)} title={trashEnabled ? 'Move folder to Trash' : 'Delete folder permanently'} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                    <button type="button" onclick={() => removeFolder(folder, false)} title={trashEnabled ? t('files.deleteFolderTooltip') : t('files.deleteFolderPermTooltip')} aria-label={trashEnabled ? t('files.deleteFolderTooltip') : t('files.deleteFolderPermTooltip')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else if sharedFolderPerm === 'edit'}
-                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title="Rename folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                    <button type="button" onclick={() => { renameFolderTarget = folder; renameFolderValue = folder.name; }} title={t('files.renameFolderTooltip')} aria-label={t('files.renameFolderTooltip')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Pencil class="h-3.5 w-3.5" />
                     </button>
                   {/if}
@@ -2090,20 +2104,20 @@
         {#if selectedIds.size > 0}
           <section class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
             <div class="flex items-center gap-2">
-              <span class="font-medium font-mono">{selectedIds.size} selected</span>
+              <span class="font-medium font-mono">{tp('plural.selected', selectedIds.size)}</span>
               <button
                 type="button"
                 onclick={toggleSelectAll}
                 class="text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                {selectedIds.size === files.length ? 'None' : 'All'}
+                {selectedIds.size === files.length ? t('common.none') : t('common.all')}
               </button>
               <button
                 type="button"
                 onclick={() => { selectedIds = new Set(); selectionMode = false; showBulkMore = false; }}
                 class="text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                Done
+                {t('common.done')}
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
@@ -2113,14 +2127,14 @@
                   onclick={() => runBulk('restore')}
                   class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
-                  <RotateCcw class="h-3.5 w-3.5" /> Restore
+                  <RotateCcw class="h-3.5 w-3.5" /> {t('common.restore')}
                 </button>
                 <button
                   type="button"
                   onclick={() => { deletePermanent = true; bulkDeleteOpen = true; }}
                   class="inline-flex h-8 sm:h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                 >
-                  <Trash2 class="h-3.5 w-3.5" /> Delete
+                  <Trash2 class="h-3.5 w-3.5" /> {t('common.delete')}
                 </button>
               {:else}
                 <button
@@ -2128,14 +2142,14 @@
                   onclick={() => { moveModalFiles = Array.from(selectedIds); moveTargetFolderId = currentFolderId; }}
                   class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
-                  <FolderInput class="h-3.5 w-3.5" /> Move
+                  <FolderInput class="h-3.5 w-3.5" /> {t('common.move')}
                 </button>
                 <button
                   type="button"
                   onclick={() => runBulk('favorite')}
                   class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                 >
-                  <Star class="h-3.5 w-3.5" /> <span class="hidden sm:inline">Favorite</span>
+                  <Star class="h-3.5 w-3.5" /> <span class="hidden sm:inline">{t('files.favoriteAction')}</span>
                 </button>
                 <button
                   type="button"
@@ -2151,7 +2165,7 @@
                     class="inline-flex h-8 sm:h-7 items-center gap-1 rounded border border-border px-2.5 hover:bg-accent cursor-pointer"
                   >
                     <MoreHorizontal class="h-3.5 w-3.5" />
-                    <span class="hidden sm:inline">More</span>
+                    <span class="hidden sm:inline">{t('files.more')}</span>
                   </button>
                   {#if showBulkMore}
                     <div
@@ -2162,19 +2176,19 @@
                       class="absolute right-0 bottom-9 sm:bottom-auto sm:top-8 z-40 w-48 rounded-lg border border-border bg-card p-1.5 shadow-lg space-y-1 text-xs"
                     >
                       <button type="button" onclick={() => { runBulkZip(); showBulkMore = false; }} class="flex sm:hidden w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                        <Download class="h-3.5 w-3.5 text-muted-foreground" /> Download ZIP
+                        <Download class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.downloadZip')}
                       </button>
                       <button type="button" onclick={() => { runBulk('pin'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                        <Pin class="h-3.5 w-3.5 text-muted-foreground" /> Pin selected
+                        <Pin class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.pinSelected')}
                       </button>
                       <button type="button" onclick={() => { runBulk('unpin'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                        <PinOff class="h-3.5 w-3.5 text-muted-foreground" /> Unpin selected
+                        <PinOff class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.unpinSelected')}
                       </button>
                       <button type="button" onclick={() => { runBulk('set_visibility', { visibility: 'private' }); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                        <Lock class="h-3.5 w-3.5 text-muted-foreground" /> Make private
+                        <Lock class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.makePrivate')}
                       </button>
                       <button type="button" onclick={() => { runBulk('set_visibility', { visibility: 'public' }); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
-                        <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> Make public
+                        <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.makePublic')}
                       </button>
                       {#if tags.length > 0}
                         <select
@@ -2189,7 +2203,7 @@
                           }}
                           class="h-7 w-full rounded border border-border bg-background px-2 text-xs"
                         >
-                          <option value="">Tag selected...</option>
+                          <option value="">{t('files.tagSelected')}</option>
                           {#each tags as t (t.id)}
                             <option value={`add:${t.id}`}>+ {t.name}</option>
                           {/each}
@@ -2209,12 +2223,12 @@
                         }}
                         class="h-7 w-full rounded border border-border bg-background px-2 text-xs"
                       >
-                        <option value="">Set expiry...</option>
-                        <option value="1">24 hours</option>
-                        <option value="7">7 days</option>
-                        <option value="30">30 days</option>
-                        <option value="90">90 days</option>
-                        <option value="0">Never</option>
+                        <option value="">{t('files.setExpiry')}</option>
+                        <option value="1">{t('time.hours24')}</option>
+                        <option value="7">{t('time.days7')}</option>
+                        <option value="30">{t('time.days30')}</option>
+                        <option value="90">{t('time.days90')}</option>
+                        <option value="0">{t('time.permanent')}</option>
                       </select>
                     </div>
                   {/if}
@@ -2224,7 +2238,7 @@
                   onclick={() => { deletePermanent = false; bulkDeleteOpen = true; showBulkMore = false; }}
                   class="inline-flex h-8 sm:h-7 items-center gap-1 rounded bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                 >
-                  <Trash2 class="h-3.5 w-3.5" /> Trash
+                  <Trash2 class="h-3.5 w-3.5" /> {t('files.trashAction')}
                 </button>
               {/if}
             </div>
@@ -2241,7 +2255,7 @@
               type="search"
               bind:value={searchQuery}
               oninput={onSearchInput}
-              placeholder="Search files, ID, tags..."
+              placeholder={t('files.searchPlaceholder')}
               class="h-9 sm:h-8 w-full rounded-md border border-border bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
             />
           </div>
@@ -2257,7 +2271,7 @@
               }`}
             >
               <SlidersHorizontal class="h-3.5 w-3.5" />
-              <span>Filters</span>
+              <span>{t('files.filters')}</span>
               {#if activeFilterCount > 0}
                 <span class="rounded bg-foreground px-1 py-0.2 font-mono text-[10px] text-background">{activeFilterCount}</span>
               {/if}
@@ -2266,14 +2280,14 @@
             <select
               bind:value={sortBy}
               onchange={() => { pageOffset = 0; loadFiles(); }}
-              aria-label="Sort files"
+              aria-label={t('dialog.sortAria')}
               class="h-9 sm:h-8 rounded-md border border-border bg-card px-2 text-xs text-foreground"
             >
-              <option value="date">Date</option>
-              <option value="name">Name</option>
-              <option value="size">Size</option>
-              <option value="expiry">Expiry</option>
-              {#if section === 'trash'}<option value="deleted">Deleted</option>{/if}
+              <option value="date">{t('files.sortDate')}</option>
+              <option value="name">{t('files.sortName')}</option>
+              <option value="size">{t('files.sortSize')}</option>
+              <option value="expiry">{t('files.sortExpiry')}</option>
+              {#if section === 'trash'}<option value="deleted">{t('files.sortDeleted')}</option>{/if}
             </select>
 
             <button
@@ -2282,7 +2296,7 @@
                 selectionMode = !selectionMode;
                 if (!selectionMode) selectedIds = new Set();
               }}
-              title="Toggle multi-select mode"
+              title={t('files.toggleSelectTitle')}
               class={`inline-flex h-9 sm:h-8 items-center gap-1 rounded-md border px-2.5 transition-colors cursor-pointer ${
                 selectionMode || selectedIds.size > 0
                   ? 'border-foreground bg-foreground text-background font-medium'
@@ -2290,15 +2304,15 @@
               }`}
             >
               <CheckSquare class="h-3.5 w-3.5" />
-              <span class="hidden sm:inline">Select</span>
+              <span class="hidden sm:inline">{t('files.selectMode')}</span>
             </button>
 
             <div class="inline-flex h-9 sm:h-8 items-center rounded-md border border-border bg-card p-0.5">
               <button
                 type="button"
                 onclick={() => setView('grid')}
-                title="Grid view"
-                aria-label="Grid view"
+                title={t('files.gridView')}
+                aria-label={t('files.gridView')}
                 class={`rounded p-1.5 cursor-pointer ${viewMode === 'grid' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
               >
                 <LayoutGrid class="h-3.5 w-3.5" />
@@ -2306,8 +2320,8 @@
               <button
                 type="button"
                 onclick={() => setView('list')}
-                title="List view"
-                aria-label="List view"
+                title={t('files.listView')}
+                aria-label={t('files.listView')}
                 class={`rounded p-1.5 cursor-pointer ${viewMode === 'list' ? 'bg-accent text-foreground' : 'text-muted-foreground'}`}
               >
                 <List class="h-3.5 w-3.5" />
@@ -2323,16 +2337,16 @@
               onchange={() => { pageOffset = 0; loadFiles(); }}
               class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
             >
-              <option value="all">All types</option>
-              <option value="image">Images</option>
-              <option value="video">Videos</option>
-              <option value="audio">Audio</option>
-              <option value="note">Notes</option>
-              <option value="code">Code</option>
-              <option value="text">Text</option>
-              <option value="pdf">PDF</option>
-              <option value="archive">Archives</option>
-              <option value="file">Other</option>
+              <option value="all">{t('files.kindAll')}</option>
+              <option value="image">{t('files.kindImage')}</option>
+              <option value="video">{t('files.kindVideo')}</option>
+              <option value="audio">{t('files.kindAudio')}</option>
+              <option value="note">{t('files.kindNote')}</option>
+              <option value="code">{t('files.kindCode')}</option>
+              <option value="text">{t('files.kindText')}</option>
+              <option value="pdf">{t('files.kindPdf')}</option>
+              <option value="archive">{t('files.kindArchive')}</option>
+              <option value="file">{t('files.kindOther')}</option>
             </select>
 
             <select
@@ -2340,9 +2354,9 @@
               onchange={() => { pageOffset = 0; loadFiles(); }}
               class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
             >
-              <option value="all">All storage</option>
-              <option value="local">Local SSD</option>
-              <option value="oci">Object Storage</option>
+              <option value="all">{t('files.storageAll')}</option>
+              <option value="local">{t('files.storageLocal')}</option>
+              <option value="oci">{t('files.storageOci')}</option>
             </select>
 
             {#if tags.length > 0}
@@ -2351,7 +2365,7 @@
                 onchange={() => { pageOffset = 0; loadFiles(); }}
                 class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
               >
-                <option value="">All tags</option>
+                <option value="">{t('files.allTags')}</option>
                 {#each tags as t (t.id)}
                   <option value={t.id}>#{t.name}</option>
                 {/each}
@@ -2366,23 +2380,23 @@
               }`}
             >
               <Pin class="h-3.5 w-3.5" />
-              <span>Pinned only</span>
+              <span>{t('files.pinnedOnly')}</span>
             </button>
 
             <label class="inline-flex items-center gap-1.5">
-              <span class="shrink-0">From</span>
+              <span class="shrink-0">{t('files.dateFrom')}</span>
               <input type="date" bind:value={dateFrom} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-8 w-full sm:w-auto rounded-md border border-border bg-background px-2 text-xs text-foreground" />
             </label>
             <label class="inline-flex items-center gap-1.5">
-              <span class="shrink-0">To</span>
+              <span class="shrink-0">{t('files.dateTo')}</span>
               <input type="date" bind:value={dateTo} onchange={() => { pageOffset = 0; loadFiles(); }} class="h-8 w-full sm:w-auto rounded-md border border-border bg-background px-2 text-xs text-foreground" />
             </label>
             <label class="inline-flex items-center gap-1.5">
-              <span class="shrink-0">Min MB</span>
+              <span class="shrink-0">{t('files.minSize')}</span>
               <input type="number" min="0" step="0.5" bind:value={minSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="0" class="h-8 w-full sm:w-18 rounded-md border border-border bg-background px-2 text-xs text-foreground" />
             </label>
             <label class="inline-flex items-center gap-1.5">
-              <span class="shrink-0">Max MB</span>
+              <span class="shrink-0">{t('files.maxSize')}</span>
               <input type="number" min="0" step="0.5" bind:value={maxSizeMB} onchange={() => { pageOffset = 0; loadFiles(); }} placeholder="∞" class="h-8 w-full sm:w-18 rounded-md border border-border bg-background px-2 text-xs text-foreground" />
             </label>
 
@@ -2392,7 +2406,7 @@
                 onclick={resetAllFilters}
                 class="col-span-2 sm:col-span-1 sm:ml-auto h-8 rounded-md border border-border px-2.5 text-xs text-foreground hover:bg-accent cursor-pointer"
               >
-                Reset filters
+                {t('files.resetFilters')}
               </button>
             {/if}
           </div>
@@ -2400,12 +2414,12 @@
           <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
             {#if kindFilter !== 'all'}
               <button type="button" onclick={() => { kindFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
-                Type: {kindFilter} <X class="h-3 w-3 text-muted-foreground" />
+                {t('files.typeChip', { kind: kindFilter })} <X class="h-3 w-3 text-muted-foreground" />
               </button>
             {/if}
             {#if storageFilter !== 'all'}
               <button type="button" onclick={() => { storageFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
-                Storage: {storageFilter.toUpperCase()} <X class="h-3 w-3 text-muted-foreground" />
+                {t('files.storageChip', { storage: storageFilter.toUpperCase() })} <X class="h-3 w-3 text-muted-foreground" />
               </button>
             {/if}
             {#if selectedTagId}
@@ -2415,11 +2429,11 @@
             {/if}
             {#if pinnedOnly}
               <button type="button" onclick={() => { pinnedOnly = false; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
-                Pinned <X class="h-3 w-3 text-muted-foreground" />
+                {t('time.pinned')} <X class="h-3 w-3 text-muted-foreground" />
               </button>
             {/if}
             <button type="button" onclick={resetAllFilters} class="text-muted-foreground hover:text-foreground px-1 cursor-pointer">
-              Clear all
+              {t('files.clearAll')}
             </button>
           </div>
         {/if}
@@ -2434,30 +2448,30 @@
           <div class="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-4 py-12 text-center">
             <p class="text-sm font-medium text-foreground">
               {#if searchQuery.trim() || activeFilterCount > 0}
-                No matching files
+                {t('files.noMatchingFiles')}
               {:else if section === 'trash'}
-                Trash is empty
+                {t('files.emptyTrashDesc')}
               {:else if section === 'favorites'}
-                No favorites yet
+                {t('files.emptyFavorites')}
               {:else if section === 'folders'}
-                {folders.length > 0 ? 'No files directly in this folder' : 'This folder is empty'}
+                {folders.length > 0 ? t('files.emptyFolderNoDirect') : t('files.emptyFolderTitle')}
               {:else}
-                No files uploaded yet
+                {t('files.emptyTitle')}
               {/if}
             </p>
             <p class="max-w-xs text-xs text-muted-foreground">
               {#if searchQuery.trim() || activeFilterCount > 0}
-                Try adjusting your search query or clearing active filters.
+                {t('files.noMatchingDesc')}
               {:else if section === 'trash'}
-                Deleted files and folders stay here until purged.
+                {t('files.trashEmptyDesc')}
               {:else if section === 'favorites'}
-                Star any file to keep it pinned to your Favorites view.
+                {t('files.favoritesEmptyDesc')}
               {:else if section === 'folders'}
                 {isReadOnlyShared
-                  ? 'This shared folder is empty (Read-only).'
-                  : 'Upload files here or create a subfolder to organize your library.'}
+                  ? t('files.emptyFolderReadOnly')
+                  : t('files.emptyFolderDesc')}
               {:else}
-                Drop files above, tap Upload, or create a Markdown note.
+                {t('files.emptySubtitle')}
               {/if}
             </p>
             {#if searchQuery.trim() || activeFilterCount > 0}
@@ -2466,7 +2480,7 @@
                 onclick={() => { searchQuery = ''; resetAllFilters(); }}
                 class="mt-1 inline-flex h-8 items-center rounded-md border border-border bg-background px-3 text-xs hover:bg-accent cursor-pointer"
               >
-                Reset search &amp; filters
+                {t('files.resetSearchFilters')}
               </button>
             {/if}
           </div>
@@ -2531,7 +2545,7 @@
                   <button
                     type="button"
                     onclick={(e) => { e.stopPropagation(); toggleSelect(f.id, e); }}
-                    aria-label="Select file"
+                    aria-label={t('files.selectFileAria')}
                     class={`absolute top-2 left-2 flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded border text-[10px] transition-opacity cursor-pointer ${
                       selectedIds.has(f.id)
                         ? 'border-foreground bg-foreground text-background opacity-100'
@@ -2545,12 +2559,12 @@
 
                   <div class="absolute top-2 right-2 flex items-center gap-1">
                     {#if f.effective_private || f.visibility === 'private'}
-                      <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title="Private">
+                      <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title={t('common.private')}>
                         <Lock class="h-3 w-3" />
                       </span>
                     {/if}
                     {#if f.pinned}
-                      <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title="Pinned">
+                      <span class="rounded bg-background/85 p-1 text-foreground border border-border/60" title={t('time.pinned')}>
                         <Pin class="h-3 w-3" />
                       </span>
                     {/if}
@@ -2591,7 +2605,7 @@
                   <div class="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span class="inline-flex items-center gap-1 truncate">
                       <Clock class="h-3 w-3 shrink-0" />
-                      {section === 'trash' && f.trash_purge_at ? `Purges ${formatDate(f.trash_purge_at)}` : formatRetention(f.expires_at, f.pinned)}
+                      {section === 'trash' && f.trash_purge_at ? t('files.purgesAt', { date: formatDate(f.trash_purge_at) }) : formatRetention(f.expires_at, f.pinned)}
                     </span>
 
                     <div class="relative flex items-center gap-0.5 shrink-0" role="presentation" onclick={(e) => e.stopPropagation()}>
@@ -2599,7 +2613,8 @@
                         <button
                           type="button"
                           onclick={() => restoreSingleFile(f)}
-                          title="Restore file"
+                          title={t('files.restoreFileTooltip')}
+                          aria-label={t('files.restoreFileTooltip')}
                           class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <RotateCcw class="h-3.5 w-3.5" />
@@ -2607,7 +2622,8 @@
                         <button
                           type="button"
                           onclick={() => { deleteTarget = f; deletePermanent = true; }}
-                          title="Delete permanently"
+                          title={t('common.deletePermanent')}
+                          aria-label={t('common.deletePermanent')}
                           class="rounded p-1.5 sm:p-1 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
                         >
                           <Trash2 class="h-3.5 w-3.5" />
@@ -2616,15 +2632,17 @@
                         <button
                           type="button"
                           onclick={() => toggleFavorite(f)}
-                          title={f.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                          title={f.favorite ? t('files.removeFavorite') : t('files.addFavorite')}
+                          aria-label={f.favorite ? t('files.removeFavorite') : t('files.addFavorite')}
                           class={`rounded p-1.5 sm:p-1 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'hover:text-foreground'}`}
                         >
                           <Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} />
                         </button>
                         <button
                           type="button"
-                          onclick={() => copy(f.url, 'Direct link copied')}
-                          title="Copy direct URL"
+                          onclick={() => copy(f.url, t('files.directLinkCopied'))}
+                          title={t('files.copyDirectLink')}
+                          aria-label={t('files.copyDirectLink')}
                           class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <Copy class="h-3.5 w-3.5" />
@@ -2632,7 +2650,8 @@
                         <button
                           type="button"
                           onclick={(e) => openFileMenu(e, f.id)}
-                          title="More actions"
+                          title={t('files.moreActions')}
+                          aria-label={t('files.moreActions')}
                           class="rounded p-1.5 sm:p-1 hover:bg-accent hover:text-foreground cursor-pointer"
                         >
                           <MoreHorizontal class="h-3.5 w-3.5" />
@@ -2650,12 +2669,12 @@
               <thead class="border-b border-border bg-muted/40 text-muted-foreground">
                 <tr>
                   <th class="w-8 px-3 py-2.5"></th>
-                  <th class="px-3 py-2.5 font-medium">File</th>
-                  <th class="px-3 py-2.5 font-medium">Size</th>
-                  <th class="hidden sm:table-cell px-3 py-2.5 font-medium">Storage</th>
-                  <th class="hidden md:table-cell px-3 py-2.5 font-medium">Uploaded</th>
-                  <th class="hidden sm:table-cell px-3 py-2.5 font-medium">Retention</th>
-                  <th class="px-3 py-2.5 text-right font-medium">Actions</th>
+                  <th class="px-3 py-2.5 font-medium">{t('files.colFile')}</th>
+                  <th class="px-3 py-2.5 font-medium">{t('common.size')}</th>
+                  <th class="hidden sm:table-cell px-3 py-2.5 font-medium">{t('files.colStorage')}</th>
+                  <th class="hidden md:table-cell px-3 py-2.5 font-medium">{t('files.colUploaded')}</th>
+                  <th class="hidden sm:table-cell px-3 py-2.5 font-medium">{t('files.colRetention')}</th>
+                  <th class="px-3 py-2.5 text-right font-medium">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border">
@@ -2704,12 +2723,12 @@
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
                       <div class="inline-flex items-center gap-0.5">
                         {#if section === 'trash'}
-                          <button type="button" onclick={() => restoreSingleFile(f)} title="Restore" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><RotateCcw class="h-3.5 w-3.5" /></button>
-                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = true; }} title="Delete permanently" class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => restoreSingleFile(f)} title={t('common.restore')} aria-label={t('common.restore')} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><RotateCcw class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => { deleteTarget = f; deletePermanent = true; }} title={t('common.deletePermanent')} aria-label={t('common.deletePermanent')} class="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"><Trash2 class="h-3.5 w-3.5" /></button>
                         {:else}
-                          <button type="button" onclick={() => toggleFavorite(f)} title={f.favorite ? 'Unfavorite' : 'Favorite'} class={`rounded p-1.5 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'text-muted-foreground hover:text-foreground'}`}><Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} /></button>
-                          <button type="button" onclick={() => copy(f.url, 'Direct link copied')} title="Copy direct URL" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
-                          <button type="button" onclick={(e) => openFileMenu(e, f.id)} title="More actions" class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><MoreHorizontal class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={() => toggleFavorite(f)} title={f.favorite ? t('files.removeFavorite') : t('files.addFavorite')} aria-label={f.favorite ? t('files.removeFavorite') : t('files.addFavorite')} class={`rounded p-1.5 hover:bg-accent cursor-pointer ${f.favorite ? 'text-amber-500' : 'text-muted-foreground hover:text-foreground'}`}><Star class="h-3.5 w-3.5" fill={f.favorite ? 'currentColor' : 'none'} /></button>
+                          <button type="button" onclick={() => copy(f.url, t('files.directLinkCopied'))} title={t('files.copyDirectLink')} aria-label={t('files.copyDirectLink')} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><Copy class="h-3.5 w-3.5" /></button>
+                          <button type="button" onclick={(e) => openFileMenu(e, f.id)} title={t('files.moreActions')} aria-label={t('files.moreActions')} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"><MoreHorizontal class="h-3.5 w-3.5" /></button>
                         {/if}
                       </div>
                     </td>
@@ -2724,7 +2743,7 @@
         {#if total > PAGE_SIZE}
           <nav class="flex items-center justify-between text-xs text-muted-foreground pt-1">
             <span class="font-mono text-[11px]">
-              Showing {pageOffset + 1}–{Math.min(pageOffset + PAGE_SIZE, total)} of {total}
+              {t('files.pageInfo', { from: pageOffset + 1, to: Math.min(pageOffset + PAGE_SIZE, total), total })}
             </span>
             <div class="inline-flex items-center gap-1.5">
               <button
@@ -2733,7 +2752,7 @@
                 onclick={() => { pageOffset = Math.max(0, pageOffset - PAGE_SIZE); loadFiles(); }}
                 class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 hover:bg-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
               >
-                <ChevronLeft class="h-3.5 w-3.5" /> Prev
+                <ChevronLeft class="h-3.5 w-3.5" /> {t('files.prevPage')}
               </button>
               <button
                 type="button"
@@ -2741,7 +2760,7 @@
                 onclick={() => { pageOffset += PAGE_SIZE; loadFiles(); }}
                 class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 hover:bg-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
               >
-                Next <ChevronRight class="h-3.5 w-3.5" />
+                {t('files.nextPage')} <ChevronRight class="h-3.5 w-3.5" />
               </button>
             </div>
           </nav>
@@ -2754,7 +2773,7 @@
 
     <!-- Mobile One-Handed Bottom Navigation -->
     <nav
-      aria-label="Mobile navigation"
+      aria-label={t('files.mobileNavAria')}
       class="fixed bottom-0 inset-x-0 z-20 flex sm:hidden items-center justify-around border-t border-border bg-background/80 mobile-bottom-nav text-[11px]"
     >
       <button
@@ -2765,7 +2784,7 @@
         }`}
       >
         <FileIcon class="h-4 w-4" />
-        <span>Files</span>
+        <span>{t('nav.files')}</span>
       </button>
       <button
         type="button"
@@ -2775,7 +2794,7 @@
         }`}
       >
         <BarChart3 class="h-4 w-4" />
-        <span>Analytics</span>
+        <span>{t('nav.analytics')}</span>
       </button>
       <button
         type="button"
@@ -2785,7 +2804,7 @@
         }`}
       >
         <SettingsIcon class="h-4 w-4" />
-        <span>Settings</span>
+        <span>{t('nav.settings')}</span>
       </button>
     </nav>
   </div>
@@ -2832,7 +2851,7 @@
               <p class="truncate font-medium text-foreground">{mf.original_name}</p>
               <p class="font-mono text-[10px] text-muted-foreground">{formatBytes(mf.size)} &middot; {mf.storage_type === 'local' ? 'SSD' : 'OCI'}</p>
             </div>
-            <button type="button" onclick={() => (menuFileId = null)} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+            <button type="button" onclick={() => (menuFileId = null)} aria-label={t('common.close')} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
               <X class="h-4 w-4" />
             </button>
           </div>
@@ -2840,45 +2859,45 @@
 
         {#if isOwnedFile}
           <button type="button" onclick={() => { openShareModal({ type: 'file', id: mf.id, name: mf.original_name, visibility: mf.visibility, effectivePrivate: mf.effective_private, directUrl: mf.url }); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-            <Share2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Share &amp; access
+            <Share2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.shareAccess')}
           </button>
         {/if}
-        <button type="button" onclick={() => { copy(mf.url, 'Direct link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <Copy class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy direct link
+        <button type="button" onclick={() => { copy(mf.url, t('files.directLinkCopied')); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <Copy class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyDirectLink')}
         </button>
-        <button type="button" onclick={() => { copy(mf.view_url, 'Viewer link copied'); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-          <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Copy viewer link
+        <button type="button" onclick={() => { copy(mf.view_url, t('files.viewerLinkCopied')); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyViewerLink')}
         </button>
         {#if !isReadOnlyShared}
           <button type="button" onclick={() => { renameTarget = mf; renameValue = mf.original_name; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-            <Pencil class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Rename
+            <Pencil class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('common.rename')}
           </button>
           {#if isOwnedFile}
             <button type="button" onclick={() => { toggleFavorite(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-              <Star class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+              <Star class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.favorite ? t('files.removeFavorite') : t('files.addFavorite')}
             </button>
             <button type="button" onclick={() => { openTagEditor(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-              <Tag class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Edit tags
+              <Tag class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.editTags')}
             </button>
             <button type="button" onclick={() => { moveModalFiles = [mf.id]; moveTargetFolderId = mf.folder_id || ''; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-              <FolderInput class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to folder
+              <FolderInput class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.moveToFolder')}
             </button>
           {/if}
           <button type="button" onclick={() => { togglePin(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-            {#if mf.pinned}<PinOff class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Unpin file{:else}<Pin class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Pin file{/if}
+            {#if mf.pinned}<PinOff class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.unpinFile')}{:else}<Pin class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.pinFile')}{/if}
           </button>
           <button type="button" onclick={() => { retentionTarget = mf; retentionChoice = '30'; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-            <Clock class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Set expiry
+            <Clock class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('dialog.setRetentionTitle')}
           </button>
           {#if isOwnedFile && stats?.storage.oci_enabled}
             <button type="button" onclick={() => { moveStorage(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
-              <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> Move to {mf.storage_type === 'local' ? 'OBS' : 'Local SSD'}
+              <ArrowLeftRight class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {mf.storage_type === 'local' ? t('files.moveToOci') : t('files.moveToSsd')}
             </button>
           {/if}
           {#if isOwnedFile || stats?.storage.trash_enabled !== false}
             <div class="my-1 border-t border-border"></div>
             <button type="button" onclick={() => { deleteTarget = mf; deletePermanent = isOwnedFile && stats?.storage.trash_enabled === false; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 text-destructive hover:bg-destructive/10 cursor-pointer">
-              <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> {isOwnedFile && stats?.storage.trash_enabled === false ? 'Delete permanently' : 'Move to Trash'}
+              <Trash2 class="h-4 w-4 sm:h-3.5 sm:w-3.5" /> {isOwnedFile && stats?.storage.trash_enabled === false ? t('common.deletePermanent') : t('files.moveToTrash')}
             </button>
           {/if}
         {/if}
@@ -2927,7 +2946,7 @@
 {#if renameTarget}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold">Rename file</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.renameFileTitle')}</h2>
       <form onsubmit={saveRename} class="space-y-3">
         <input
           type="text"
@@ -2936,8 +2955,8 @@
           class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
         />
         <div class="flex justify-end gap-2 text-xs">
-          <button type="button" onclick={() => (renameTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Save</button>
+          <button type="button" onclick={() => (renameTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.save')}</button>
         </div>
       </form>
     </div>
@@ -2948,22 +2967,22 @@
 {#if retentionTarget}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold">Set retention</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.setRetentionTitle')}</h2>
       <form onsubmit={saveRetention} class="space-y-3 text-xs">
         <select bind:value={retentionChoice} class="h-8 w-full rounded-md border border-border bg-background px-2.5">
-          <option value="1">24 hours</option>
-          <option value="7">7 days</option>
-          <option value="30">30 days</option>
-          <option value="90">90 days</option>
-          <option value="0">Never delete</option>
-          <option value="custom">Custom date...</option>
+          <option value="1">{t('time.hours24')}</option>
+          <option value="7">{t('time.days7')}</option>
+          <option value="30">{t('time.days30')}</option>
+          <option value="90">{t('time.days90')}</option>
+          <option value="0">{t('dialog.neverDelete')}</option>
+          <option value="custom">{t('dialog.customDate')}</option>
         </select>
         {#if retentionChoice === 'custom'}
           <input type="datetime-local" bind:value={customExpiryDate} required class="h-8 w-full rounded-md border border-border bg-background px-2.5" />
         {/if}
         <div class="flex justify-end gap-2">
-          <button type="button" onclick={() => (retentionTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Apply</button>
+          <button type="button" onclick={() => (retentionTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.apply')}</button>
         </div>
       </form>
     </div>
@@ -2977,22 +2996,19 @@
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
-          {isPerm ? `Permanently delete ${selectedIds.size} files` : `Move ${selectedIds.size} files to Trash`}{managedUser ? ` (@${managedUser.username})` : ''}?
+          {isPerm ? t('dialog.deleteBulkPerm', { count: selectedIds.size }) : t('dialog.deleteBulkTrash', { count: selectedIds.size })}
         {:else}
-          {isPerm ? 'Permanently delete file' : 'Move file to Trash'}{managedUser ? ` (@${managedUser.username})` : ''}?
+          {isPerm ? t('dialog.deleteSinglePerm') : t('dialog.deleteSingleTrash')}
         {/if}
+        {#if managedUser} (@{managedUser.username}){/if}
       </h2>
       <p class="mt-2 text-xs text-muted-foreground">
-        {#if isPerm}
-          This action cannot be undone. Shared deduplicated blobs stay intact if referenced elsewhere.
-        {:else}
-          Public links will be disabled immediately. You can restore files from Trash before automatic purge.
-        {/if}
+        {isPerm ? t('dialog.deletePermDesc') : t('dialog.deleteTrashDesc')}
       </p>
       <div class="mt-5 flex justify-end gap-2 text-xs">
-        <button type="button" onclick={() => { deleteTarget = null; bulkDeleteOpen = false; deletePermanent = false; }} disabled={deleting} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
+        <button type="button" onclick={() => { deleteTarget = null; bulkDeleteOpen = false; deletePermanent = false; }} disabled={deleting} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
         <button type="button" onclick={() => (bulkDeleteOpen ? runBulk(isPerm ? 'permanent_delete' : 'delete') : confirmDelete())} disabled={deleting} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer">
-          {deleting ? 'Working...' : isPerm ? 'Delete permanently' : 'Move to Trash'}
+          {deleting ? t('dialog.working') : isPerm ? t('common.deletePermanent') : t('files.moveToTrash')}
         </button>
       </div>
     </div>
@@ -3003,12 +3019,12 @@
 {#if newFolderOpen}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold">New folder</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.newFolderTitle')}</h2>
       <form onsubmit={createNewFolder} class="space-y-3">
-        <input type="text" bind:value={newFolderName} placeholder="Folder name" required class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground" />
+        <input type="text" bind:value={newFolderName} placeholder={t('dialog.folderNamePlaceholder')} required class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground" />
         <div class="flex justify-end gap-2 text-xs">
-          <button type="button" onclick={() => (newFolderOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Create</button>
+          <button type="button" onclick={() => (newFolderOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.create')}</button>
         </div>
       </form>
     </div>
@@ -3019,12 +3035,12 @@
 {#if renameFolderTarget}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold">Rename folder</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.renameFolderTitle')}</h2>
       <form onsubmit={saveFolderRename} class="space-y-3">
         <input type="text" bind:value={renameFolderValue} required class="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground" />
         <div class="flex justify-end gap-2 text-xs">
-          <button type="button" onclick={() => (renameFolderTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Save</button>
+          <button type="button" onclick={() => (renameFolderTarget = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.save')}</button>
         </div>
       </form>
     </div>
@@ -3035,17 +3051,17 @@
 {#if moveFolderTarget}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold truncate">Move folder &middot; {moveFolderTarget.name}</h2>
+      <h2 class="text-sm font-semibold truncate">{t('dialog.moveFolderTitle')} &middot; {moveFolderTarget.name}</h2>
       <form onsubmit={confirmMoveFolder} class="space-y-3 text-xs">
         <select bind:value={moveTargetFolderId} class="h-9 sm:h-8 w-full rounded-md border border-border bg-background px-2.5">
-          <option value="">Root (top level)</option>
+          <option value="">{t('dialog.rootTopLevel')}</option>
           {#each allFolders.filter((fl) => fl.id !== moveFolderTarget?.id) as fl (fl.id)}
             <option value={fl.id}>{fl.name}</option>
           {/each}
         </select>
         <div class="flex justify-end gap-2">
-          <button type="button" onclick={() => (moveFolderTarget = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
+          <button type="button" onclick={() => (moveFolderTarget = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.move')}</button>
         </div>
       </form>
     </div>
@@ -3056,17 +3072,17 @@
 {#if moveModalFiles}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
-      <h2 class="text-sm font-semibold">Move {moveModalFiles.length} file(s) to folder</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.moveFilesCount', { count: moveModalFiles.length })}</h2>
       <form onsubmit={confirmMoveFiles} class="space-y-3 text-xs">
         <select bind:value={moveTargetFolderId} class="h-9 sm:h-8 w-full rounded-md border border-border bg-background px-2.5">
-          <option value="">Root (no folder)</option>
+          <option value="">{t('dialog.rootNoFolder')}</option>
           {#each allFolders as fl (fl.id)}
             <option value={fl.id}>{fl.name}</option>
           {/each}
         </select>
         <div class="flex justify-end gap-2">
-          <button type="button" onclick={() => (moveModalFiles = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Move</button>
+          <button type="button" onclick={() => (moveModalFiles = null)} class="h-9 sm:h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="submit" class="h-9 sm:h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.move')}</button>
         </div>
       </form>
     </div>
@@ -3078,55 +3094,55 @@
   {@const filteredTags = tags.filter((t) => !tagInput.trim() || t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
-      <h2 class="text-sm font-semibold truncate">Tags &middot; {tagEditorFile.original_name}</h2>
+      <h2 class="text-sm font-semibold truncate">{t('files.manageTags')} &middot; {tagEditorFile.original_name}</h2>
       <div class="flex gap-1.5">
         <input
           type="text"
           bind:value={tagInput}
-          placeholder="Filter or create tag..."
+          placeholder={t('dialog.filterOrCreateTag')}
           class="h-8 flex-1 rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
         />
         {#if tagInput.trim() && !tags.some((t) => t.name.toLowerCase() === tagInput.trim().toLowerCase())}
           <button type="button" onclick={() => createTagQuick(tagInput)} class="h-8 rounded-md border border-border px-2.5 hover:bg-accent cursor-pointer">
-            + Create
+            {t('dialog.createTagBtn')}
           </button>
         {/if}
       </div>
       <div class="max-h-48 overflow-y-auto divide-y divide-border rounded-md border border-border">
         {#if filteredTags.length === 0}
-          <p class="p-3 text-muted-foreground">No matching tags. Type a name and click + Create.</p>
+          <p class="p-3 text-muted-foreground">{t('dialog.noMatchingTags')}</p>
         {:else}
-          {#each filteredTags as t (t.id)}
+          {#each filteredTags as tg (tg.id)}
             <label class="flex items-center justify-between px-3 py-2 hover:bg-muted/40 cursor-pointer">
               <span class="inline-flex items-center gap-2">
                 <input
                   type="checkbox"
-                  checked={tagEditorSelected.has(t.id)}
+                  checked={tagEditorSelected.has(tg.id)}
                   onchange={() => {
                     const next = new Set(tagEditorSelected);
-                    if (next.has(t.id)) next.delete(t.id);
-                    else next.add(t.id);
+                    if (next.has(tg.id)) next.delete(tg.id);
+                    else next.add(tg.id);
                     tagEditorSelected = next;
                   }}
                   class="accent-foreground"
                 />
-                <span class={`h-2 w-2 rounded-full ${tagDotClass(t.color)}`}></span>
-                <span>{t.name}</span>
+                <span class={`h-2 w-2 rounded-full ${tagDotClass(tg.color)}`}></span>
+                <span>{tg.name}</span>
               </span>
-              <span class="font-mono text-[10px] text-muted-foreground">{t.file_count ?? 0}</span>
+              <span class="font-mono text-[10px] text-muted-foreground">{tg.file_count ?? 0}</span>
             </label>
           {/each}
         {/if}
       </div>
       <div class="flex items-center justify-between gap-2">
         {#if tagInput.trim() && !tags.some((t) => t.name.toLowerCase() === tagInput.trim().toLowerCase())}
-          <span class="text-[11px] text-muted-foreground">Click + Create to add "{tagInput.trim()}"</span>
+          <span class="text-[11px] text-muted-foreground">{t('dialog.clickCreateTag', { name: tagInput.trim() })}</span>
         {:else}
           <span></span>
         {/if}
         <div class="flex gap-2">
-          <button type="button" onclick={() => (tagEditorFile = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-          <button type="button" onclick={saveFileTags} disabled={!tagEditorDirty} class="h-8 rounded-md bg-foreground px-3 font-medium text-background disabled:opacity-40 cursor-pointer">Save</button>
+          <button type="button" onclick={() => (tagEditorFile = null)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+          <button type="button" onclick={saveFileTags} disabled={!tagEditorDirty} class="h-8 rounded-md bg-foreground px-3 font-medium text-background disabled:opacity-40 cursor-pointer">{t('common.save')}</button>
         </div>
       </div>
     </div>
@@ -3138,21 +3154,21 @@
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <div class="flex items-center justify-between">
-        <h2 class="text-sm font-semibold">Manage Tags</h2>
-        <button type="button" onclick={() => (tagManagerOpen = false)} class="rounded p-1 hover:bg-accent cursor-pointer"><X class="h-4 w-4" /></button>
+        <h2 class="text-sm font-semibold">{t('dialog.manageTagsTitle')}</h2>
+        <button type="button" onclick={() => (tagManagerOpen = false)} aria-label={t('common.close')} class="rounded p-1 hover:bg-accent cursor-pointer"><X class="h-4 w-4" /></button>
       </div>
       <form onsubmit={(e) => { e.preventDefault(); createTagQuick(newTagName, newTagColor); }} class="flex flex-wrap items-center gap-1.5">
-        <input type="text" bind:value={newTagName} placeholder="New tag name" required class="h-8 flex-1 min-w-[140px] rounded-md border border-border bg-background px-2.5 text-xs" />
+        <input type="text" bind:value={newTagName} placeholder={t('dialog.newTagPlaceholder')} required class="h-8 flex-1 min-w-[140px] rounded-md border border-border bg-background px-2.5 text-xs" />
         <select bind:value={newTagColor} class="h-8 rounded-md border border-border bg-background px-2 text-xs">
           {#each TAG_COLORS as c}
-            <option value={c}>{c || 'neutral'}</option>
+            <option value={c}>{c || t('dialog.neutralColor')}</option>
           {/each}
         </select>
-        <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">Add</button>
+        <button type="submit" class="h-8 rounded-md bg-foreground px-3 font-medium text-background cursor-pointer">{t('common.add')}</button>
       </form>
       <div class="max-h-56 overflow-y-auto divide-y divide-border rounded-md border border-border">
         {#if tags.length === 0}
-          <p class="p-3 text-muted-foreground">No tags created yet.</p>
+          <p class="p-3 text-muted-foreground">{t('dialog.noTags')}</p>
         {:else}
           {#each tags as t (t.id)}
             <div class="flex items-center justify-between px-3 py-2">
@@ -3181,13 +3197,18 @@
       aria-labelledby="delete-folder-modal-title"
       class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg"
     >
-      <h2 id="delete-folder-modal-title" class="text-sm font-semibold">Delete folder permanently?</h2>
+      <h2 id="delete-folder-modal-title" class="text-sm font-semibold">{t('dialog.deleteFolderTitle')}</h2>
       <p class="mt-2 text-xs text-muted-foreground">
-        Permanently delete <strong class="text-foreground">{deleteFolderTarget.name}</strong>
         {#if deleteFolderTarget.file_count > 0 || deleteFolderTarget.subfolder_count > 0}
-          ({deleteFolderTarget.file_count} {deleteFolderTarget.file_count === 1 ? 'file' : 'files'}{deleteFolderTarget.subfolder_count > 0 ? `, ${deleteFolderTarget.subfolder_count} ${deleteFolderTarget.subfolder_count === 1 ? 'subfolder' : 'subfolders'}` : ''})
-        {/if}?
-        This action cannot be undone.
+          {t('dialog.deleteFolderBodyWithCounts', {
+            name: deleteFolderTarget.name,
+            counts: deleteFolderTarget.subfolder_count > 0
+              ? `${tp('plural.file', deleteFolderTarget.file_count)}, ${tp('plural.subfolder', deleteFolderTarget.subfolder_count)}`
+              : tp('plural.file', deleteFolderTarget.file_count),
+          })}
+        {:else}
+          {t('dialog.deleteFolderBody', { name: deleteFolderTarget.name })}
+        {/if}
       </p>
       <div class="mt-5 flex justify-end gap-2 text-xs">
         <button
@@ -3196,7 +3217,7 @@
           disabled={deletingFolder}
           class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer disabled:opacity-50"
         >
-          Cancel
+          {t('common.cancel')}
         </button>
         <button
           type="button"
@@ -3204,7 +3225,7 @@
           disabled={deletingFolder}
           class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
         >
-          {deletingFolder ? 'Deleting...' : 'Delete permanently'}
+          {deletingFolder ? t('common.deleting') : t('common.deletePermanent')}
         </button>
       </div>
     </div>
@@ -3215,13 +3236,13 @@
 {#if emptyTrashOpen}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
-      <h2 class="text-sm font-semibold">Empty Trash?</h2>
+      <h2 class="text-sm font-semibold">{t('dialog.emptyTrashTitle')}</h2>
       <p class="mt-2 text-xs text-muted-foreground">
-        Permanently delete all files and folders in Trash ({formatBytes(stats?.storage.trash_bytes || 0)}). This cannot be undone.
+        {t('dialog.emptyTrashBody', { size: formatBytes(stats?.storage.trash_bytes || 0) })}
       </p>
       <div class="mt-5 flex justify-end gap-2 text-xs">
-        <button type="button" onclick={() => (emptyTrashOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Cancel</button>
-        <button type="button" onclick={confirmEmptyTrash} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 cursor-pointer">Empty Trash</button>
+        <button type="button" onclick={() => (emptyTrashOpen = false)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+        <button type="button" onclick={confirmEmptyTrash} class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 cursor-pointer">{t('files.emptyTrash')}</button>
       </div>
     </div>
   </div>

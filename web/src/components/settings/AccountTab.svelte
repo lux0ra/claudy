@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Info, KeyRound, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
+  import { Globe, Info, KeyRound, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
   import { api, type AccountTrashPref, type UserProfile } from '../../lib/api';
   import {
     APPEARANCE_EVENT,
@@ -12,7 +12,14 @@
     type DarkPresetId,
     type ThemeMode,
   } from '../../lib/appearance';
-  import { formatBytes } from '../../lib/utils';
+  import {
+    formatBytes,
+    i18n,
+    setLocalePreference,
+    t,
+    translateError,
+    type LocalePreference,
+  } from '../../lib/i18n/index.svelte';
 
   let {
     currentUser = null,
@@ -55,7 +62,7 @@
   function handleResetAppearance() {
     appearance = resetAppearance();
     isDarkActive = document.documentElement.classList.contains('dark');
-    onToast('Appearance reset to defaults');
+    onToast(t('appearance.resetDone'));
   }
 
   async function loadTrashPref() {
@@ -81,9 +88,9 @@
     savingTrash = true;
     try {
       trashPref = await api.updateAccountTrash(payload);
-      onToast('Personal trash settings updated');
+      onToast(t('account.trashUpdated'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to update trash preference', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       savingTrash = false;
     }
@@ -99,7 +106,7 @@
   async function changeOwnPassword(e: SubmitEvent) {
     e.preventDefault();
     if (!curPw || newPw.length < 8) {
-      onToast('New password must be at least 8 characters', 'err');
+      onToast(t('account.passwordTooShort'), 'err');
       return;
     }
     savingPw = true;
@@ -108,9 +115,9 @@
       curPw = '';
       newPw = '';
       showPwForm = false;
-      onToast('Password updated');
+      onToast(t('account.passwordUpdated'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to update password', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       savingPw = false;
     }
@@ -123,7 +130,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 text-xs">
           <KeyRound class="h-4 w-4 text-muted-foreground" />
-          <span class="font-medium">Your Account</span>
+          <span class="font-medium">{t('account.title')}</span>
           <span class="font-mono text-muted-foreground">@{currentUser.username}</span>
           <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{currentUser.role}</span>
         </div>
@@ -132,7 +139,7 @@
           onclick={() => (showPwForm = !showPwForm)}
           class="h-7 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent cursor-pointer"
         >
-          {showPwForm ? 'Cancel' : 'Change password'}
+          {showPwForm ? t('common.cancel') : t('account.changePassword')}
         </button>
       </div>
 
@@ -141,9 +148,9 @@
           {@const pct = Math.min(100, Math.round((quotaUsedBytes / currentUser.quota_bytes) * 100))}
           {@const remaining = Math.max(0, currentUser.quota_bytes - quotaUsedBytes)}
           <div class="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
-            <span>Personal Storage Quota</span>
+            <span>{t('account.quotaLabel')}</span>
             <span class="font-mono text-foreground">
-              {formatBytes(quotaUsedBytes)} / {formatBytes(currentUser.quota_bytes)} ({formatBytes(remaining)} available)
+              {t('account.quotaValue', { used: formatBytes(quotaUsedBytes), total: formatBytes(currentUser.quota_bytes), remaining: formatBytes(remaining) })}
             </span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -151,8 +158,8 @@
           </div>
         {:else}
           <div class="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
-            <span>Personal Storage</span>
-            <span class="font-mono text-foreground">{formatBytes(quotaUsedBytes)} &middot; Unlimited account quota</span>
+            <span>{t('account.storageLabel')}</span>
+            <span class="font-mono text-foreground">{t('account.unlimitedQuota', { used: formatBytes(quotaUsedBytes) })}</span>
           </div>
         {/if}
       </div>
@@ -162,14 +169,14 @@
           <input
             type="password"
             bind:value={curPw}
-            placeholder="Current password"
+            placeholder={t('account.currentPassword')}
             autocomplete="current-password"
             class="h-8 flex-1 min-w-[140px] rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
           <input
             type="password"
             bind:value={newPw}
-            placeholder="New password (8+ chars)"
+            placeholder={t('account.newPassword')}
             autocomplete="new-password"
             class="h-8 flex-1 min-w-[140px] rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
@@ -178,7 +185,7 @@
             disabled={savingPw || !curPw || newPw.length < 8}
             class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {savingPw ? 'Saving...' : 'Update password'}
+            {savingPw ? t('common.saving') : t('account.updatePassword')}
           </button>
         </form>
       {/if}
@@ -186,7 +193,7 @@
       {#if multiUserEnabled && currentUser.role !== 'admin'}
         <div class="flex items-start gap-2 rounded-md border border-border/70 bg-background/60 px-3 py-2 inset-surface text-[11px] text-muted-foreground">
           <Info class="h-3.5 w-3.5 mt-0.5 shrink-0" />
-          <span>Instance administrators can view and manage files in your library. Administrative actions on your files are recorded in the server audit log.</span>
+          <span>{t('account.adminNotice')}</span>
         </div>
       {/if}
     </section>
@@ -197,7 +204,7 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 font-medium">
         <Palette class="h-4 w-4 text-muted-foreground" />
-        <span>Appearance</span>
+        <span>{t('appearance.title')}</span>
       </div>
       {#if isCustomAppearance}
         <button
@@ -206,19 +213,48 @@
           class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
         >
           <RotateCcw class="h-3 w-3" />
-          <span>Reset</span>
+          <span>{t('appearance.reset')}</span>
         </button>
       {/if}
     </div>
 
-    <!-- Theme Mode: System / Light / Dark -->
+    <!-- Language: System / English / Русский -->
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="text-foreground">Theme</div>
-      <div role="radiogroup" aria-label="Theme mode" class="inline-flex rounded-md border border-border bg-background p-0.5">
+      <div class="inline-flex items-center gap-1.5 text-foreground">
+        <Globe class="h-3.5 w-3.5 text-muted-foreground" />
+        <span>{t('lang.label')}</span>
+      </div>
+      <div role="radiogroup" aria-label={t('lang.label')} class="inline-flex rounded-md border border-border bg-background p-0.5">
         {#each [
-          { id: 'system', label: 'System', icon: Monitor },
-          { id: 'light', label: 'Light', icon: Sun },
-          { id: 'dark', label: 'Dark', icon: Moon },
+          { id: 'system', labelKey: 'lang.system' },
+          { id: 'en', labelKey: 'lang.en' },
+          { id: 'ru', labelKey: 'lang.ru' },
+        ] as opt (opt.id)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={i18n.preference === opt.id}
+            onclick={() => setLocalePreference(opt.id as LocalePreference)}
+            class={`rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+              i18n.preference === opt.id
+                ? 'bg-foreground text-background font-medium'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t(opt.labelKey)}
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Theme Mode: System / Light / Dark -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+      <div class="text-foreground">{t('theme.label')}</div>
+      <div role="radiogroup" aria-label={t('theme.label')} class="inline-flex rounded-md border border-border bg-background p-0.5">
+        {#each [
+          { id: 'system', labelKey: 'theme.system', icon: Monitor },
+          { id: 'light', labelKey: 'theme.light', icon: Sun },
+          { id: 'dark', labelKey: 'theme.dark', icon: Moon },
         ] as opt (opt.id)}
           {@const Icon = opt.icon}
           <button
@@ -233,7 +269,7 @@
             }`}
           >
             <Icon class="h-3 w-3" />
-            <span>{opt.label}</span>
+            <span>{t(opt.labelKey)}</span>
           </button>
         {/each}
       </div>
@@ -241,11 +277,11 @@
 
     <!-- Dark Theme Surface: Default / OLED (enabled only while dark theme is active) -->
     <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
-      <div class={isDarkActive ? 'text-foreground' : 'text-muted-foreground'}>Dark Theme</div>
-      <div role="radiogroup" aria-label="Dark theme palette" aria-disabled={!isDarkActive} class="inline-flex rounded-md border border-border bg-background p-0.5">
+      <div class={isDarkActive ? 'text-foreground' : 'text-muted-foreground'}>{t('theme.darkPalette')}</div>
+      <div role="radiogroup" aria-label={t('theme.darkPalette')} aria-disabled={!isDarkActive} class="inline-flex rounded-md border border-border bg-background p-0.5">
         {#each [
-          { id: 'default', label: 'Default' },
-          { id: 'oled', label: 'OLED' },
+          { id: 'default', labelKey: 'theme.preset.default' },
+          { id: 'oled', labelKey: 'theme.preset.oled' },
         ] as opt (opt.id)}
           <button
             type="button"
@@ -259,7 +295,7 @@
                 : 'text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground'
             }`}
           >
-            {opt.label}
+            {t(opt.labelKey)}
           </button>
         {/each}
       </div>
@@ -272,7 +308,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 font-medium">
           <Trash2 class="h-4 w-4 text-muted-foreground" />
-          <span>Personal Trash</span>
+          <span>{t('account.trashTitle')}</span>
         </div>
         {#if trashPref.global_enabled}
           <button
@@ -285,22 +321,22 @@
                 : 'border-border bg-background text-muted-foreground hover:text-foreground'
             }`}
           >
-            {trashPref.enabled ? 'Enabled' : 'Disabled'}
+            {trashPref.enabled ? t('common.enabled') : t('common.disabled')}
           </button>
         {:else}
-          <span class="rounded bg-muted px-2 py-0.5 text-[10px] uppercase text-muted-foreground">Disabled by policy</span>
+          <span class="rounded bg-muted px-2 py-0.5 text-[10px] uppercase text-muted-foreground">{t('account.trashDisabledPolicy')}</span>
         {/if}
       </div>
       <p class="text-[11px] text-muted-foreground">
         {#if trashPref.global_enabled}
-          When enabled, deleted items move to Trash before permanent purge. Disabling Trash does not remove items already in Trash.
+          {t('account.trashDesc')}
         {:else}
-          Trash is currently disabled by instance policy. Deleted files are removed immediately.
+          {t('account.trashDisabledDesc')}
         {/if}
       </p>
       {#if trashPref.global_enabled && trashPref.enabled}
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-muted-foreground">Auto-purge after (max {trashPref.max_retention_days}d):</span>
+          <span class="text-muted-foreground">{t('account.trashPurgeAfter', { days: trashPref.max_retention_days })}</span>
           <div class="inline-flex rounded-md border border-border bg-background p-0.5">
             {#each retentionPresets as d}
               <button
@@ -313,7 +349,7 @@
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {d}d
+                {t('time.daysShort', { count: d })}
               </button>
             {/each}
           </div>
@@ -328,10 +364,10 @@
         <div class="space-y-0.5">
           <div class="flex items-center gap-1.5 font-medium text-foreground">
             <ShieldAlert class="h-4 w-4 text-destructive" />
-            <span>Active Sessions</span>
+            <span>{t('account.sessionsTitle')}</span>
           </div>
           <p class="text-[11px] text-muted-foreground">
-            Sign out of all browsers and devices immediately. You will need to sign in again.
+            {t('account.sessionsDesc')}
           </p>
         </div>
         <button
@@ -340,7 +376,7 @@
           class="inline-flex h-8 items-center gap-1.5 rounded-md border border-destructive/40 px-3 text-xs font-medium text-destructive hover:bg-destructive hover:text-white transition-colors cursor-pointer"
         >
           <LogOut class="h-3.5 w-3.5" />
-          <span>Logout everywhere</span>
+          <span>{t('auth.logoutAll')}</span>
         </button>
       </div>
     </section>

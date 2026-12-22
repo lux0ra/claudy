@@ -11,9 +11,11 @@
     ShieldCheck,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
+  import LanguageToggle from './LanguageToggle.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import { api, type OCIDiscoverResult, type OCITestResult } from '../lib/api';
   import { copyToClipboard } from '../lib/utils';
+  import { t, translateError } from '../lib/i18n/index.svelte';
 
   let { onComplete }: { onComplete: () => void } = $props();
 
@@ -143,19 +145,19 @@
     error = '';
     if (step === 1) {
       if (!setupToken.trim()) {
-        error = 'One-time Setup Token is required (printed in server logs on first start).';
+        error = t('setup.errTokenRequired');
         return;
       }
       if (adminPassword.length < 12) {
-        error = 'Admin password must be at least 12 characters.';
+        error = t('setup.errPassShort');
         return;
       }
       if (adminPassword !== adminPasswordConfirm) {
-        error = 'Passwords do not match.';
+        error = t('setup.errPassMismatch');
         return;
       }
       if (!baseURL.startsWith('https://') && !baseURL.startsWith('http://')) {
-        error = 'Enter a valid public URL starting with https:// or http://';
+        error = t('setup.errBaseUrl');
         return;
       }
       step = 2;
@@ -168,16 +170,16 @@
     if (step === 3) {
       if (isNativeOCI) {
         if (!ociScreenshotsBucket.trim()) {
-          error = 'Enter at least one OCI bucket name.';
+          error = t('setup.errBucket');
           return;
         }
       } else {
         if (!s3AccessKey.trim() || !s3SecretKey.trim()) {
-          error = 'S3 Access Key ID and Secret Access Key are required.';
+          error = t('setup.errS3Keys');
           return;
         }
         if (!s3ScreenshotsBucket.trim()) {
-          error = 'Enter at least one S3 bucket name.';
+          error = t('setup.errBucket');
           return;
         }
       }
@@ -222,7 +224,7 @@
         }
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Discovery failed';
+      error = translateError(e);
     } finally {
       discovering = false;
     }
@@ -236,7 +238,7 @@
         ? await api.setupTestOCI(setupToken.trim(), ociPayload())
         : await api.setupTestS3(setupToken.trim(), s3Payload());
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Connection test failed';
+      error = translateError(e);
     } finally {
       testing = false;
     }
@@ -263,7 +265,7 @@
       createdToken = res.upload_token || '';
       step = 5;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Setup failed';
+      error = translateError(e);
     } finally {
       submitting = false;
     }
@@ -278,7 +280,8 @@
 </script>
 
 <div class="min-h-screen flex flex-col items-center justify-center bg-background p-4 text-foreground">
-  <div class="absolute top-4 right-4">
+  <div class="absolute top-4 right-4 flex items-center gap-1">
+    <LanguageToggle />
     <ThemeToggle />
   </div>
 
@@ -290,12 +293,12 @@
           <Logo size={18} />
         </div>
         <div>
-          <h1 class="text-sm font-semibold tracking-tight">Claudy Setup</h1>
-          <p class="text-xs text-muted-foreground">Self-hosted file host configuration</p>
+          <h1 class="text-sm font-semibold tracking-tight">{t('setup.title')}</h1>
+          <p class="text-xs text-muted-foreground">{t('setup.subtitle')}</p>
         </div>
       </div>
       {#if step < 5}
-        <span class="font-mono text-[11px] text-muted-foreground">Step {step} / 4</span>
+        <span class="font-mono text-[11px] text-muted-foreground">{t('setup.step', { step })}</span>
       {/if}
     </div>
 
@@ -308,37 +311,37 @@
     {#if step === 1}
       <div class="space-y-3 text-xs">
         <div>
-          <label class="block text-muted-foreground mb-1" for="setup-token">One-Time Setup Token</label>
+          <label class="block text-muted-foreground mb-1" for="setup-token">{t('setup.tokenLabel')}</label>
           <input
             id="setup-token"
             type="password"
             bind:value={setupToken}
-            placeholder="Paste token from server startup log"
+            placeholder={t('setup.tokenPlaceholder')}
             class="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
         </div>
         <div>
-          <label class="block text-muted-foreground mb-1" for="admin-pass">Admin Password (min 12 chars)</label>
+          <label class="block text-muted-foreground mb-1" for="admin-pass">{t('setup.adminPassLabel')}</label>
           <input
             id="admin-pass"
             type="password"
             bind:value={adminPassword}
-            placeholder="Strong admin password"
+            placeholder={t('setup.adminPassPlaceholder')}
             class="h-9 w-full rounded-md border border-border bg-background px-3 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
         </div>
         <div>
-          <label class="block text-muted-foreground mb-1" for="admin-pass2">Confirm Admin Password</label>
+          <label class="block text-muted-foreground mb-1" for="admin-pass2">{t('setup.confirmPassLabel')}</label>
           <input
             id="admin-pass2"
             type="password"
             bind:value={adminPasswordConfirm}
-            placeholder="Repeat admin password"
+            placeholder={t('setup.confirmPassPlaceholder')}
             class="h-9 w-full rounded-md border border-border bg-background px-3 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
         </div>
         <div>
-          <label class="block text-muted-foreground mb-1" for="base-url">Public URL</label>
+          <label class="block text-muted-foreground mb-1" for="base-url">{t('setup.baseUrlLabel')}</label>
           <input
             id="base-url"
             type="url"
@@ -350,7 +353,7 @@
       </div>
     {:else if step === 2}
       <div class="space-y-2.5 text-xs">
-        <p class="text-muted-foreground">Choose where Claudy stores uploaded files. You can change this later in Settings.</p>
+        <p class="text-muted-foreground">{t('setup.storageDesc')}</p>
 
         <button
           type="button"
@@ -361,8 +364,8 @@
         >
           <HardDrive class="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <div class="font-medium">Local Disk <span class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono">Recommended</span></div>
-            <p class="mt-0.5 text-muted-foreground">Store all files on your server's SSD/HDD. No cloud account or API keys required.</p>
+            <div class="font-medium">{t('setup.localOnly')} <span class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono">{t('setup.recommended')}</span></div>
+            <p class="mt-0.5 text-muted-foreground">{t('setup.localDesc')}</p>
           </div>
         </button>
 
@@ -375,8 +378,8 @@
         >
           <Layers class="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <div class="font-medium">Hybrid (Local Disk + Object Storage)</div>
-            <p class="mt-0.5 text-muted-foreground">Combine fast local SSD for videos/files with S3 or Oracle Object Storage.</p>
+            <div class="font-medium">{t('setup.hybrid')}</div>
+            <p class="mt-0.5 text-muted-foreground">{t('setup.hybridDesc')}</p>
           </div>
         </button>
 
@@ -389,15 +392,15 @@
         >
           <Cloud class="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <div class="font-medium">Object Storage Only (S3 / OCI)</div>
-            <p class="mt-0.5 text-muted-foreground">Store all permanent files in S3-compatible or OCI buckets (local disk still used for SQLite &amp; thumbnails).</p>
+            <div class="font-medium">{t('setup.objectOnly')}</div>
+            <p class="mt-0.5 text-muted-foreground">{t('setup.objectDesc')}</p>
           </div>
         </button>
       </div>
     {:else if step === 3 && needsCloud}
       <div class="space-y-3 text-xs">
         <div>
-          <label class="block text-muted-foreground mb-1" for="cloud-provider">Object Storage Provider</label>
+          <label class="block text-muted-foreground mb-1" for="cloud-provider">{t('setup.providerLabel')}</label>
           <select
             id="cloud-provider"
             bind:value={cloudProvider}
@@ -408,30 +411,30 @@
             }}
             class="h-8 w-full rounded-md border border-border bg-background px-2"
           >
-            <option value="oci_native">Oracle OCI (Native Instance Principal / Config)</option>
+            <option value="oci_native">Oracle OCI (Instance Principal / Config)</option>
             <option value="aws">Amazon S3</option>
             <option value="r2">Cloudflare R2</option>
-            <option value="oci">Oracle Object Storage (S3-Compatible)</option>
+            <option value="oci">Oracle Object Storage (S3)</option>
             <option value="b2">Backblaze B2</option>
             <option value="minio">MinIO</option>
             <option value="wasabi">Wasabi</option>
             <option value="spaces">DigitalOcean Spaces</option>
             <option value="hetzner">Hetzner Object Storage</option>
-            <option value="custom">Custom S3-Compatible Endpoint</option>
+            <option value="custom">{t('storage.customS3')}</option>
           </select>
         </div>
 
         {#if isNativeOCI}
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-muted-foreground mb-1" for="oci-auth">Authentication</label>
+              <label class="block text-muted-foreground mb-1" for="oci-auth">{t('setup.ociAuthLabel')}</label>
               <select id="oci-auth" bind:value={ociAuthMode} class="h-8 w-full rounded-md border border-border bg-background px-2">
-                <option value="instance_principal">Instance Principal (Oracle VM)</option>
-                <option value="config">OCI Config / API Key</option>
+                <option value="instance_principal">{t('setup.ociAuthIP')}</option>
+                <option value="config">{t('setup.ociAuthConfig')}</option>
               </select>
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="oci-region">Region (optional)</label>
+              <label class="block text-muted-foreground mb-1" for="oci-region">{t('setup.ociRegionOpt')}</label>
               <input id="oci-region" bind:value={ociRegion} placeholder="eu-frankfurt-1" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
           </div>
@@ -439,11 +442,11 @@
           {#if ociAuthMode === 'config'}
             <div class="grid grid-cols-2 gap-2">
               <div>
-                <label class="block text-muted-foreground mb-1" for="oci-cfg">Config File Path</label>
+                <label class="block text-muted-foreground mb-1" for="oci-cfg">{t('setup.ociConfigPath')}</label>
                 <input id="oci-cfg" bind:value={ociConfigPath} class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
               </div>
               <div>
-                <label class="block text-muted-foreground mb-1" for="oci-prof">Profile</label>
+                <label class="block text-muted-foreground mb-1" for="oci-prof">{t('setup.ociProfile')}</label>
                 <input id="oci-prof" bind:value={ociProfile} class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
               </div>
             </div>
@@ -451,32 +454,32 @@
         {:else}
           <div class="grid grid-cols-3 gap-2">
             <div class="col-span-2">
-              <label class="block text-muted-foreground mb-1" for="s3-ep">S3 Endpoint URL</label>
+              <label class="block text-muted-foreground mb-1" for="s3-ep">{t('storage.endpointUrl')}</label>
               <input id="s3-ep" bind:value={s3Endpoint} placeholder="https://s3.us-east-1.amazonaws.com" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-reg">Region</label>
+              <label class="block text-muted-foreground mb-1" for="s3-reg">{t('storage.region')}</label>
               <input id="s3-reg" bind:value={s3Region} placeholder="auto" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-ak">Access Key ID</label>
+              <label class="block text-muted-foreground mb-1" for="s3-ak">{t('storage.accessKey')}</label>
               <input id="s3-ak" bind:value={s3AccessKey} placeholder="AKIA..." class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-sk">Secret Access Key</label>
+              <label class="block text-muted-foreground mb-1" for="s3-sk">{t('storage.secretKey')}</label>
               <input id="s3-sk" type="password" bind:value={s3SecretKey} placeholder="••••••••" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2 items-center">
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-st">Session Token (optional)</label>
-              <input id="s3-st" type="password" bind:value={s3SessionToken} placeholder="Optional temporary token" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
+              <label class="block text-muted-foreground mb-1" for="s3-st">{t('setup.s3SessionToken')}</label>
+              <input id="s3-st" type="password" bind:value={s3SessionToken} placeholder={t('setup.s3SessionPlaceholder')} class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
             <label class="inline-flex items-center gap-2 cursor-pointer text-muted-foreground pt-4">
               <input type="checkbox" bind:checked={s3ForcePathStyle} class="accent-foreground" />
-              <span>Force path-style URLs</span>
+              <span>{t('setup.forcePathStyle')}</span>
             </label>
           </div>
         {/if}
@@ -489,7 +492,7 @@
             class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 hover:bg-accent cursor-pointer"
           >
             <RefreshCw class={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
-            <span>Discover Buckets</span>
+            <span>{t('setup.discover')}</span>
           </button>
           <button
             type="button"
@@ -498,7 +501,7 @@
             class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 hover:bg-accent cursor-pointer"
           >
             <ShieldCheck class="h-3.5 w-3.5" />
-            <span>{testing ? 'Testing...' : 'Test Read/Write'}</span>
+            <span>{testing ? t('storage.testing') : t('setup.testConnection')}</span>
           </button>
         </div>
 
@@ -507,13 +510,13 @@
         {/if}
         {#if testRes}
           <div class={`rounded-md border px-3 py-2 text-[11px] ${testRes.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-destructive/40 bg-destructive/10 text-destructive'}`}>
-            {testRes.ok ? `Connected (${testRes.namespace || testRes.region} · read/write verified)` : testRes.error}
+            {testRes.ok ? t('setup.connectedNs', { target: testRes.namespace || testRes.region || '' }) : testRes.error}
           </div>
         {/if}
 
         {#if isNativeOCI}
           <div>
-            <label class="block text-muted-foreground mb-1" for="oci-comp">Compartment OCID (optional for manual entry)</label>
+            <label class="block text-muted-foreground mb-1" for="oci-comp">{t('setup.ociCompartment')}</label>
             {#if discoverRes?.compartments?.length}
               <select id="oci-comp" bind:value={ociCompartment} class="h-8 w-full rounded-md border border-border bg-background px-2 font-mono">
                 {#each discoverRes.compartments as c}
@@ -527,22 +530,22 @@
 
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-muted-foreground mb-1" for="oci-b1">Images / Default Bucket</label>
+              <label class="block text-muted-foreground mb-1" for="oci-b1">{t('setup.imagesDefaultBucket')}</label>
               <input id="oci-b1" bind:value={ociScreenshotsBucket} list="cloud-buckets-list" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="oci-b2">Videos Bucket</label>
+              <label class="block text-muted-foreground mb-1" for="oci-b2">{t('storage.videosBucket')}</label>
               <input id="oci-b2" bind:value={ociVideosBucket} list="cloud-buckets-list" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
           </div>
         {:else}
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-b1">Images / Default Bucket</label>
+              <label class="block text-muted-foreground mb-1" for="s3-b1">{t('setup.imagesDefaultBucket')}</label>
               <input id="s3-b1" bind:value={s3ScreenshotsBucket} list="cloud-buckets-list" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="s3-b2">Videos Bucket</label>
+              <label class="block text-muted-foreground mb-1" for="s3-b2">{t('storage.videosBucket')}</label>
               <input id="s3-b2" bind:value={s3VideosBucket} list="cloud-buckets-list" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
             </div>
           </div>
@@ -556,18 +559,18 @@
 
         <label class="inline-flex items-center gap-2 cursor-pointer text-muted-foreground">
           <input type="checkbox" bind:checked={importExisting} class="accent-foreground" />
-          <span>Import existing objects from selected buckets (never auto-deletes them)</span>
+          <span>{t('setup.importExisting')}</span>
         </label>
       </div>
     {:else if step === 4}
       <div class="space-y-3 text-xs">
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-muted-foreground mb-1" for="local-lim">Local Storage Limit</label>
+            <label class="block text-muted-foreground mb-1" for="local-lim">{t('setup.localLimit')}</label>
             <input id="local-lim" bind:value={localLimit} placeholder="30GB" class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
           </div>
           <div>
-            <label class="block text-muted-foreground mb-1" for="ret-days">Default Retention (days, 0 = never)</label>
+            <label class="block text-muted-foreground mb-1" for="ret-days">{t('setup.retentionDaysLabel')}</label>
             <input id="ret-days" type="number" min="0" bind:value={retentionDays} class="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono" />
           </div>
         </div>
@@ -575,26 +578,26 @@
         {#if storageMode === 'hybrid'}
           <div class="grid grid-cols-3 gap-2 pt-1">
             <div>
-              <label class="block text-muted-foreground mb-1" for="r-img">Images</label>
+              <label class="block text-muted-foreground mb-1" for="r-img">{t('storage.routingImages')}</label>
               <select id="r-img" bind:value={routingImages} class="h-8 w-full rounded-md border border-border bg-background px-2">
-                <option value="auto">Auto (OCI)</option>
+                <option value="auto">{t('storage.autoOci')}</option>
                 <option value="oci">OCI</option>
-                <option value="local">Local</option>
+                <option value="local">{t('common.local')}</option>
               </select>
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="r-vid">Videos</label>
+              <label class="block text-muted-foreground mb-1" for="r-vid">{t('storage.routingVideos')}</label>
               <select id="r-vid" bind:value={routingVideos} class="h-8 w-full rounded-md border border-border bg-background px-2">
-                <option value="auto">Auto (Local)</option>
-                <option value="local">Local</option>
+                <option value="auto">{t('storage.autoLocal')}</option>
+                <option value="local">{t('common.local')}</option>
                 <option value="oci">OCI</option>
               </select>
             </div>
             <div>
-              <label class="block text-muted-foreground mb-1" for="r-file">Other Files</label>
+              <label class="block text-muted-foreground mb-1" for="r-file">{t('storage.routingFiles')}</label>
               <select id="r-file" bind:value={routingFiles} class="h-8 w-full rounded-md border border-border bg-background px-2">
-                <option value="auto">Auto (Local)</option>
-                <option value="local">Local</option>
+                <option value="auto">{t('storage.autoLocal')}</option>
+                <option value="local">{t('common.local')}</option>
                 <option value="oci">OCI</option>
               </select>
             </div>
@@ -602,12 +605,12 @@
         {/if}
 
         <div class="rounded-lg border border-border bg-muted/40 p-3 space-y-1 text-[11px] text-muted-foreground">
-          <div><strong class="text-foreground">Public URL:</strong> <span class="font-mono">{baseURL}</span></div>
-          <div><strong class="text-foreground">Storage Mode:</strong> <span class="font-mono uppercase">{storageMode}</span></div>
-          <div><strong class="text-foreground">Local Limit:</strong> <span class="font-mono">{localLimit}</span> &middot; <strong class="text-foreground">Retention:</strong> {retentionDays === 0 ? 'Never' : `${retentionDays} days`}</div>
+          <div><strong class="text-foreground">{t('setup.summaryPublicUrl')}</strong> <span class="font-mono">{baseURL}</span></div>
+          <div><strong class="text-foreground">{t('setup.summaryStorageMode')}</strong> <span class="font-mono uppercase">{storageMode}</span></div>
+          <div><strong class="text-foreground">{t('setup.summaryLocalLimit')}</strong> <span class="font-mono">{localLimit}</span> &middot; <strong class="text-foreground">{t('setup.summaryRetention')}</strong> {retentionDays === 0 ? t('common.never') : t('time.daysShort', { count: retentionDays })}</div>
           {#if needsCloud}
             <div>
-              <strong class="text-foreground">Buckets ({isNativeOCI ? 'OCI' : cloudProvider.toUpperCase()}):</strong>
+              <strong class="text-foreground">{t('setup.summaryBuckets', { provider: isNativeOCI ? 'OCI' : cloudProvider.toUpperCase() })}</strong>
               <span class="font-mono">{isNativeOCI ? `${ociScreenshotsBucket}, ${ociVideosBucket}` : `${s3ScreenshotsBucket}, ${s3VideosBucket}`}</span>
             </div>
           {/if}
@@ -617,16 +620,18 @@
       <div class="space-y-4 text-xs">
         <div class="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-medium">
           <Check class="h-4 w-4" />
-          <span>Claudy is ready! Setup endpoints are now permanently locked.</span>
+          <span>{t('setup.completeTitle')}</span>
         </div>
+
+        <p class="text-muted-foreground">{t('setup.completeDesc')}</p>
 
         {#if createdToken}
           <div class="rounded-md border border-border bg-muted/50 p-3 space-y-1.5">
-            <p class="font-medium">Your initial Upload Token (shown once — save it for MacShot / OBS):</p>
+            <p class="font-medium">{t('tokens.copyNow')}</p>
             <div class="flex items-center gap-2">
               <code class="flex-1 truncate rounded bg-background px-2 py-1 font-mono text-[11px]">{createdToken}</code>
               <button type="button" onclick={copyToken} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 hover:bg-accent cursor-pointer">
-                {#if copiedTok}<Check class="h-3 w-3 text-emerald-500" /> Copied{:else}<Copy class="h-3 w-3" /> Copy{/if}
+                {#if copiedTok}<Check class="h-3 w-3 text-emerald-500" /> {t('common.copied')}{:else}<Copy class="h-3 w-3" /> {t('common.copy')}{/if}
               </button>
             </div>
           </div>
@@ -637,7 +642,7 @@
           onclick={onComplete}
           class="h-9 w-full rounded-md bg-foreground text-xs font-medium text-background hover:opacity-90 cursor-pointer"
         >
-          Open Claudy Dashboard
+          {t('setup.goToAdmin')}
         </button>
       </div>
     {/if}
@@ -646,7 +651,7 @@
       <div class="flex items-center justify-between border-t border-border pt-4 text-xs">
         {#if step > 1}
           <button type="button" onclick={prevStep} class="inline-flex h-8 items-center gap-1 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">
-            <ArrowLeft class="h-3.5 w-3.5" /> Back
+            <ArrowLeft class="h-3.5 w-3.5" /> {t('common.back')}
           </button>
         {:else}
           <span></span>
@@ -654,7 +659,7 @@
 
         {#if step < 4}
           <button type="button" onclick={nextStep} class="inline-flex h-8 items-center gap-1 rounded-md bg-foreground px-3.5 font-medium text-background hover:opacity-90 cursor-pointer">
-            Next <ArrowRight class="h-3.5 w-3.5" />
+            {t('common.next')} <ArrowRight class="h-3.5 w-3.5" />
           </button>
         {:else}
           <button
@@ -663,7 +668,7 @@
             disabled={submitting}
             class="inline-flex h-8 items-center gap-1 rounded-md bg-foreground px-4 font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? 'Finishing...' : 'Complete Setup'}
+            {submitting ? t('setup.finishing') : t('setup.finish')}
           </button>
         {/if}
       </div>

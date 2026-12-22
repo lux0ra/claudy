@@ -2,6 +2,16 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.7.0] — 2026-12-22
+
+### Added
+- **Localization (English & Russian):** Added a zero-dependency, typed, reactive Svelte 5 i18n system (`web/src/lib/i18n/`) with English (`en`) as the primary/fallback locale and lazy-loaded Russian (`ru`) via dynamic `import('./ru')`.
+- **Automatic detection & persistence:** Detects browser language on first visit, persists manual choice (`System` / `English` / `Русский`) in `localStorage` across logout and pre-auth screens, and sets `<html lang>` pre-paint in `theme.js` to avoid flashing the wrong language.
+- **Language controls:** Added a compact Language selector in `Settings → Account → Appearance` and a `LanguageToggle` menu on Login/Registration, Setup Wizard, main navbar, and public pages (`Viewer`, `ShareViewer`).
+- **Pluralization & formatting:** Implemented `Intl.PluralRules` Russian plurals (1/2/5/21) and localized formatting for numbers, bytes, dates, times, and uptime.
+- **Machine error codes:** `jsonError` in `internal/server/server.go` now returns a stable `"code"` alongside `"error"` (preserving full backward compatibility) so frontend error messages localize cleanly.
+- **i18n CI guard & unit tests:** Added `npm run i18n:check` (`web/scripts/check-i18n.mjs`) to verify dictionary parity, `{param}` placeholders, non-empty values, and Russian plural completeness in CI, plus unit tests in `web/tests/i18n.test.ts`.
+
 ## [2.6.15] — 2026-12-22
 
 ### Added

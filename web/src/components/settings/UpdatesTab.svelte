@@ -2,16 +2,16 @@
   import { onDestroy, onMount } from 'svelte';
   import { Download, ExternalLink, RefreshCw } from 'lucide-svelte';
   import { api, type UpdateMode, type UpdateStatus } from '../../lib/api';
-  import { formatDate } from '../../lib/utils';
+  import { formatDate, t, translateError } from '../../lib/i18n/index.svelte';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
 
-  const UPDATE_MODES: Array<{ value: UpdateMode; label: string; desc: string }> = [
-    { value: 'manual', label: 'Manual', desc: 'Check and install updates manually' },
-    { value: 'notify', label: 'Notify', desc: 'Check automatically every 24 hours' },
-    { value: 'auto_patch', label: 'Auto Patch', desc: 'Automatically install stable patches' },
-    { value: 'auto_all', label: 'Auto All', desc: 'Automatically install all stable releases' },
-  ];
+  const UPDATE_MODES = $derived<Array<{ value: UpdateMode; label: string; desc: string }>>([
+    { value: 'manual', label: t('updates.mode.manual'), desc: t('updates.mode.manualDesc') },
+    { value: 'notify', label: t('updates.mode.notify'), desc: t('updates.mode.notifyDesc') },
+    { value: 'auto_patch', label: t('updates.mode.auto_patch'), desc: t('updates.mode.auto_patchDesc') },
+    { value: 'auto_all', label: t('updates.mode.auto_all'), desc: t('updates.mode.auto_allDesc') },
+  ]);
   const INSTALL_UPDATE_STATES = new Set(['downloading', 'verifying', 'backing_up', 'applying', 'restarting']);
 
   let updateStatus = $state<UpdateStatus | null>(null);
@@ -43,12 +43,12 @@
           installingUpdate = false;
           stopUpdatePoll();
           if (versionBeforeUpdate && st.current_version !== versionBeforeUpdate) {
-            onToast(`Updated to v${st.current_version} — reloading...`);
+            onToast(t('updates.updatedReload', { version: st.current_version }));
             setTimeout(() => window.location.reload(), 1200);
           } else if (st.state === 'succeeded' || st.last_result?.startsWith('Updated')) {
-            onToast(st.last_result || 'Update installed');
+            onToast(st.last_result || t('updates.installed'));
           } else if (st.state === 'failed' || st.state === 'rolled_back') {
-            onToast(st.last_error || st.message || 'Update failed', 'err');
+            onToast(st.last_error || st.message || t('error.generic'), 'err');
           }
           versionBeforeUpdate = '';
         }
@@ -69,7 +69,7 @@
       updateStatus = uRes;
       if (INSTALL_UPDATE_STATES.has(uRes.state)) startUpdatePoll();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Failed to load update status', 'err');
+      onToast(translateError(e), 'err');
     }
   }
 
@@ -80,9 +80,9 @@
     savingUpdateMode = true;
     try {
       updateStatus = await api.setUpdateMode(mode);
-      onToast('Update mode saved');
+      onToast(t('updates.modeSaved'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save update mode', 'err');
+      onToast(translateError(err), 'err');
     } finally {
       savingUpdateMode = false;
     }
@@ -93,9 +93,9 @@
     try {
       const st = await api.checkForUpdates();
       updateStatus = st;
-      onToast(st.update_available ? `Claudy v${st.available_version} is available` : 'Claudy is up to date');
+      onToast(st.update_available ? t('updates.availableToast', { version: st.available_version || '' }) : t('updates.upToDateToast'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Update check failed', 'err');
+      onToast(translateError(err), 'err');
       try { updateStatus = await api.getUpdateStatus(); } catch { /* ignore */ }
     } finally {
       checkingUpdate = false;
@@ -108,11 +108,11 @@
     try {
       updateStatus = await api.installUpdate();
       startUpdatePoll();
-      onToast('Update started — verifying signature and preparing backup');
+      onToast(t('updates.started'));
     } catch (err) {
       installingUpdate = false;
       versionBeforeUpdate = '';
-      onToast(err instanceof Error ? err.message : 'Failed to start update', 'err');
+      onToast(translateError(err), 'err');
     }
   }
 </script>
@@ -128,7 +128,7 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 font-medium">
         <RefreshCw class={`h-4 w-4 text-muted-foreground ${isBusy ? 'animate-spin' : ''}`} />
-        <span>Software Update</span>
+        <span>{t('updates.title')}</span>
       </div>
       <div class="inline-flex flex-wrap rounded-md border border-border bg-background p-0.5">
         {#each UPDATE_MODES as opt}
@@ -150,7 +150,7 @@
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted-foreground">
       <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
-          <span>Current Version</span>
+          <span>{t('updates.currentVersion')}</span>
           <span class="font-mono">v{updateStatus.current_version}</span>
         </div>
         <div class="font-mono text-[11px]">{updateStatus.os}/{updateStatus.arch} &middot; github.com/lux0ra/claudy</div>
@@ -158,21 +158,21 @@
 
       <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
-          <span>Available Version</span>
+          <span>{t('updates.availableVersion')}</span>
           {#if updateStatus.update_available && updateStatus.available_version}
             <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
               v{updateStatus.available_version}
             </span>
           {:else if !updateStatus.last_check}
-            <span class="font-mono text-muted-foreground">Not checked</span>
+            <span class="font-mono text-muted-foreground">{t('updates.notChecked')}</span>
           {:else if updateStatus.last_error}
-            <span class="font-mono text-destructive">Check failed</span>
+            <span class="font-mono text-destructive">{t('updates.checkFailed')}</span>
           {:else}
-            <span class="font-mono text-muted-foreground">Up to date</span>
+            <span class="font-mono text-muted-foreground">{t('updates.upToDate')}</span>
           {/if}
         </div>
         <div class="font-mono text-[11px]">
-          Last checked {updateStatus.last_check ? formatDate(updateStatus.last_check) : 'Never'}
+          {t('updates.lastChecked', { date: updateStatus.last_check ? formatDate(updateStatus.last_check) : t('common.never') })}
         </div>
       </div>
     </div>
@@ -185,7 +185,7 @@
         class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 hover:bg-accent disabled:opacity-40 cursor-pointer"
       >
         <RefreshCw class={`h-3.5 w-3.5 ${isChecking ? 'animate-spin' : ''}`} />
-        <span>{isChecking ? 'Checking...' : 'Check for updates'}</span>
+        <span>{isChecking ? t('updates.checking') : t('updates.check')}</span>
       </button>
 
       <button
@@ -195,14 +195,14 @@
         class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
       >
         <Download class="h-3.5 w-3.5" />
-        <span>{isInstalling || reconnecting ? 'Updating...' : 'Download & Install'}</span>
+        <span>{isInstalling || reconnecting ? t('updates.updating') : t('updates.install')}</span>
       </button>
     </div>
 
     {#if isInstalling || reconnecting}
       <div class="space-y-1.5 rounded-md border border-border bg-background p-2.5 inset-surface">
         <div class="flex items-center justify-between text-[11px]">
-          <span class="text-foreground">{reconnecting ? 'Restarting service — waiting for health check...' : (updateStatus.message || updateStatus.state)}</span>
+          <span class="text-foreground">{reconnecting ? t('updates.restarting') : (updateStatus.message || updateStatus.state)}</span>
           <span class="font-mono text-muted-foreground">{updateStatus.progress}%</span>
         </div>
         <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -224,7 +224,7 @@
     {#if updateStatus.update_available && updateStatus.release_notes}
       <div class="rounded-md border border-border bg-background p-3 inset-surface space-y-1.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-medium text-foreground">Release Notes</span>
+          <span class="font-medium text-foreground">{t('updates.releaseNotes')}</span>
           {#if updateStatus.release_url}
             <a href={updateStatus.release_url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
               <span>GitHub</span>

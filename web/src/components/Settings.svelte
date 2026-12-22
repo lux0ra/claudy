@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { AdminStats, UserProfile } from '../lib/api';
+  import { t } from '../lib/i18n/index.svelte';
   import AccountTab from './settings/AccountTab.svelte';
   import UsersTab from './settings/UsersTab.svelte';
   import TokensTab from './settings/TokensTab.svelte';
@@ -38,18 +39,18 @@
   const tabs = $derived.by((): Array<{ id: SettingsTabId; label: string }> => {
     if (!isAdmin) {
       return [
-        { id: 'account', label: 'Account' },
-        { id: 'tokens', label: 'API Tokens' },
+        { id: 'account', label: t('settings.tab.account') },
+        { id: 'tokens', label: t('settings.tab.tokens') },
       ];
     }
     return [
-      { id: 'account', label: 'Account' },
-      { id: 'users', label: 'Users' },
-      { id: 'tokens', label: 'API Tokens' },
-      { id: 'storage', label: 'Storage' },
-      { id: 'policies', label: 'Policies' },
-      { id: 'backups', label: 'Backups' },
-      { id: 'updates', label: 'Updates' },
+      { id: 'account', label: t('settings.tab.account') },
+      { id: 'users', label: t('settings.tab.users') },
+      { id: 'tokens', label: t('settings.tab.tokens') },
+      { id: 'storage', label: t('settings.tab.storage') },
+      { id: 'policies', label: t('settings.tab.policies') },
+      { id: 'backups', label: t('settings.tab.backups') },
+      { id: 'updates', label: t('settings.tab.updates') },
     ];
   });
 
@@ -147,9 +148,9 @@
 
 <div class="space-y-5">
   <div class="space-y-0.5">
-    <h1 class="text-lg font-semibold tracking-tight">Settings</h1>
+    <h1 class="text-lg font-semibold tracking-tight">{t('settings.title')}</h1>
     <p class="text-xs text-muted-foreground">
-      {isAdmin ? 'Account, users, tokens, storage, policies, backups, and updates' : 'Account settings and personal upload tokens'}
+      {isAdmin ? t('settings.adminSubtitle') : t('settings.userSubtitle')}
     </p>
   </div>
 
@@ -159,7 +160,7 @@
       bind:this={tabNavEl}
       onscroll={updateTabScrollHints}
       role="tablist"
-      aria-label="Settings sections"
+      aria-label={t('settings.navAria')}
       class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
     >
       {#each tabs as tab (tab.id)}

@@ -1,13 +1,14 @@
 {
   "name": "claudy-web",
   "private": true,
-  "version": "2.6.15",
+  "version": "2.7.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "i18n:check": "node scripts/check-i18n.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {

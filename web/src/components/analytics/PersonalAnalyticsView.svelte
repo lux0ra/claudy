@@ -13,7 +13,7 @@
     Trash2,
   } from 'lucide-svelte';
   import type { DetailedUserAnalytics } from '../../lib/api';
-  import { formatBytes } from '../../lib/utils';
+  import { formatBytes, t, tp } from '../../lib/i18n/index.svelte';
 
   let {
     data,
@@ -43,13 +43,13 @@
             onclick={onBack}
             class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           >
-            <ArrowLeft class="h-3.5 w-3.5" /> All users
+            <ArrowLeft class="h-3.5 w-3.5" /> {t('analytics.allUsers')}
           </button>
         {/if}
         <span class="font-medium text-foreground">@{data.username}</span>
         <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{data.role}</span>
         {#if data.disabled}
-          <span class="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] text-destructive">Disabled</span>
+          <span class="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] text-destructive">{t('analytics.disabled')}</span>
         {/if}
       </div>
       {#if onManageFiles}
@@ -58,7 +58,7 @@
           onclick={onManageFiles}
           class="inline-flex h-7 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
         >
-          <FolderOpen class="h-3.5 w-3.5" /> Manage files
+          <FolderOpen class="h-3.5 w-3.5" /> {t('users.manageFiles')}
         </button>
       {/if}
     </div>
@@ -69,15 +69,15 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 font-medium">
         <HardDrive class="h-4 w-4 text-muted-foreground" />
-        <span>Account Storage &amp; Quota</span>
+        <span>{t('analytics.storageAndQuota')}</span>
       </div>
       <div class="font-mono text-xs text-foreground">
         {formatBytes(data.storage_used_bytes)}
         {#if hasQuota}
           <span class="text-muted-foreground"> / {formatBytes(data.quota_bytes)}</span>
-          <span class="ml-1.5 text-[11px] text-muted-foreground">({formatBytes(data.quota_remaining_bytes)} remaining)</span>
+          <span class="ml-1.5 text-[11px] text-muted-foreground">({t('analytics.remaining', { size: formatBytes(data.quota_remaining_bytes) })})</span>
         {:else}
-          <span class="ml-1.5 text-[11px] text-muted-foreground">&middot; Unlimited account quota</span>
+          <span class="ml-1.5 text-[11px] text-muted-foreground">&middot; {t('analytics.unlimitedQuota')}</span>
         {/if}
       </div>
     </div>
@@ -90,7 +90,7 @@
       </div>
     {/if}
     <p class="text-[11px] text-muted-foreground">
-      Counts files owned by @{data.username} (active files, Trash, and in-flight uploads). Shared folders owned by others do not count toward this quota.
+      {t('analytics.quotaNote', { username: data.username })}
     </p>
   </section>
 
@@ -98,53 +98,53 @@
   <section class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
     <div class="rounded-lg border border-border bg-card p-3">
       <div class="flex items-center justify-between text-muted-foreground">
-        <span>Active Files</span>
+        <span>{t('analytics.activeFiles')}</span>
         <FileIcon class="h-3.5 w-3.5" />
       </div>
       <div class="mt-1 font-mono text-base font-semibold">{data.active_files}</div>
-      <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{data.folder_count} folders</div>
+      <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{tp('plural.folder', data.folder_count)}</div>
     </div>
 
     <div class="rounded-lg border border-border bg-card p-3">
       <div class="flex items-center justify-between text-muted-foreground">
-        <span>Total Views</span>
+        <span>{t('analytics.totalViews')}</span>
         <Eye class="h-3.5 w-3.5" />
       </div>
       <div class="mt-1 font-mono text-base font-semibold">{data.total_views}</div>
-      <div class="mt-0.5 text-[11px] text-muted-foreground">Lifetime owned files</div>
+      <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.lifetimeOwned')}</div>
     </div>
 
     <div class="rounded-lg border border-border bg-card p-3">
       <div class="flex items-center justify-between text-muted-foreground">
-        <span>Total Downloads</span>
+        <span>{t('analytics.totalDownloads')}</span>
         <Download class="h-3.5 w-3.5" />
       </div>
       <div class="mt-1 font-mono text-base font-semibold">{data.total_downloads}</div>
-      <div class="mt-0.5 text-[11px] text-muted-foreground">Lifetime owned files</div>
+      <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.lifetimeOwned')}</div>
     </div>
 
     <div class="rounded-lg border border-border bg-card p-3">
       <div class="flex items-center justify-between text-muted-foreground">
-        <span>Trash Usage</span>
+        <span>{t('analytics.trashUsage')}</span>
         <Trash2 class="h-3.5 w-3.5" />
       </div>
       <div class="mt-1 font-mono text-base font-semibold">{formatBytes(data.trash_bytes)}</div>
-      <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{data.trash_count} in Trash</div>
+      <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{t('analytics.inTrash', { count: data.trash_count })}</div>
     </div>
   </section>
 
   <!-- Secondary Counters -->
   <section class="grid grid-cols-3 gap-2.5 text-[11px]">
     <div class="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Star class="h-3.5 w-3.5" /> Favorites</span>
+      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Star class="h-3.5 w-3.5" /> {t('nav.favorites')}</span>
       <span class="font-mono font-medium text-foreground">{data.favorites_count}</span>
     </div>
     <div class="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Pin class="h-3.5 w-3.5" /> Pinned</span>
+      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Pin class="h-3.5 w-3.5" /> {t('time.pinned')}</span>
       <span class="font-mono font-medium text-foreground">{data.pinned_count}</span>
     </div>
     <div class="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Clock class="h-3.5 w-3.5" /> Expiring (7d)</span>
+      <span class="inline-flex items-center gap-1.5 text-muted-foreground"><Clock class="h-3.5 w-3.5" /> {t('analytics.expiring7d')}</span>
       <span class="font-mono font-medium text-foreground">{data.expiring_soon_count}</span>
     </div>
   </section>
@@ -152,11 +152,11 @@
   <!-- Storage Placement & File Types Breakdown -->
   <section class="grid gap-3 md:grid-cols-2">
     <div class="rounded-lg border border-border bg-card p-4 space-y-3">
-      <div class="font-medium">Storage Placement (Logical)</div>
+      <div class="font-medium">{t('analytics.placementLogical')}</div>
       <div class="space-y-2.5 text-[11px]">
         <div class="space-y-1">
           <div class="flex items-center justify-between">
-            <span class="text-muted-foreground">Local SSD ({data.local_count} files)</span>
+            <span class="text-muted-foreground">{t('analytics.localSsdCount', { files: tp('plural.file', data.local_count) })}</span>
             <span class="font-mono text-foreground">{formatBytes(data.local_logical_bytes)}</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -165,7 +165,7 @@
         </div>
         <div class="space-y-1">
           <div class="flex items-center justify-between">
-            <span class="text-muted-foreground">Object Storage ({data.oci_count} files)</span>
+            <span class="text-muted-foreground">{t('analytics.objectCount', { files: tp('plural.file', data.oci_count) })}</span>
             <span class="font-mono text-foreground">{formatBytes(data.oci_logical_bytes)}</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -176,9 +176,9 @@
     </div>
 
     <div class="rounded-lg border border-border bg-card p-4 space-y-3">
-      <div class="font-medium">File Types</div>
+      <div class="font-medium">{t('analytics.fileTypes')}</div>
       {#if data.by_kind.length === 0}
-        <p class="text-[11px] text-muted-foreground">No active files yet.</p>
+        <p class="text-[11px] text-muted-foreground">{t('analytics.noActiveFiles')}</p>
       {:else}
         <div class="space-y-2 text-[11px]">
           {#each data.by_kind as row (row.kind)}
@@ -200,9 +200,9 @@
 
   <!-- Top Files -->
   <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-    <div class="font-medium">Top Files</div>
+    <div class="font-medium">{t('analytics.topFiles')}</div>
     {#if data.top_files.length === 0}
-      <p class="text-[11px] text-muted-foreground">No file activity recorded yet.</p>
+      <p class="text-[11px] text-muted-foreground">{t('analytics.noActivity')}</p>
     {:else}
       <div class="divide-y divide-border rounded-md border border-border inset-surface">
         {#each data.top_files as f (f.id)}

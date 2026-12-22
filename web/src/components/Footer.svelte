@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type ServerInfo } from '../lib/api';
+  import { t } from '../lib/i18n/index.svelte';
 
   let info = $state<ServerInfo | null>(null);
 
@@ -18,7 +19,7 @@
   {#if info?.version}
     <span class="font-mono"> v{info.version}</span>
   {/if}
-  <span> &middot; Licensed under AGPL-3.0-only</span>
+  <span> &middot; {t('footer.license')}</span>
   {#if info?.source_url}
     <span> &middot; </span>
     <a
@@ -27,7 +28,7 @@
       rel="noopener noreferrer"
       class="underline underline-offset-2 hover:text-foreground transition-colors"
     >
-      Source Code
+      {t('footer.sourceCode')}
     </a>
   {/if}
 </footer>
