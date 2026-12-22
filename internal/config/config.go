@@ -15,7 +15,7 @@ import (
 
 // Version and Commit are overridden at build time via -ldflags.
 var (
-	Version = "2.7.0"
+	Version = "2.7.5"
 	Commit  = "dev"
 )
 
@@ -91,6 +91,7 @@ type Config struct {
 	RoutingImages        string // "auto", "local", "oci"
 	RoutingVideos        string // "auto", "local", "oci"
 	RoutingFiles         string // "auto", "local", "oci"
+	StorageRulesJSON     string // persisted JSON for category/size/fallback rules
 	OCIAuthMode          string // "instance_principal" or "config"
 	OCIConfigPath        string
 	OCIProfile           string

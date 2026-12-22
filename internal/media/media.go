@@ -2,7 +2,9 @@ package media
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -162,6 +164,18 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 	} else {
 		return
 	}
+	if job.Kind == "audio" {
+		if p.hasFFprobe {
+			meta := probeMedia(jobCtx, src, true)
+			if meta.DurationMs > 0 || meta.AudioCodec != "" || meta.Bitrate > 0 || meta.SampleRate > 0 {
+				_ = p.db.UpdateFileRichMeta(jobCtx, job.FileID, meta)
+				if p.onUpdate != nil {
+					p.onUpdate(job.FileID)
+				}
+			}
+		}
+		return
+	}
 	if job.Kind != "image" && (job.Kind != "video" || !p.hasFFmpeg) {
 		return
 	}
@@ -173,10 +187,19 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 	defer out.Close()
 	var w, h int
 	var duration int64
+	var rich db.FileRichMeta
 	if job.Kind == "image" {
+		if cfg, fmtName, dErr := image.DecodeConfig(src); dErr == nil {
+			rich.Width = cfg.Width
+			rich.Height = cfg.Height
+			rich.MediaFormat = strings.ToLower(fmtName)
+		}
+		_, _ = src.Seek(0, 0)
 		w, h, err = writeImageThumb(src, out)
 	} else {
-		duration = probeDurationMs(jobCtx, src, p.hasFFprobe)
+		rich = probeMedia(jobCtx, src, p.hasFFprobe)
+		duration = rich.DurationMs
+		w, h = rich.Width, rich.Height
 		err = generateVideoThumb(jobCtx, src, out)
 	}
 	info, statErr := out.Stat()
@@ -184,7 +207,7 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 	name := job.FileID + ".jpg"
 	var size int64
 	if err != nil || statErr != nil || closeErr != nil || info.Size() == 0 {
-		if duration == 0 {
+		if duration == 0 && rich.VideoCodec == "" && rich.MediaFormat == "" {
 			return
 		}
 		name = ""
@@ -199,6 +222,9 @@ func (p *Processor) processJob(ctx context.Context, job Job) {
 			p.local.DeleteThumb(name)
 		}
 		return
+	}
+	if rich.MediaFormat != "" || rich.VideoCodec != "" || rich.AudioCodec != "" || rich.FPS > 0 || rich.Bitrate > 0 || rich.SampleRate > 0 {
+		_ = p.db.UpdateFileRichMeta(jobCtx, job.FileID, rich)
 	}
 	if p.onUpdate != nil {
 		p.onUpdate(job.FileID)
@@ -487,24 +513,171 @@ func generateVideoThumb(ctx context.Context, src, out *os.File) error {
 	}
 	return err
 }
-func probeDurationMs(ctx context.Context, src *os.File, hasFFprobe bool) int64 {
-	if !hasFFprobe {
-		return 0
-	}
-	cmd := mediaCommand(ctx, "ffprobe",
-		"-v", "error",
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
-		"/dev/fd/3",
-	)
-	cmd.ExtraFiles = []*os.File{src}
-	out, err := cmd.Output()
+// ExtractImageMeta extracts image format and dimensions without decoding pixel data.
+func ExtractImageMeta(r io.ReadSeeker) (db.FileRichMeta, error) {
+	cfg, fmtName, err := image.DecodeConfig(r)
 	if err != nil {
+		return db.FileRichMeta{}, err
+	}
+	return db.FileRichMeta{
+		Width:       cfg.Width,
+		Height:      cfg.Height,
+		MediaFormat: strings.ToLower(fmtName),
+	}, nil
+}
+
+// ExtractMediaMeta runs a single confined ffprobe call if available on the host.
+// Returns zero-value metadata gracefully when ffprobe is not installed.
+func (p *Processor) ExtractMediaMeta(ctx context.Context, src *os.File) db.FileRichMeta {
+	if p == nil || !p.hasFFprobe || src == nil {
+		return db.FileRichMeta{}
+	}
+	return probeMedia(ctx, src, true)
+}
+
+func (p *Processor) HasFFprobe() bool {
+	return p != nil && p.hasFFprobe
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len() >= b.max {
+		return len(p), nil
+	}
+	rem := b.max - b.buf.Len()
+	if len(p) > rem {
+		p = p[:rem]
+	}
+	return b.buf.Write(p)
+}
+
+func parseFrameRate(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0/0" {
 		return 0
 	}
-	secs, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
-	if err != nil || secs <= 0 {
+	if numStr, denStr, ok := strings.Cut(raw, "/"); ok {
+		num, err1 := strconv.ParseFloat(numStr, 64)
+		den, err2 := strconv.ParseFloat(denStr, 64)
+		if err1 != nil || err2 != nil || den <= 0 || num <= 0 {
+			return 0
+		}
+		fps := num / den
+		if fps > 1000 {
+			return 0
+		}
+		return float64(int(fps*100+0.5)) / 100
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v <= 0 || v > 1000 {
 		return 0
 	}
-	return int64(secs * 1000)
+	return float64(int(v*100+0.5)) / 100
+}
+
+func probeDurationMs(ctx context.Context, src *os.File, hasFFprobe bool) int64 {
+	return probeMedia(ctx, src, hasFFprobe).DurationMs
+}
+
+func probeMedia(ctx context.Context, src *os.File, hasFFprobe bool) db.FileRichMeta {
+	var m db.FileRichMeta
+	if !hasFFprobe || src == nil {
+		return m
+	}
+	if _, err := src.Seek(0, 0); err != nil {
+		return m
+	}
+	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	opts := []string{
+		"-protocol_whitelist", "file,pipe",
+		"-format_whitelist", "mov,matroska,webm,avi,mp3,flac,ogg,wav,aac,opus",
+		"-max_alloc", "67108864",
+		"-v", "error",
+		"-show_format",
+		"-show_streams",
+		"-of", "json",
+		"/dev/fd/3",
+	}
+	cmd := exec.CommandContext(pctx, "ffprobe", opts...)
+	cmd.Env = []string{"LANG=C"}
+	cmd.ExtraFiles = []*os.File{src}
+	out := &limitedBuffer{max: 256 * 1024}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return m
+	}
+	var parsed struct {
+		Format struct {
+			FormatName string `json:"format_name"`
+			Duration   string `json:"duration"`
+			BitRate    string `json:"bit_rate"`
+		} `json:"format"`
+		Streams []struct {
+			CodecType    string `json:"codec_type"`
+			CodecName    string `json:"codec_name"`
+			Width        int    `json:"width"`
+			Height       int    `json:"height"`
+			AvgFrameRate string `json:"avg_frame_rate"`
+			RFrameRate   string `json:"r_frame_rate"`
+			SampleRate   string `json:"sample_rate"`
+			BitRate      string `json:"bit_rate"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out.buf.Bytes(), &parsed); err != nil {
+		return m
+	}
+	if fn := strings.TrimSpace(parsed.Format.FormatName); fn != "" {
+		if first, _, ok := strings.Cut(fn, ","); ok {
+			m.MediaFormat = first
+		} else {
+			m.MediaFormat = fn
+		}
+	}
+	if secs, err := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64); err == nil && secs > 0 {
+		m.DurationMs = int64(secs * 1000)
+	}
+	if br, err := strconv.ParseInt(strings.TrimSpace(parsed.Format.BitRate), 10, 64); err == nil && br > 0 {
+		m.Bitrate = br
+	}
+	for _, st := range parsed.Streams {
+		switch st.CodecType {
+		case "video":
+			if m.VideoCodec == "" {
+				m.VideoCodec = st.CodecName
+			}
+			if m.Width == 0 && st.Width > 0 {
+				m.Width = st.Width
+			}
+			if m.Height == 0 && st.Height > 0 {
+				m.Height = st.Height
+			}
+			if m.FPS == 0 {
+				if fps := parseFrameRate(st.AvgFrameRate); fps > 0 {
+					m.FPS = fps
+				} else {
+					m.FPS = parseFrameRate(st.RFrameRate)
+				}
+			}
+		case "audio":
+			if m.AudioCodec == "" {
+				m.AudioCodec = st.CodecName
+			}
+			if m.SampleRate == 0 {
+				if sr, err := strconv.Atoi(strings.TrimSpace(st.SampleRate)); err == nil && sr > 0 {
+					m.SampleRate = sr
+				}
+			}
+			if m.Bitrate == 0 {
+				if br, err := strconv.ParseInt(strings.TrimSpace(st.BitRate), 10, 64); err == nil && br > 0 {
+					m.Bitrate = br
+				}
+			}
+		}
+	}
+	return m
 }

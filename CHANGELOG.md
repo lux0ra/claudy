@@ -2,6 +2,15 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.7.5] — 2026-12-22
+
+### Added
+- **Storage Rules (`Settings → Storage`):** Per-category routing (`image`, `video`, `audio`, `document`, `archive`, `code`, `other`), size-threshold routing (`> X MB`), deterministic priority (`explicit override → size rule → category rule → default`), and optional space-only automatic fallback (disabled by default; never bypasses quotas, limits, or OS reserve; never triggers on auth/integrity/ambiguous write errors). Resumable uploads lock their resolved storage destination at init time.
+- **Bulk storage moves & integrity check:** Refactored single-file move into a shared safe streaming helper (`moveFile`) and added bounded bulk move queue (`/api/admin/storage/moves`) with progress, pending/completed/failed counts, cancel, and retry failed. Added manual streaming SHA-256 integrity check (`/api/admin/storage/integrity`) for selected files.
+- **Storage Overview & Orphaned Objects:** Extended storage overview with logical bytes, physical bytes, in-flight upload bytes, free disk space, deduplication savings, and pending-delete counters. Added explicit admin Orphaned Objects scan (`local` or explicit `cloud` scan, capped at 500 items) and confirmed delete after re-checking blob references.
+- **Media Viewer & Metadata:** Added SQLite migration v11 with rich media/archive columns (`media_format`, `video_codec`, `audio_codec`, `fps`, `bitrate`, `sample_rate`, `archive_entries`, `archive_uncompressed_bytes`), single-call optional `ffprobe` metadata extraction with lazy backfill on view (local files only; zero startup scan), safe stdlib `archive/zip` listing (`/api/files/{id}/archive` and share-scoped routes, pre-allocation EOCD guard capping 5,000 entries / 2 MiB central directory before `zip.NewReader`, 500-entry / 128 KiB JSON display cap, encrypted/ZIP64/corrupt detection), image zoom/pan/fit/1:1/fullscreen, enhanced video/audio controls (playback rate, PiP), safe native PDF preview iframe, and authorized folder Prev/Next navigation (`/api/admin/files/{id}/neighbors`, skipped on unauthenticated public pages).
+- **Localization:** Added English and Russian translations for all new v2.7.5 UI controls and messages.
+
 ## [2.7.0] — 2026-12-22
 
 ### Added

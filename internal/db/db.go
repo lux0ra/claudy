@@ -38,9 +38,17 @@ type FileRecord struct {
 	Width        int        `json:"width,omitempty"`
 	Height       int        `json:"height,omitempty"`
 	DurationMs   int64      `json:"duration_ms,omitempty"`
-	ThumbPath    string     `json:"thumb_path,omitempty"`
-	ThumbSize    int64      `json:"thumb_size,omitempty"`
-	Language         string     `json:"language,omitempty"`
+	ThumbPath                string     `json:"thumb_path,omitempty"`
+	ThumbSize                int64      `json:"thumb_size,omitempty"`
+	MediaFormat              string     `json:"media_format,omitempty"`
+	VideoCodec               string     `json:"video_codec,omitempty"`
+	AudioCodec               string     `json:"audio_codec,omitempty"`
+	FPS                      float64    `json:"fps,omitempty"`
+	Bitrate                  int64      `json:"bitrate,omitempty"`
+	SampleRate               int        `json:"sample_rate,omitempty"`
+	ArchiveEntries           int        `json:"archive_entries,omitempty"`
+	ArchiveUncompressedBytes int64      `json:"archive_uncompressed_bytes,omitempty"`
+	Language                 string     `json:"language,omitempty"`
 	IsNote           bool       `json:"is_note"`
 	Views            int64      `json:"views"`
 	Downloads        int64      `json:"downloads"`
@@ -167,6 +175,10 @@ type StorageUsage struct {
 	TrashCount         int64            `json:"trash_count"`
 	FavoritesCount     int64            `json:"favorites_count"`
 	TempUploadBytes    int64            `json:"temp_upload_bytes"`
+	PendingDeleteCount int64            `json:"pending_delete_count"`
+	PendingDeleteBytes int64            `json:"pending_delete_bytes"`
+	DedupSavedBytes    int64            `json:"dedup_saved_bytes"`
+	LocalFreeBytes     int64            `json:"local_free_bytes"`
 	ByKind             map[string]int64 `json:"by_kind"`
 	ByKindBytes        map[string]int64 `json:"by_kind_bytes"`
 }
@@ -640,6 +652,16 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_files_owner_deleted_pinned ON files(owner_id, deleted_at, pinned DESC, uploaded_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_files_owner_size ON files(owner_id, size)`,
 	}},
+	{version: 11, stmts: []string{
+		`ALTER TABLE files ADD COLUMN media_format TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE files ADD COLUMN video_codec TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE files ADD COLUMN audio_codec TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE files ADD COLUMN fps REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN bitrate INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN sample_rate INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN archive_entries INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE files ADD COLUMN archive_uncompressed_bytes INTEGER NOT NULL DEFAULT 0`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -804,7 +826,7 @@ func VerifyBackupFile(ctx context.Context, path string) error {
 	return verifyDB.Close()
 }
 
-const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, language, is_note, views, downloads, folder_id, favorite, deleted_at, trash_purge_at, pre_trash_folder_id, visibility, owner_id`
+const fileCols = `id, bucket, filename, ext, kind, original_name, mime_type, size, uploaded_at, expires_at, storage_type, storage_path, etag, pinned, sha256, width, height, duration_ms, thumb_path, thumb_size, media_format, video_codec, audio_codec, fps, bitrate, sample_rate, archive_entries, archive_uncompressed_bytes, language, is_note, views, downloads, folder_id, favorite, deleted_at, trash_purge_at, pre_trash_folder_id, visibility, owner_id`
 
 func (d *DB) InsertFile(ctx context.Context, f FileRecord) error { return d.CommitFile(ctx, f, "") }
 
@@ -854,11 +876,13 @@ func (d *DB) CommitFile(ctx context.Context, f FileRecord, session string) error
 	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO files (`+fileCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `,
 		f.ID, f.Bucket, f.Filename, f.Ext, f.Kind, f.OriginalName, f.MIMEType, f.Size,
 		f.UploadedAt.UTC().Format(time.RFC3339), exp, f.StorageType, f.StoragePath, f.ETag,
 		boolToInt(f.Pinned), f.SHA256, f.Width, f.Height, f.DurationMs, f.ThumbPath, f.ThumbSize,
+		f.MediaFormat, f.VideoCodec, f.AudioCodec, f.FPS, f.Bitrate, f.SampleRate,
+		f.ArchiveEntries, f.ArchiveUncompressedBytes,
 		f.Language, boolToInt(f.IsNote), f.Views, f.Downloads,
 		f.FolderID, boolToInt(f.Favorite), del, purge, f.PreTrashFolderID,
 		vis, ownerID,
@@ -1051,6 +1075,51 @@ UPDATE files SET width = ?, height = ?, duration_ms = ?, thumb_path = ?, thumb_s
 	if err == nil {
 		d.bumpUsage()
 	}
+	return err
+}
+
+// FileRichMeta holds optional extracted media/archive metadata persisted once per file.
+type FileRichMeta struct {
+	Width                    int
+	Height                   int
+	DurationMs               int64
+	MediaFormat              string
+	VideoCodec               string
+	AudioCodec               string
+	FPS                      float64
+	Bitrate                  int64
+	SampleRate               int
+	ArchiveEntries           int
+	ArchiveUncompressedBytes int64
+}
+
+func (d *DB) UpdateFileRichMeta(ctx context.Context, id string, m FileRichMeta) error {
+	_, err := d.sql.ExecContext(ctx, `
+UPDATE files SET
+	width = CASE WHEN ? > 0 THEN ? ELSE width END,
+	height = CASE WHEN ? > 0 THEN ? ELSE height END,
+	duration_ms = CASE WHEN ? > 0 THEN ? ELSE duration_ms END,
+	media_format = CASE WHEN ? != '' THEN ? ELSE media_format END,
+	video_codec = CASE WHEN ? != '' THEN ? ELSE video_codec END,
+	audio_codec = CASE WHEN ? != '' THEN ? ELSE audio_codec END,
+	fps = CASE WHEN ? > 0 THEN ? ELSE fps END,
+	bitrate = CASE WHEN ? > 0 THEN ? ELSE bitrate END,
+	sample_rate = CASE WHEN ? > 0 THEN ? ELSE sample_rate END,
+	archive_entries = CASE WHEN ? > 0 THEN ? ELSE archive_entries END,
+	archive_uncompressed_bytes = CASE WHEN ? > 0 THEN ? ELSE archive_uncompressed_bytes END
+WHERE id = ?`,
+		m.Width, m.Width,
+		m.Height, m.Height,
+		m.DurationMs, m.DurationMs,
+		m.MediaFormat, m.MediaFormat,
+		m.VideoCodec, m.VideoCodec,
+		m.AudioCodec, m.AudioCodec,
+		m.FPS, m.FPS,
+		m.Bitrate, m.Bitrate,
+		m.SampleRate, m.SampleRate,
+		m.ArchiveEntries, m.ArchiveEntries,
+		m.ArchiveUncompressedBytes, m.ArchiveUncompressedBytes,
+		id)
 	return err
 }
 
@@ -1679,6 +1748,14 @@ func (d *DB) StorageUsage(ctx context.Context) (StorageUsage, error) {
 	if e := d.stmtUsageTemp.QueryRowContext(ctx).Scan(&u.TempUploadBytes); e != nil {
 		return u, e
 	}
+	// Pending physical deletions tracked separately from active files.
+	_ = d.readSQL.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN size > 0 THEN size ELSE 0 END), 0) FROM pending_deletes`).Scan(&u.PendingDeleteCount, &u.PendingDeleteBytes)
+	u.PendingDeleteBytes += legacy
+	// Reliable dedup savings: active logical bytes minus active physical bytes (excluding pending deletes).
+	activePhysical := u.TotalPhysicalBytes - u.PendingDeleteBytes
+	if activePhysical > 0 && u.TotalBytes > activePhysical {
+		u.DedupSavedBytes = u.TotalBytes - activePhysical
+	}
 
 	kRows, err := d.stmtUsageByKind.QueryContext(ctx)
 	if err != nil {
@@ -2105,6 +2182,8 @@ func scanFile(s scanner) (FileRecord, error) {
 		&rec.OriginalName, &rec.MIMEType, &rec.Size, &uploadedStr, &expiresStr,
 		&rec.StorageType, &rec.StoragePath, &rec.ETag, &pinned, &rec.SHA256,
 		&rec.Width, &rec.Height, &rec.DurationMs, &rec.ThumbPath, &rec.ThumbSize,
+		&rec.MediaFormat, &rec.VideoCodec, &rec.AudioCodec, &rec.FPS, &rec.Bitrate, &rec.SampleRate,
+		&rec.ArchiveEntries, &rec.ArchiveUncompressedBytes,
 		&rec.Language, &isNote, &rec.Views, &rec.Downloads,
 		&rec.FolderID, &favorite, &deletedStr, &purgeStr, &rec.PreTrashFolderID,
 		&rec.Visibility, &rec.OwnerID,

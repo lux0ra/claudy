@@ -588,6 +588,9 @@ func (s *Server) handleAdminGetStorage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfgMu.RUnlock()
 
+	if usage.LocalFreeBytes == 0 {
+		usage.LocalFreeBytes = localFreeBytes(cfg.LocalStorageDir)
+	}
 	jsonReply(w, http.StatusOK, map[string]any{
 		"mode":                   cfg.StorageMode,
 		"object_provider":        cfg.ObjectProvider,
@@ -615,7 +618,8 @@ func (s *Server) handleAdminGetStorage(w http.ResponseWriter, r *http.Request) {
 			"videos": cfg.RoutingVideos,
 			"files":  cfg.RoutingFiles,
 		},
-		"usage": usage,
+		"storage_rules": parseStorageRules(cfg.StorageRulesJSON),
+		"usage":         usage,
 	})
 }
 
@@ -627,6 +631,7 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 		RoutingImages  *string         `json:"routing_images"`
 		RoutingVideos  *string         `json:"routing_videos"`
 		RoutingFiles   *string         `json:"routing_files"`
+		StorageRules   *StorageRules   `json:"storage_rules"`
 		ObjectProvider *string         `json:"object_provider"`
 		S3             *s3InputPayload `json:"s3"`
 	}
@@ -708,6 +713,16 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 		next.RoutingFiles = defaultRoute(*body.RoutingFiles)
 		values["routing_files"] = next.RoutingFiles
 	}
+	if body.StorageRules != nil {
+		norm := normalizeStorageRules(*body.StorageRules)
+		b, err := json.Marshal(norm)
+		if err != nil {
+			jsonErrorCode(w, http.StatusBadRequest, "storage.invalid_rules", "Invalid storage rules")
+			return
+		}
+		next.StorageRulesJSON = string(b)
+		values["storage_rules"] = next.StorageRulesJSON
+	}
 	if body.ObjectProvider != nil {
 		if strings.EqualFold(strings.TrimSpace(*body.ObjectProvider), config.ProviderS3) {
 			next.ObjectProvider = config.ProviderS3
@@ -747,6 +762,7 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 	s.cfg.RoutingFiles = next.RoutingFiles
 	s.cfg.RoutingImages = next.RoutingImages
 	s.cfg.RoutingVideos = next.RoutingVideos
+	s.cfg.StorageRulesJSON = next.StorageRulesJSON
 	if newS3 != nil {
 		body.S3.apply(&s.cfg)
 	}
@@ -759,6 +775,7 @@ func (s *Server) handleAdminUpdateStorage(w http.ResponseWriter, r *http.Request
 			"videos": next.RoutingVideos,
 			"files":  next.RoutingFiles,
 		},
+		"storage_rules": parseStorageRules(next.StorageRulesJSON),
 	})
 }
 

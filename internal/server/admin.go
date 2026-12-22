@@ -131,6 +131,7 @@ func (s *Server) handlePublicFileMeta(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Add("Vary", "Cookie")
 	}
+	s.lazyBackfillMeta(r.Context(), &rec)
 	dto := s.toDTO(rec)
 	dto.EffectivePrivate = isPrivate
 	jsonReply(w, http.StatusOK, dto)
@@ -745,185 +746,15 @@ func (s *Server) handleAdminMoveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := strings.ToLower(strings.TrimSpace(body.Target))
-	if target != storage.TypeLocal && target != storage.TypeOCI {
-		jsonError(w, http.StatusBadRequest, "Target must be 'local' or 'oci'")
+	u, _, ok := s.currentUser(r)
+	if !ok {
+		jsonError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	defer s.db.BeginObject()()
-	if target == storage.TypeOCI && s.getObject() == nil {
-		jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
+	next, moveErr := s.moveFile(r.Context(), u.ID, id, target)
+	if moveErr != nil {
+		jsonErrorCode(w, moveErr.status, moveErr.code, moveErr.msg)
 		return
-	}
-
-	rec, err := s.db.GetByID(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			jsonError(w, http.StatusNotFound, "File not found")
-			return
-		}
-		jsonError(w, http.StatusInternalServerError, "Database error")
-		return
-	}
-	if u, _, ok := s.currentUser(r); !ok || normalizeOwnerID(rec.OwnerID) != u.ID {
-		jsonError(w, http.StatusNotFound, "File not found")
-		return
-	}
-	defer s.db.LockRecord(rec)()
-	rec, err = s.db.GetByID(r.Context(), id)
-	if err != nil {
-		jsonError(w, 409, "File changed during move")
-		return
-	}
-	if rec.StorageType == target {
-		jsonReply(w, http.StatusOK, s.toDTO(rec))
-		return
-	}
-
-	newFilename := rec.ID + "." + rec.Ext
-	if rec.Ext == "" {
-		newFilename = rec.Filename
-	}
-	newBucket := rec.Bucket
-	if !storage.IsValidBucket(newBucket) {
-		newBucket = "files"
-	}
-
-	// A deduplicated sibling may still own the old physical name on the target.
-	if refs, e := s.db.CountBlobRefs(r.Context(), target, newBucket+"/"+newFilename); e != nil {
-		jsonError(w, 500, "Failed checking target")
-		return
-	} else if refs > 0 {
-		fresh, e := s.generateUniqueID(r.Context())
-		if e != nil {
-			jsonError(w, 500, "Failed allocating target")
-			return
-		}
-		newFilename = fresh + filepath.Ext(newFilename)
-	}
-	defer s.db.LockTarget(newFilename)()
-	if refs, e := s.db.CountBlobRefs(r.Context(), target, newBucket+"/"+newFilename); e != nil || refs != 0 {
-		jsonError(w, 409, "Target unavailable")
-		return
-	}
-	if s.db.Pending(r.Context(), newBucket, newFilename) {
-		jsonError(w, 409, "Previous removal pending")
-		return
-	}
-	var newPath, newETag string
-
-	if target == storage.TypeLocal {
-		obj := s.getObject()
-		if obj == nil {
-			jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
-			return
-		}
-		// Check SSD space before copying from object storage
-		reservation := &diskReservation{s: s}
-		defer reservation.release()
-		if err := reservation.grow(r.Context(), rec.Size); err != nil {
-			jsonError(w, http.StatusInsufficientStorage, "Insufficient local SSD space for move")
-			return
-		}
-		res, err := obj.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
-		if err != nil {
-			jsonError(w, http.StatusBadGateway, "Failed reading source from OCI")
-			return
-		}
-		tmp, err := s.local.CreateNamedTempFile("move")
-		if err != nil {
-			_ = res.Body.Close()
-			jsonError(w, http.StatusInternalServerError, "Failed to allocate temp file")
-			return
-		}
-		tmpPath := tmp.Name()
-		digest, copyErr := copyMove(reservation.writer(tmp), res.Body, rec.Size, rec.SHA256)
-		_ = res.Body.Close()
-		if copyErr == nil {
-			if _, copyErr = tmp.Seek(0, io.SeekStart); copyErr == nil {
-				_, copyErr = copyMove(io.Discard, tmp, rec.Size, digest)
-			}
-		}
-		syncErr := tmp.Sync()
-		closeErr := tmp.Close()
-		if syncErr != nil || closeErr != nil {
-			s.local.RemoveTempFile(tmpPath)
-			jsonError(w, 500, "Move write failed")
-			return
-		}
-		if copyErr != nil {
-			s.local.RemoveTempFile(tmpPath)
-			jsonError(w, http.StatusBadGateway, "Integrity verification failed during move")
-			return
-		}
-		rel, meta, err := s.local.CommitTempFile(tmpPath, newBucket, newFilename)
-		if err != nil {
-			s.local.RemoveTempFile(tmpPath)
-			jsonError(w, http.StatusInternalServerError, "Failed committing local file")
-			return
-		}
-		newPath = rel
-		newETag = meta.ETag
-	} else {
-		// Local -> Object Storage
-		obj := s.getObject()
-		if obj == nil {
-			jsonError(w, http.StatusBadRequest, "Object storage is not enabled")
-			return
-		}
-		res, err := s.local.Get(r.Context(), rec.Bucket, rec.Filename, storage.GetOptions{})
-		if err != nil {
-			jsonError(w, http.StatusNotFound, "Source local file missing")
-			return
-		}
-		digest, verifyErr := copyMove(io.Discard, res.Body, rec.Size, rec.SHA256)
-		if verifyErr == nil {
-			_, verifyErr = res.ReadSeeker.Seek(0, io.SeekStart)
-		}
-		if verifyErr != nil {
-			res.Body.Close()
-			jsonError(w, 502, "Source integrity verification failed")
-			return
-		}
-		meta, err := obj.Put(r.Context(), newBucket, newFilename, res.ReadSeeker, rec.Size, rec.MIMEType)
-		_ = res.Body.Close()
-		if err != nil {
-			jsonError(w, http.StatusBadGateway, "Failed uploading to object storage")
-			return
-		}
-		// An ETag is not necessarily a digest. Verify the persisted bytes before
-		// switching ownership, including for legacy files with no stored hash.
-		check, verifyErr := obj.Get(r.Context(), newBucket, newFilename, storage.GetOptions{})
-		if verifyErr == nil {
-			_, verifyErr = copyMove(io.Discard, check.Body, rec.Size, digest)
-			_ = check.Body.Close()
-		}
-		if verifyErr != nil {
-			s.compensate(db.FileRecord{StorageType: target, Bucket: newBucket, Filename: newFilename, Size: rec.Size}, finalizeInput{})
-			jsonError(w, http.StatusBadGateway, "Object storage integrity verification failed")
-			return
-		}
-		newPath = newBucket + "/" + newFilename
-		newETag = meta.ETag
-	}
-
-	// Atomically update DB record; short public URL /{id} and /{id}.{ext} stay identical!
-	next := rec
-	next.StorageType = target
-	next.StoragePath = newPath
-	next.Bucket = newBucket
-	next.Filename = newFilename
-	next.ETag = newETag
-	unused, err := s.db.MoveFile(r.Context(), rec, next)
-	if err != nil {
-		s.compensate(next, finalizeInput{})
-		jsonError(w, 500, "Failed updating metadata")
-		return
-	}
-	s.metaCache.Invalidate(rec.ID)
-	if unused {
-		if err := cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec); err != nil {
-			s.logger.Warn("move cleanup pending", "error", err)
-		}
 	}
 	jsonReply(w, http.StatusOK, s.toDTO(next))
 }

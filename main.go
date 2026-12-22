@@ -437,6 +437,9 @@ func applyPersistedSettings(ctx context.Context, database *db.DB, cfg *config.Co
 	if v := settings["routing_files"]; v != "" {
 		cfg.RoutingFiles = v
 	}
+	if v := settings["storage_rules"]; v != "" {
+		cfg.StorageRulesJSON = v
+	}
 	if v := settings["local_storage_limit"]; v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
 			cfg.LocalStorageLimitBytes = n

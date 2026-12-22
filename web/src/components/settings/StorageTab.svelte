@@ -1,13 +1,34 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Cloud, HardDrive } from 'lucide-svelte';
-  import { api, type StorageSettings } from '../../lib/api';
-  import { formatBytes, t, tp, translateError } from '../../lib/i18n/index.svelte';
+  import { Cloud, HardDrive, Trash2 } from 'lucide-svelte';
+  import { api, type OrphanObject, type StorageRules, type StorageSettings } from '../../lib/api';
+  import { formatBytes, formatDate, t, tp, translateError } from '../../lib/i18n/index.svelte';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
 
+  const RULE_CATS: Array<{ id: string; key: 'storage.catImage' | 'storage.catVideo' | 'storage.catAudio' | 'storage.catDocument' | 'storage.catArchive' | 'storage.catCode' | 'storage.catOther' }> = [
+    { id: 'image', key: 'storage.catImage' },
+    { id: 'video', key: 'storage.catVideo' },
+    { id: 'audio', key: 'storage.catAudio' },
+    { id: 'document', key: 'storage.catDocument' },
+    { id: 'archive', key: 'storage.catArchive' },
+    { id: 'code', key: 'storage.catCode' },
+    { id: 'other', key: 'storage.catOther' },
+  ];
+
   let storageCfg = $state<StorageSettings | null>(null);
   let savingStorage = $state(false);
+  let rulesDraft = $state<StorageRules>({
+    categories: { image: 'default', video: 'default', audio: 'default', document: 'default', archive: 'default', code: 'default', other: 'default' },
+    size_threshold_mb: 0,
+    size_target: 'default',
+    fallback_enabled: false,
+  });
+  let savingRules = $state(false);
+  let orphanScanning = $state(false);
+  let orphanScanned = $state(false);
+  let orphanTruncated = $state(false);
+  let orphans = $state<OrphanObject[]>([]);
   let showS3Editor = $state(false);
   let s3Preset = $state('aws');
   let s3Endpoint = $state('');
@@ -25,6 +46,14 @@
     try {
       const sRes = await api.getStorageSettings();
       storageCfg = sRes;
+      if (sRes.storage_rules) {
+        rulesDraft = {
+          categories: { ...rulesDraft.categories, ...sRes.storage_rules.categories },
+          size_threshold_mb: sRes.storage_rules.size_threshold_mb || 0,
+          size_target: sRes.storage_rules.size_target || 'default',
+          fallback_enabled: !!sRes.storage_rules.fallback_enabled,
+        };
+      }
       if (sRes.s3_provider_preset) s3Preset = sRes.s3_provider_preset;
       if (sRes.s3_endpoint) s3Endpoint = sRes.s3_endpoint;
       if (sRes.s3_region) s3Region = sRes.s3_region;
@@ -45,6 +74,7 @@
     routing_images?: string;
     routing_videos?: string;
     routing_files?: string;
+    storage_rules?: StorageRules;
     s3?: Record<string, unknown>;
   }) {
     savingStorage = true;
@@ -56,6 +86,44 @@
       onToast(translateError(err), 'err');
     } finally {
       savingStorage = false;
+    }
+  }
+
+  async function saveRules() {
+    savingRules = true;
+    try {
+      await api.updateStorageSettings({ storage_rules: rulesDraft });
+      storageCfg = await api.getStorageSettings();
+      onToast(t('storage.rulesSaved'));
+    } catch (err) {
+      onToast(translateError(err), 'err');
+    } finally {
+      savingRules = false;
+    }
+  }
+
+  async function scanOrphans(scope: 'local' | 'cloud') {
+    orphanScanning = true;
+    try {
+      const res = await api.scanOrphans(scope);
+      orphans = res.orphans;
+      orphanTruncated = res.truncated;
+      orphanScanned = true;
+    } catch (err) {
+      onToast(translateError(err), 'err');
+    } finally {
+      orphanScanning = false;
+    }
+  }
+
+  async function removeOrphan(obj: OrphanObject) {
+    if (!window.confirm(t('storage.deleteOrphanConfirm', { name: `${obj.bucket}/${obj.name}` }))) return;
+    try {
+      await api.deleteOrphan({ storage_type: obj.storage_type, bucket: obj.bucket, name: obj.name });
+      orphans = orphans.filter((o) => !(o.storage_type === obj.storage_type && o.bucket === obj.bucket && o.name === obj.name));
+      onToast(t('storage.orphanDeleted'));
+    } catch (err) {
+      onToast(translateError(err), 'err');
     }
   }
 
@@ -249,6 +317,162 @@
           </select>
         </div>
       </div>
+    {/if}
+
+    <!-- Enhanced Storage Overview -->
+    <div class="border-t border-border pt-3 space-y-2">
+      <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('storage.overviewTitle')}</div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.logicalBytes')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.total_bytes)}</div>
+        </div>
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.physicalBytes')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.total_physical_bytes)}</div>
+        </div>
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.inFlightUploads')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.temp_upload_bytes || 0)}</div>
+        </div>
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.freeSpace')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.local_free_bytes || 0)}</div>
+        </div>
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.dedupSaved')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.dedup_saved_bytes || 0)}</div>
+        </div>
+        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
+          <div class="text-muted-foreground truncate">{t('storage.pendingDeletes')}</div>
+          <div class="font-mono font-medium text-foreground mt-0.5">{storageCfg.usage.pending_delete_count || 0} &middot; {formatBytes(storageCfg.usage.pending_delete_bytes || 0)}</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Storage Rules -->
+  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs mt-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div class="font-medium">{t('storage.rulesTitle')}</div>
+        <p class="text-[11px] text-muted-foreground mt-0.5">{t('storage.rulesDesc')}</p>
+      </div>
+      <button
+        type="button"
+        disabled={savingRules}
+        onclick={saveRules}
+        class="h-7 rounded-md bg-foreground px-3 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
+      >
+        {t('storage.saveRules')}
+      </button>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+      {#each RULE_CATS as cat (cat.id)}
+        <div>
+          <label class="block text-[11px] text-muted-foreground mb-1 truncate" for={`rule-cat-${cat.id}`}>{t(cat.key)}</label>
+          <select
+            id={`rule-cat-${cat.id}`}
+            bind:value={rulesDraft.categories[cat.id]}
+            class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+          >
+            <option value="default">{t('storage.ruleDefault')}</option>
+            <option value="local">{t('storage.ruleLocal')}</option>
+            <option value="oci">{t('storage.ruleObject')}</option>
+          </select>
+        </div>
+      {/each}
+    </div>
+
+    <div class="flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
+      <div class="flex flex-wrap items-end gap-2">
+        <div>
+          <label class="block text-[11px] text-muted-foreground mb-1" for="rule-size-mb">{t('storage.sizeRuleLabel')}</label>
+          <input
+            id="rule-size-mb"
+            type="number"
+            min="0"
+            step="1"
+            bind:value={rulesDraft.size_threshold_mb}
+            class="h-8 w-28 rounded-md border border-border bg-background px-2 font-mono text-xs"
+          />
+        </div>
+        <select bind:value={rulesDraft.size_target} class="h-8 rounded-md border border-border bg-background px-2 text-xs">
+          <option value="default">{t('storage.ruleDefault')}</option>
+          <option value="local">{t('storage.ruleLocal')}</option>
+          <option value="oci">{t('storage.ruleObject')}</option>
+        </select>
+      </div>
+
+      <label class="inline-flex items-start gap-2 cursor-pointer max-w-sm">
+        <input type="checkbox" bind:checked={rulesDraft.fallback_enabled} class="mt-0.5 accent-foreground" />
+        <span>
+          <span class="block text-xs font-medium">{t('storage.fallbackLabel')}</span>
+          <span class="block text-[11px] text-muted-foreground">{t('storage.fallbackDesc')}</span>
+        </span>
+      </label>
+    </div>
+  </section>
+
+  <!-- Admin Orphaned Objects -->
+  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs mt-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div class="font-medium">{t('storage.orphansTitle')}</div>
+        <p class="text-[11px] text-muted-foreground mt-0.5">{t('storage.orphansDesc')}</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={orphanScanning}
+          onclick={() => scanOrphans('local')}
+          class="h-7 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"
+        >
+          {orphanScanning ? t('storage.scanning') : t('storage.scanLocal')}
+        </button>
+        {#if storageCfg.oci_connected}
+          <button
+            type="button"
+            disabled={orphanScanning}
+            onclick={() => scanOrphans('cloud')}
+            class="h-7 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"
+          >
+            {orphanScanning ? t('storage.scanning') : t('storage.scanCloud')}
+          </button>
+        {/if}
+      </div>
+    </div>
+
+    {#if orphanScanned}
+      {#if orphans.length === 0}
+        <p class="text-[11px] text-muted-foreground">{t('storage.noOrphans')}</p>
+      {:else}
+        {#if orphanTruncated}
+          <p class="text-[11px] text-muted-foreground">{t('storage.orphansTruncated')}</p>
+        {/if}
+        <div class="max-h-56 overflow-auto rounded-md border border-border bg-background divide-y divide-border">
+          {#each orphans as obj (`${obj.storage_type}:${obj.bucket}:${obj.name}`)}
+            <div class="flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
+              <div class="min-w-0 truncate">
+                <span class="font-mono text-foreground">{obj.bucket}/{obj.name}</span>
+                <span class="ml-2 text-muted-foreground">
+                  {obj.storage_type.toUpperCase()} &middot; {formatBytes(obj.size)}
+                  {#if obj.modified_at} &middot; {formatDate(obj.modified_at)}{/if}
+                </span>
+              </div>
+              <button
+                type="button"
+                onclick={() => removeOrphan(obj)}
+                aria-label={t('common.delete')}
+                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted-foreground hover:text-red-500 hover:border-red-500/40 cursor-pointer"
+              >
+                <Trash2 class="h-3 w-3" />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </section>
 {/if}

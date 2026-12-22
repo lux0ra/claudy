@@ -166,6 +166,14 @@ export interface FileItem {
   width?: number;
   height?: number;
   duration_ms?: number;
+  media_format?: string;
+  video_codec?: string;
+  audio_codec?: string;
+  fps?: number;
+  bitrate?: number;
+  sample_rate?: number;
+  archive_entries?: number;
+  archive_uncompressed_bytes?: number;
   thumb_url?: string;
   language?: string;
   is_note: boolean;
@@ -232,6 +240,10 @@ export interface AdminStats {
     trash_enabled?: boolean;
     favorites_count?: number;
     temp_upload_bytes: number;
+    pending_delete_count?: number;
+    pending_delete_bytes?: number;
+    dedup_saved_bytes?: number;
+    local_free_bytes?: number;
     by_kind: Record<string, number>;
     by_kind_bytes: Record<string, number>;
     retention_days: number;
@@ -415,7 +427,92 @@ export interface StorageSettings {
     videos: string;
     files: string;
   };
+  storage_rules?: StorageRules;
   usage: AdminStats['storage'];
+}
+
+export interface StorageRules {
+  categories: Record<string, string>;
+  size_threshold_mb: number;
+  size_target: string;
+  fallback_enabled: boolean;
+}
+
+export interface MoveJobItem {
+  file_id: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  error?: string;
+  code?: string;
+  filename?: string;
+}
+
+export interface MoveJobState {
+  id: string;
+  target: 'local' | 'oci';
+  status: 'running' | 'completed' | 'cancelled';
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+  cancelled: number;
+  items: MoveJobItem[];
+  created_at: string;
+  finished_at?: string;
+}
+
+export interface IntegrityJobItem {
+  file_id: string;
+  filename?: string;
+  status: 'pending' | 'running' | 'ok' | 'mismatch' | 'missing' | 'skipped_no_hash' | 'error';
+  error?: string;
+}
+
+export interface IntegrityJobState {
+  id: string;
+  status: 'running' | 'completed' | 'cancelled';
+  total: number;
+  checked: number;
+  ok_count: number;
+  mismatch_count: number;
+  missing_count: number;
+  error_count: number;
+  items: IntegrityJobItem[];
+  created_at: string;
+  finished_at?: string;
+}
+
+export interface OrphanObject {
+  storage_type: 'local' | 'oci';
+  bucket: string;
+  name: string;
+  size: number;
+  modified_at?: string;
+}
+
+export interface ArchiveEntry {
+  name: string;
+  size: number;
+  compressed_size: number;
+  is_dir: boolean;
+  encrypted?: boolean;
+}
+
+export interface ArchiveListing {
+  format: string;
+  entry_count: number;
+  total_uncompressed_bytes: number;
+  total_compressed_bytes: number;
+  truncated: boolean;
+  encrypted: boolean;
+  entries: ArchiveEntry[];
+}
+
+export interface FileNeighbors {
+  prev_id?: string;
+  next_id?: string;
+  index: number;
+  total: number;
+  folder_id?: string;
 }
 
 export interface OCIDiscoverResult {
@@ -1111,13 +1208,63 @@ export const api = {
     routing_images?: string;
     routing_videos?: string;
     routing_files?: string;
+    storage_rules?: StorageRules;
     s3?: Record<string, unknown>;
   }) {
-    return request<{ mode: string; routing: StorageSettings['routing'] }>('/api/admin/storage', {
+    return request<{ mode: string; routing: StorageSettings['routing']; storage_rules?: StorageRules }>('/api/admin/storage', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+  },
+  startBulkMove(fileIds: string[], target: 'local' | 'oci') {
+    return request<MoveJobState>('/api/admin/storage/moves', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_ids: fileIds, target }),
+    });
+  },
+  getMoveJob() {
+    return request<{ job: MoveJobState | null }>('/api/admin/storage/moves');
+  },
+  cancelMoveJob(id: string) {
+    return request<MoveJobState>(`/api/admin/storage/moves/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  },
+  retryMoveJob(id: string) {
+    return request<MoveJobState>(`/api/admin/storage/moves/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+  },
+  startIntegrityCheck(fileIds: string[]) {
+    return request<IntegrityJobState>('/api/admin/storage/integrity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_ids: fileIds }),
+    });
+  },
+  getIntegrityJob() {
+    return request<{ job: IntegrityJobState | null }>('/api/admin/storage/integrity');
+  },
+  cancelIntegrityJob(id: string) {
+    return request<IntegrityJobState>(`/api/admin/storage/integrity/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  },
+  scanOrphans(scope: 'local' | 'cloud') {
+    return request<{ scope: string; orphans: OrphanObject[]; truncated: boolean }>('/api/admin/storage/orphans/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope }),
+    });
+  },
+  deleteOrphan(obj: { storage_type: 'local' | 'oci'; bucket: string; name: string }) {
+    return request<{ deleted: boolean }>('/api/admin/storage/orphans', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...obj, confirm: true }),
+    });
+  },
+  getFileArchive(id: string) {
+    return request<ArchiveListing>(`/api/files/${encodeURIComponent(id)}/archive`);
+  },
+  getFileNeighbors(id: string) {
+    return request<FileNeighbors>(`/api/admin/files/${encodeURIComponent(id)}/neighbors`);
   },
   getUpdateStatus() {
     return request<UpdateStatus>('/api/admin/update');

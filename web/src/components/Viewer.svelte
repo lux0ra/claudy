@@ -2,10 +2,15 @@
   import { onMount } from 'svelte';
   import {
     Check,
+    ChevronLeft,
+    ChevronRight,
     Copy,
     Download,
     ExternalLink,
     Maximize2,
+    PictureInPicture2,
+    ZoomIn,
+    ZoomOut,
     Clock,
     HardDrive,
     Cloud,
@@ -19,13 +24,14 @@
     BookOpen,
     Code2,
     ListTree,
+    Lock,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import LanguageToggle from './LanguageToggle.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
-  import { api, type FileItem } from '../lib/api';
+  import { api, type ArchiveListing, type FileItem, type FileNeighbors } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
   import { copyToClipboard, formatDuration } from '../lib/utils';
   import { formatBytes, formatDate, formatRetention, t, tp, translateError } from '../lib/i18n/index.svelte';
@@ -46,12 +52,37 @@
   let copiedText = $state(false);
   let wrapLines = $state(false);
   let mediaEl = $state<HTMLElement | null>(null);
+  let videoEl = $state<HTMLVideoElement | null>(null);
+  let audioEl = $state<HTMLAudioElement | null>(null);
+  let playbackRate = $state(1);
+
+  // Image zoom & pan state
+  let imgZoom = $state(1);
+  let imgPanX = $state(0);
+  let imgPanY = $state(0);
+  let isPanning = $state(false);
+  let panStartX = 0;
+  let panStartY = 0;
+
+  // Archive preview & authorized neighbor navigation
+  let archiveData = $state<ArchiveListing | null>(null);
+  let archiveError = $state(false);
+  let neighbors = $state<FileNeighbors | null>(null);
+
+  const canPiP = $derived(typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && (document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
 
   const isMarkdown = $derived(
     !!file &&
       (file.ext === 'md' ||
         file.ext === 'markdown' ||
         file.language === 'markdown')
+  );
+
+  const isZip = $derived(
+    !!file &&
+      (file.ext?.toLowerCase() === 'zip' ||
+        file.mime_type === 'application/zip' ||
+        file.mime_type === 'application/x-zip-compressed')
   );
 
   onMount(async () => {
@@ -74,6 +105,19 @@
         const { highlightCode } = await import('../lib/highlight');
         const html = highlightCode(textContent, file.language || 'plaintext');
         highlightedLines = html.split('\n');
+      } else if (
+        file.ext?.toLowerCase() === 'zip' ||
+        file.mime_type === 'application/zip' ||
+        file.mime_type === 'application/x-zip-compressed'
+      ) {
+        api.getFileArchive(id).then((res) => { archiveData = res; }).catch(() => { archiveError = true; });
+      }
+
+      // Authorized neighbor navigation (only attempt when a session cookie is present to avoid 401 noise on public pages)
+      if (typeof document !== 'undefined' && document.cookie.includes('claudy_csrf=')) {
+        api.getFileNeighbors(id).then((res) => {
+          if (res && (res.prev_id || res.next_id)) neighbors = res;
+        }).catch(() => {});
       }
     } catch (e) {
       error = translateError(e, 'viewer.fileNotFoundDesc');
@@ -107,12 +151,84 @@
       mediaEl.requestFullscreen?.().catch(() => {});
     }
   }
+  function setSpeed(rate: number) {
+    playbackRate = rate;
+    if (videoEl) videoEl.playbackRate = rate;
+    if (audioEl) audioEl.playbackRate = rate;
+  }
+
+  function togglePiP() {
+    if (!videoEl || !canPiP) return;
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture?.().catch(() => {});
+    } else {
+      videoEl.requestPictureInPicture?.().catch(() => {});
+    }
+  }
+
+  function resetZoom() {
+    imgZoom = 1;
+    imgPanX = 0;
+    imgPanY = 0;
+  }
+
+  function zoomBy(delta: number) {
+    const next = Math.min(5, Math.max(0.25, Math.round((imgZoom + delta) * 100) / 100));
+    imgZoom = next;
+    if (next <= 1) { imgPanX = 0; imgPanY = 0; }
+  }
+
+  function onImgWheel(e: WheelEvent) {
+    if (!e.ctrlKey && !e.metaKey && imgZoom === 1) return;
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
+  }
+
+  function onImgPointerDown(e: PointerEvent) {
+    if (imgZoom <= 1) return;
+    isPanning = true;
+    panStartX = e.clientX - imgPanX;
+    panStartY = e.clientY - imgPanY;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function onImgPointerMove(e: PointerEvent) {
+    if (!isPanning) return;
+    imgPanX = e.clientX - panStartX;
+    imgPanY = e.clientY - panStartY;
+  }
+
+  function onImgPointerUp() {
+    isPanning = false;
+  }
+
+  function navigateTo(targetId?: string) {
+    if (!targetId) return;
+    window.location.href = `/${encodeURIComponent(targetId)}`;
+  }
+
+  function formatBitrate(bps?: number): string {
+    if (!bps || bps <= 0) return '';
+    return bps >= 1_000_000 ? `${(bps / 1_000_000).toFixed(2)} Mbps` : `${Math.round(bps / 1000)} kbps`;
+  }
+
+  function formatSampleRate(hz?: number): string {
+    if (!hz || hz <= 0) return '';
+    return `${(hz / 1000).toFixed(hz % 1000 === 0 ? 0 : 1)} kHz`;
+  }
+
   function handleViewerKeydown(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'f' && (file?.kind === 'image' || file?.kind === 'video')) {
       e.preventDefault();
       enterFullscreen();
+    } else if (e.key === 'ArrowLeft' && neighbors?.prev_id) {
+      e.preventDefault();
+      navigateTo(neighbors.prev_id);
+    } else if (e.key === 'ArrowRight' && neighbors?.next_id) {
+      e.preventDefault();
+      navigateTo(neighbors.next_id);
     }
   }
 </script>
@@ -195,34 +311,101 @@
     {:else}
       <div class="w-full max-w-6xl flex flex-col gap-4">
         {#if file.kind === 'image'}
-          <div
-            bind:this={mediaEl}
-            class="relative flex items-center justify-center overflow-hidden rounded-xl border border-border bg-card min-h-[260px] max-h-[76vh]"
-          >
-            <img
-              src={file.raw_url}
-              alt={file.original_name}
-              class="max-h-[76vh] w-auto max-w-full object-contain select-none"
-            />
+          <div class="space-y-2">
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              bind:this={mediaEl}
+              onwheel={onImgWheel}
+              onpointerdown={onImgPointerDown}
+              onpointermove={onImgPointerMove}
+              onpointerup={onImgPointerUp}
+              onpointercancel={onImgPointerUp}
+              class="relative flex items-center justify-center overflow-hidden rounded-xl border border-border bg-card min-h-[260px] max-h-[76vh] touch-pan-y"
+              class:cursor-grab={imgZoom > 1 && !isPanning}
+              class:cursor-grabbing={isPanning}
+            >
+              <img
+                src={file.raw_url}
+                alt={file.original_name}
+                draggable="false"
+                style={`transform: translate(${imgPanX}px, ${imgPanY}px) scale(${imgZoom}); transition: ${isPanning ? 'none' : 'transform 120ms ease-out'};`}
+                class="max-h-[76vh] w-auto max-w-full object-contain select-none"
+              />
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="inline-flex items-center gap-1 rounded-md border border-border bg-card p-0.5">
+                <button type="button" onclick={() => zoomBy(-0.25)} title={t('viewer.zoomOut')} aria-label={t('viewer.zoomOut')} class="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-accent cursor-pointer"><ZoomOut class="h-3.5 w-3.5" /></button>
+                <span class="px-1.5 font-mono text-[11px] text-muted-foreground min-w-[3rem] text-center">{Math.round(imgZoom * 100)}%</span>
+                <button type="button" onclick={() => zoomBy(0.25)} title={t('viewer.zoomIn')} aria-label={t('viewer.zoomIn')} class="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-accent cursor-pointer"><ZoomIn class="h-3.5 w-3.5" /></button>
+                <button type="button" onclick={resetZoom} class="h-7 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">{t('viewer.fitScreen')}</button>
+                <button type="button" onclick={() => { imgZoom = 1; imgPanX = 0; imgPanY = 0; if (file?.width) imgZoom = 2; }} class="h-7 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">{t('viewer.originalSize')}</button>
+              </div>
+              {#if neighbors}
+                <div class="inline-flex items-center gap-1">
+                  <button type="button" disabled={!neighbors.prev_id} onclick={() => navigateTo(neighbors?.prev_id)} aria-label={t('viewer.prevFile')} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"><ChevronLeft class="h-3.5 w-3.5" /></button>
+                  <span class="font-mono text-[11px] text-muted-foreground px-1">{neighbors.index}/{neighbors.total}</span>
+                  <button type="button" disabled={!neighbors.next_id} onclick={() => navigateTo(neighbors?.next_id)} aria-label={t('viewer.nextFile')} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"><ChevronRight class="h-3.5 w-3.5" /></button>
+                </div>
+              {/if}
+            </div>
           </div>
         {:else if file.kind === 'video'}
-          <div
-            bind:this={mediaEl}
-            class="relative flex items-center justify-center overflow-hidden rounded-xl border border-border bg-background min-h-[260px] max-h-[76vh]"
-          >
-            <!-- svelte-ignore a11y_media_has_caption -->
-            <video
-              src={file.raw_url}
-              controls
-              playsinline
-              preload="metadata"
-              class="max-h-[76vh] w-full object-contain"
-            ></video>
+          <div class="space-y-2">
+            <div
+              bind:this={mediaEl}
+              class="relative flex items-center justify-center overflow-hidden rounded-xl border border-border bg-background min-h-[260px] max-h-[76vh]"
+            >
+              <!-- svelte-ignore a11y_media_has_caption -->
+              <video
+                bind:this={videoEl}
+                src={file.raw_url}
+                controls
+                playsinline
+                preload="metadata"
+                class="max-h-[76vh] w-full object-contain"
+              ></video>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="inline-flex items-center gap-1.5">
+                <label class="text-[11px] text-muted-foreground" for="vid-speed">{t('viewer.speed')}</label>
+                <select id="vid-speed" value={String(playbackRate)} onchange={(e) => setSpeed(Number(e.currentTarget.value))} class="h-7 rounded border border-border bg-card px-2 font-mono text-[11px]">
+                  {#each [0.5, 0.75, 1, 1.25, 1.5, 2] as r}
+                    <option value={String(r)}>{r}x</option>
+                  {/each}
+                </select>
+                {#if canPiP}
+                  <button type="button" onclick={togglePiP} title={t('viewer.pip')} aria-label={t('viewer.pip')} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent cursor-pointer">
+                    <PictureInPicture2 class="h-3.5 w-3.5" />
+                  </button>
+                {/if}
+              </div>
+              {#if neighbors}
+                <div class="inline-flex items-center gap-1">
+                  <button type="button" disabled={!neighbors.prev_id} onclick={() => navigateTo(neighbors?.prev_id)} aria-label={t('viewer.prevFile')} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"><ChevronLeft class="h-3.5 w-3.5" /></button>
+                  <span class="font-mono text-[11px] text-muted-foreground px-1">{neighbors.index}/{neighbors.total}</span>
+                  <button type="button" disabled={!neighbors.next_id} onclick={() => navigateTo(neighbors?.next_id)} aria-label={t('viewer.nextFile')} class="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2 text-[11px] hover:bg-accent disabled:opacity-40 cursor-pointer"><ChevronRight class="h-3.5 w-3.5" /></button>
+                </div>
+              {/if}
+            </div>
           </div>
         {:else if file.kind === 'audio'}
-          <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-8">
-            <p class="text-sm font-medium font-mono">{file.original_name}</p>
-            <audio src={file.raw_url} controls preload="metadata" class="w-full max-w-lg"></audio>
+          <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-6 sm:p-8">
+            <p class="text-sm font-medium font-mono break-all text-center">{file.original_name}</p>
+            <audio bind:this={audioEl} src={file.raw_url} controls preload="metadata" class="w-full max-w-lg"></audio>
+            <div class="flex flex-wrap items-center justify-center gap-3 text-[11px] text-muted-foreground">
+              <div class="inline-flex items-center gap-1.5">
+                <label for="aud-speed">{t('viewer.speed')}</label>
+                <select id="aud-speed" value={String(playbackRate)} onchange={(e) => setSpeed(Number(e.currentTarget.value))} class="h-6 rounded border border-border bg-background px-1.5 font-mono text-[11px]">
+                  {#each [0.5, 0.75, 1, 1.25, 1.5, 2] as r}
+                    <option value={String(r)}>{r}x</option>
+                  {/each}
+                </select>
+              </div>
+              {#if file.duration_ms}<span>{formatDuration(file.duration_ms)}</span>{/if}
+              {#if file.audio_codec}<span class="font-mono uppercase">{file.audio_codec}</span>{/if}
+              {#if file.bitrate}<span class="font-mono">{formatBitrate(file.bitrate)}</span>{/if}
+              {#if file.sample_rate}<span class="font-mono">{formatSampleRate(file.sample_rate)}</span>{/if}
+            </div>
           </div>
         {:else if isMarkdown && mdRendered}
           <!-- Markdown Document Viewer (Preview / Source + TOC) -->
@@ -396,13 +579,94 @@
               </table>
             </div>
           </div>
+        {:else if file.kind === 'pdf'}
+          <div class="space-y-2">
+            <div class="overflow-hidden rounded-xl border border-border bg-card">
+              <iframe
+                src={file.raw_url}
+                title={file.original_name}
+                class="h-[74vh] w-full bg-background"
+              ></iframe>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2">
+              <a
+                href={file.raw_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent"
+              >
+                <ExternalLink class="h-3.5 w-3.5" />
+                <span>{t('viewer.openPdf')}</span>
+              </a>
+              <a
+                href={`${file.raw_url}?download=1`}
+                download={file.original_name}
+                class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90"
+              >
+                <Download class="h-3.5 w-3.5" />
+                <span>{t('viewer.downloadOriginal')}</span>
+              </a>
+            </div>
+          </div>
+        {:else if isZip}
+          <div class="overflow-hidden rounded-xl border border-border bg-card">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2.5 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <FileArchive class="h-4 w-4 text-muted-foreground" />
+                <span class="font-medium">{t('viewer.archiveContents')}</span>
+                {#if archiveData}
+                  <span class="text-muted-foreground">&middot; {t('viewer.archiveEntries', { count: archiveData.entry_count })}</span>
+                  <span class="text-muted-foreground">&middot; {t('viewer.archiveUncompressed', { size: formatBytes(archiveData.total_uncompressed_bytes) })}</span>
+                  {#if archiveData.encrypted}
+                    <span class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-amber-500">
+                      <Lock class="h-2.5 w-2.5" /> {t('viewer.archiveEncrypted')}
+                    </span>
+                  {/if}
+                {/if}
+              </div>
+              <a
+                href={`${file.raw_url}?download=1`}
+                download={file.original_name}
+                class="inline-flex h-7 items-center gap-1.5 rounded bg-foreground px-2.5 text-[11px] font-medium text-background hover:opacity-90"
+              >
+                <Download class="h-3 w-3" />
+                <span>{t('common.download')}</span>
+              </a>
+            </div>
+            {#if archiveError}
+              <div class="p-6 text-center text-xs text-muted-foreground">{t('viewer.archiveUnavailable')}</div>
+            {:else if !archiveData}
+              <div class="flex justify-center p-6"><div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
+            {:else if archiveData.entries.length === 0}
+              <div class="p-6 text-center text-xs text-muted-foreground">{t('viewer.archiveEmpty')}</div>
+            {:else}
+              {#if archiveData.truncated}
+                <div class="border-b border-border px-4 py-1.5 text-[11px] text-muted-foreground">{t('viewer.archiveTruncated')}</div>
+              {/if}
+              <div class="max-h-[60vh] overflow-auto">
+                <table class="w-full text-xs">
+                  <tbody class="divide-y divide-border">
+                    {#each archiveData.entries as ent, idx (`${idx}:${ent.name}`)}
+                      <tr class="hover:bg-muted/30">
+                        <td class="px-4 py-1.5 font-mono break-all">
+                          {#if ent.encrypted}<Lock class="inline h-3 w-3 mr-1 text-amber-500" />{/if}
+                          {ent.name}
+                        </td>
+                        <td class="px-4 py-1.5 text-right font-mono text-muted-foreground whitespace-nowrap">
+                          {ent.is_dir ? '—' : formatBytes(ent.size)}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
         {:else}
           <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-10 text-center">
             <div class="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
               {#if file.kind === 'archive'}
                 <FileArchive class="h-6 w-6" />
-              {:else if file.kind === 'pdf'}
-                <FileText class="h-6 w-6" />
               {:else}
                 <FileIcon class="h-6 w-6" />
               {/if}
@@ -414,17 +678,6 @@
               </p>
             </div>
             <div class="flex flex-wrap items-center justify-center gap-2">
-              {#if file.kind === 'pdf'}
-                <a
-                  href={file.raw_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-background px-4 text-xs font-medium text-foreground hover:bg-accent"
-                >
-                  <ExternalLink class="h-3.5 w-3.5" />
-                  <span>{t('viewer.openPdf')}</span>
-                </a>
-              {/if}
               <a
                 href={`${file.raw_url}?download=1`}
                 download={file.original_name}
@@ -434,6 +687,23 @@
                 <span>{t('viewer.downloadOriginal')}</span>
               </a>
             </div>
+          </div>
+        {/if}
+
+        <!-- Rich Metadata Summary (only when extended metadata is present) -->
+        {#if file.media_format || file.video_codec || file.audio_codec || file.fps || file.bitrate || file.sample_rate || file.archive_entries || file.sha256}
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border bg-card px-4 py-2.5 text-[11px] text-muted-foreground">
+            <span class="font-medium text-foreground">{t('viewer.metadata')}</span>
+            {#if file.media_format}<span>{t('viewer.format')}: <span class="font-mono text-foreground uppercase">{file.media_format}</span></span>{/if}
+            {#if file.width && file.height}<span>{t('viewer.resolution')}: <span class="font-mono text-foreground">{file.width}&times;{file.height}</span></span>{/if}
+            {#if file.duration_ms}<span>{t('viewer.duration')}: <span class="font-mono text-foreground">{formatDuration(file.duration_ms)}</span></span>{/if}
+            {#if file.fps}<span>{t('viewer.fps')}: <span class="font-mono text-foreground">{file.fps}</span></span>{/if}
+            {#if file.video_codec}<span>{t('viewer.videoCodec')}: <span class="font-mono text-foreground uppercase">{file.video_codec}</span></span>{/if}
+            {#if file.audio_codec}<span>{t('viewer.audioCodec')}: <span class="font-mono text-foreground uppercase">{file.audio_codec}</span></span>{/if}
+            {#if file.bitrate}<span>{t('viewer.bitrate')}: <span class="font-mono text-foreground">{formatBitrate(file.bitrate)}</span></span>{/if}
+            {#if file.sample_rate}<span>{t('viewer.sampleRate')}: <span class="font-mono text-foreground">{formatSampleRate(file.sample_rate)}</span></span>{/if}
+            {#if file.archive_entries}<span>{t('viewer.archiveEntries', { count: file.archive_entries })}</span>{/if}
+            {#if file.sha256}<span class="truncate max-w-[14rem]" title={file.sha256}>{t('viewer.sha256')}: <span class="font-mono text-foreground">{file.sha256.slice(0, 16)}&hellip;</span></span>{/if}
           </div>
         {/if}
 

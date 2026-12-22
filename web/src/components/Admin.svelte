@@ -65,6 +65,8 @@
     type FolderShareItem,
     type MultiUserInfo,
     type ResumableHandle,
+    type IntegrityJobState,
+    type MoveJobState,
     type TagItem,
     type UserProfile,
   } from '../lib/api';
@@ -1378,6 +1380,90 @@
     }
   }
 
+  let moveJob = $state<MoveJobState | null>(null);
+  let integrityJob = $state<IntegrityJobState | null>(null);
+  let jobPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  function ensureJobPolling() {
+    if (jobPollTimer) return;
+    jobPollTimer = setInterval(async () => {
+      try {
+        const [mRes, iRes] = await Promise.all([
+          moveJob?.status === 'running' ? api.getMoveJob() : Promise.resolve({ job: moveJob }),
+          integrityJob?.status === 'running' ? api.getIntegrityJob() : Promise.resolve({ job: integrityJob }),
+        ]);
+        const wasMoving = moveJob?.status === 'running';
+        if (mRes.job) moveJob = mRes.job;
+        if (iRes.job) integrityJob = iRes.job;
+        if (wasMoving && moveJob?.status !== 'running') {
+          loadAll();
+        }
+        if (moveJob?.status !== 'running' && integrityJob?.status !== 'running') {
+          if (jobPollTimer) {
+            clearInterval(jobPollTimer);
+            jobPollTimer = null;
+          }
+        }
+      } catch {
+        // transient poll error ignored
+      }
+    }, 1000);
+  }
+
+  async function runBulkMove(target: 'local' | 'oci') {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      moveJob = await api.startBulkMove(ids, target);
+      showToast(t('storage.moveStarted'));
+      ensureJobPolling();
+    } catch (err) {
+      showToast(translateError(err), 'err');
+    }
+  }
+
+  async function runBulkIntegrity() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      integrityJob = await api.startIntegrityCheck(ids);
+      showToast(t('storage.integrityStarted'));
+      ensureJobPolling();
+    } catch (err) {
+      showToast(translateError(err), 'err');
+    }
+  }
+
+  async function cancelMove() {
+    if (!moveJob) return;
+    try {
+      moveJob = await api.cancelMoveJob(moveJob.id);
+      showToast(t('storage.jobCancelled'));
+    } catch (err) {
+      showToast(translateError(err), 'err');
+    }
+  }
+
+  async function retryMove() {
+    if (!moveJob) return;
+    try {
+      moveJob = await api.retryMoveJob(moveJob.id);
+      ensureJobPolling();
+    } catch (err) {
+      showToast(translateError(err), 'err');
+    }
+  }
+
+  async function cancelIntegrity() {
+    if (!integrityJob) return;
+    try {
+      integrityJob = await api.cancelIntegrityJob(integrityJob.id);
+      showToast(t('storage.jobCancelled'));
+    } catch (err) {
+      showToast(translateError(err), 'err');
+    }
+  }
+
   async function handleNoteCreated(created: FileItem) {
     noteOpen = false;
     noteInitTitle = '';
@@ -2100,6 +2186,47 @@
           </section>
         {/if}
 
+        <!-- Active/Recent Move & Integrity Job Bars -->
+        {#if moveJob}
+          <section class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <ArrowLeftRight class="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{t('storage.moveProgress', { target: moveJob.target.toUpperCase(), done: moveJob.completed, total: moveJob.total })}</span>
+              {#if moveJob.pending > 0}
+                <span class="text-muted-foreground">&middot; {t('storage.movePending', { count: moveJob.pending })}</span>
+              {/if}
+              {#if moveJob.failed > 0}
+                <span class="text-red-500">&middot; {t('storage.moveFailed', { count: moveJob.failed })}</span>
+              {/if}
+            </div>
+            <div class="flex items-center gap-1.5">
+              {#if moveJob.status === 'running'}
+                <button type="button" onclick={cancelMove} class="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+              {:else}
+                {#if moveJob.failed > 0 || moveJob.cancelled > 0}
+                  <button type="button" onclick={retryMove} class="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-accent cursor-pointer">{t('storage.retryFailed')}</button>
+                {/if}
+                <button type="button" onclick={() => (moveJob = null)} class="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer">{t('storage.dismiss')}</button>
+              {/if}
+            </div>
+          </section>
+        {/if}
+        {#if integrityJob}
+          <section class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <CheckSquare class="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{t('storage.integrityProgress', { checked: integrityJob.checked, total: integrityJob.total, ok: integrityJob.ok_count, mismatch: integrityJob.mismatch_count, missing: integrityJob.missing_count })}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              {#if integrityJob.status === 'running'}
+                <button type="button" onclick={cancelIntegrity} class="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-accent cursor-pointer">{t('common.cancel')}</button>
+              {:else}
+                <button type="button" onclick={() => (integrityJob = null)} class="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer">{t('storage.dismiss')}</button>
+              {/if}
+            </div>
+          </section>
+        {/if}
+
         <!-- Bulk Action Bar -->
         {#if selectedIds.size > 0}
           <section class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
@@ -2189,6 +2316,17 @@
                       </button>
                       <button type="button" onclick={() => { runBulk('set_visibility', { visibility: 'public' }); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
                         <Share2 class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.makePublic')}
+                      </button>
+                      {#if stats?.storage.oci_enabled}
+                        <button type="button" onclick={() => { runBulkMove('local'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                          <HardDrive class="h-3.5 w-3.5 text-muted-foreground" /> {t('storage.moveToLocal')}
+                        </button>
+                        <button type="button" onclick={() => { runBulkMove('oci'); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                          <Cloud class="h-3.5 w-3.5 text-muted-foreground" /> {t('storage.moveToObject')}
+                        </button>
+                      {/if}
+                      <button type="button" onclick={() => { runBulkIntegrity(); showBulkMore = false; }} class="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
+                        <CheckSquare class="h-3.5 w-3.5 text-muted-foreground" /> {t('storage.integrityCheck')}
                       </button>
                       {#if tags.length > 0}
                         <select

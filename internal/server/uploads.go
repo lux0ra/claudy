@@ -116,7 +116,12 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 	}
 	stTarget := strings.ToLower(strings.TrimSpace(req.Storage))
 	if stTarget != storage.TypeLocal && stTarget != storage.TypeOCI {
-		stTarget = ""
+		// Lock the resolved destination for the entire resumable upload lifecycle.
+		if s.resolveUseLocalWithRules(hint, req.Size, "") {
+			stTarget = storage.TypeLocal
+		} else {
+			stTarget = storage.TypeOCI
+		}
 	}
 
 	now := time.Now().UTC()

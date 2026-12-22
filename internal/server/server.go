@@ -75,6 +75,9 @@ type Server struct {
 	quotaMu       sync.Mutex
 	ownerQuotaMu  map[string]*sync.Mutex
 	reservedQuota map[string]int64
+
+	moveJobs      *moveJobManager
+	integrityJobs *integrityManager
 }
 
 type Dependencies struct {
@@ -119,6 +122,8 @@ func New(deps Dependencies) *Server {
 		authLimit:       ratelimit.New(10, 5),
 		authGlobalLimit: ratelimit.New(20, 10),
 		generalLimit:    ratelimit.New(400, 120),
+		moveJobs:        newMoveJobManager(),
+		integrityJobs:   newIntegrityManager(),
 	}
 	s.setObject(deps.OCI)
 	s.ociLifecycleWarn.Store(deps.OCILifecycleWarn)
@@ -177,6 +182,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/files/{id}", s.handlePublicFileMeta)
 	mux.HandleFunc("GET /api/files/{id}/thumb", s.handleFileThumb)
 	mux.HandleFunc("GET /api/files/{id}/text", s.handleFileText)
+	mux.HandleFunc("GET /api/files/{id}/archive", s.handleFileArchive)
 
 	// Public Share Links (/api/shares/*)
 	mux.HandleFunc("GET /api/shares/{key}", s.handlePublicShareMeta)
@@ -189,6 +195,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shares/{key}/thumb/{fileID}", s.handlePublicShareThumb)
 	mux.HandleFunc("GET /api/shares/{key}/text", s.handlePublicShareText)
 	mux.HandleFunc("GET /api/shares/{key}/text/{fileID}", s.handlePublicShareText)
+	mux.HandleFunc("GET /api/shares/{key}/archive", s.handlePublicShareArchive)
+	mux.HandleFunc("GET /api/shares/{key}/archive/{fileID}", s.handlePublicShareArchive)
 
 	// Auth & Account API (/api/auth/*, /api/account/*)
 	mux.HandleFunc("POST /api/auth/login", s.handleAdminLogin)
@@ -203,6 +211,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/files/{id}", s.requireUserCSRF(s.handleAdminDeleteFile))
 	mux.HandleFunc("POST /api/admin/files/{id}/restore", s.requireUserCSRF(s.handleAdminRestoreFile))
 	mux.HandleFunc("POST /api/admin/files/{id}/move", s.requireUserCSRF(s.handleAdminMoveFile))
+	mux.HandleFunc("GET /api/admin/files/{id}/neighbors", s.requireUser(s.handleAdminFileNeighbors))
 	mux.HandleFunc("POST /api/admin/files/bulk", s.requireUserCSRF(s.handleAdminBulkFiles))
 	mux.HandleFunc("POST /api/admin/files/zip", s.zipDownload)
 	mux.HandleFunc("GET /api/admin/folders", s.requireUser(s.handleAdminListFolders))
@@ -252,6 +261,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/backups", s.requireAdminCSRF(s.handleAdminCreateBackup))
 	mux.HandleFunc("GET /api/admin/storage", s.requireAdmin(s.handleAdminGetStorage))
 	mux.HandleFunc("PATCH /api/admin/storage", s.requireAdminCSRF(s.handleAdminUpdateStorage))
+	mux.HandleFunc("POST /api/admin/storage/moves", s.requireUserCSRF(s.handleAdminStartBulkMove))
+	mux.HandleFunc("GET /api/admin/storage/moves", s.requireUser(s.handleAdminGetMoveJob))
+	mux.HandleFunc("POST /api/admin/storage/moves/{id}/cancel", s.requireUserCSRF(s.handleAdminCancelMoveJob))
+	mux.HandleFunc("POST /api/admin/storage/moves/{id}/retry", s.requireUserCSRF(s.handleAdminRetryMoveJob))
+	mux.HandleFunc("POST /api/admin/storage/integrity", s.requireUserCSRF(s.handleAdminStartIntegrity))
+	mux.HandleFunc("GET /api/admin/storage/integrity", s.requireUser(s.handleAdminGetIntegrity))
+	mux.HandleFunc("POST /api/admin/storage/integrity/{id}/cancel", s.requireUserCSRF(s.handleAdminCancelIntegrity))
+	mux.HandleFunc("POST /api/admin/storage/orphans/scan", s.requireAdminCSRF(s.handleAdminScanOrphans))
+	mux.HandleFunc("DELETE /api/admin/storage/orphans", s.requireAdminCSRF(s.handleAdminDeleteOrphan))
 	mux.HandleFunc("POST /api/admin/auth/rehash", s.requireAdminCSRF(s.handleAdminRehashPassword))
 	mux.HandleFunc("POST /api/admin/storage/oci/discover", s.requireAdminCSRF(s.handleOCIDiscover))
 	mux.HandleFunc("POST /api/admin/storage/oci/test", s.requireAdminCSRF(s.handleOCITest))
@@ -518,38 +536,7 @@ func (s *Server) setObject(b storage.ObjectBackend) {
 }
 
 func (s *Server) resolveUseLocal(detected storage.DetectedFormat, override string) bool {
-	s.cfgMu.RLock()
-	mode := s.cfg.StorageMode
-	hasOCI := s.getObject() != nil
-	rImg, rVid, rFiles := s.cfg.RoutingImages, s.cfg.RoutingVideos, s.cfg.RoutingFiles
-	s.cfgMu.RUnlock()
-
-	if !hasOCI || mode == config.ModeLocal {
-		return true
-	}
-	if mode == config.ModeObject {
-		return false
-	}
-	// Hybrid mode: respect explicit upload override, then per-type routing rules, then default (images -> OCI, rest -> local)
-	if override == storage.TypeLocal {
-		return true
-	}
-	if override == storage.TypeOCI {
-		return false
-	}
-	rule := rFiles
-	if detected.IsImage {
-		rule = rImg
-	} else if detected.IsVideo {
-		rule = rVid
-	}
-	if rule == storage.TypeLocal {
-		return true
-	}
-	if rule == storage.TypeOCI {
-		return false
-	}
-	return !detected.IsImage
+	return s.resolveUseLocalWithRules(detected, 0, override)
 }
 
 var (
@@ -729,10 +716,29 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 		if targetStorage == storage.TypeLocal {
 			relPath, meta, err := s.local.CommitTempFile(in.TempPath, bucket, storedFilename)
 			if err != nil {
-				return db.FileRecord{}, err
+				// Optional safe space-only fallback: only when enabled, in hybrid mode, and object storage is available.
+				if isInsufficientSpaceErr(err) && s.configSnapshot().StorageMode == config.ModeHybrid && s.currentStorageRules().FallbackEnabled {
+					if obj := s.getObject(); obj != nil {
+						f, openErr := s.local.OpenTemp(in.TempPath, os.O_RDONLY)
+						if openErr == nil {
+							meta, putErr := obj.Put(ctx, bucket, storedFilename, f, in.Size, in.Detected.MIME)
+							_ = f.Close()
+							if putErr == nil {
+								targetStorage = storage.TypeOCI
+								storagePath = bucket + "/" + storedFilename
+								etag = meta.ETag
+								err = nil
+							}
+						}
+					}
+				}
+				if err != nil {
+					return db.FileRecord{}, err
+				}
+			} else {
+				storagePath = relPath
+				etag = meta.ETag
 			}
-			storagePath = relPath
-			etag = meta.ETag
 		} else {
 			obj := s.getObject()
 			if obj == nil {
@@ -746,10 +752,24 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 			_ = f.Close()
 
 			if putErr != nil {
-				return db.FileRecord{}, putErr
+				// Optional safe space-only fallback to Local SSD when OS reserve/limit allows it.
+				if isInsufficientSpaceErr(putErr) && s.configSnapshot().StorageMode == config.ModeHybrid && s.currentStorageRules().FallbackEnabled {
+					if s.checkReservation(ctx, in.Size) == nil {
+						if relPath, lMeta, lErr := s.local.CommitTempFile(in.TempPath, bucket, storedFilename); lErr == nil {
+							targetStorage = storage.TypeLocal
+							storagePath = relPath
+							etag = lMeta.ETag
+							putErr = nil
+						}
+					}
+				}
+				if putErr != nil {
+					return db.FileRecord{}, putErr
+				}
+			} else {
+				storagePath = bucket + "/" + storedFilename
+				etag = meta.ETag
 			}
-			storagePath = bucket + "/" + storedFilename
-			etag = meta.ETag
 		}
 
 	}
@@ -1064,8 +1084,8 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request, ownerID s
 		return
 	}
 
-	// Determine target storage according to STORAGE_MODE (local | object | hybrid) & routing rules
-	useLocal := s.resolveUseLocal(detected, storageOverride)
+	// Determine target storage according to STORAGE_MODE (local | object | hybrid), storage rules & legacy routing
+	useLocal := s.resolveUseLocalWithRules(detected, written, storageOverride)
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	effectiveOwner := normalizeOwnerID(ownerID)
