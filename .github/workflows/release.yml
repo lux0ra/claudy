@@ -67,8 +67,8 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-amd64 .
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o claudy-linux-arm64 .
 
-          # Bind binaries and installer to the exact release tag in one signed manifest.
-          sha256sum claudy-linux-amd64 claudy-linux-arm64 install.sh > checksums.txt
+          # Bind binaries, installer, and NOTICE to the exact release tag in one signed manifest.
+          sha256sum claudy-linux-amd64 claudy-linux-arm64 install.sh NOTICE > checksums.txt
           go run ./cmd/claudy-sign sign checksums.txt
           go run ./cmd/claudy-sign verify checksums.txt checksums.txt.sig "${CLAUDY_PUBKEY}"
 
@@ -82,6 +82,7 @@ jobs:
             claudy-linux-amd64 \
             claudy-linux-arm64 \
             install.sh \
+            NOTICE \
             checksums.txt \
             checksums.txt.sig \
             --title "Claudy ${TAG}" \

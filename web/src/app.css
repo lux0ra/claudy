@@ -41,10 +41,12 @@
   --bg: #030303;
   --fg: #f2f2f2;
   --card: #090909;
+  --card-border: #1b1b1b;
   --muted: #161616;
   --muted-fg: #969696;
   --border: #222222;
   --accent: #1d1d1d;
+  --inset-bg: #121212;
   --destructive: #ef4444;
 }
 
@@ -58,7 +60,7 @@
 }
 
 .dark :where(section, article, div.rounded-lg).bg-card.border {
-  border-color: #1b1b1b;
+  border-color: var(--card-border);
 }
 
 .dark article.bg-card.border-foreground {
@@ -67,11 +69,11 @@
 
 .dark .inset-surface {
   border-color: transparent;
-  background-color: #121212;
+  background-color: var(--inset-bg);
 }
 
 .dark :where(.inset-surface.divide-y > *, .inset-surface thead, .inset-surface tbody > tr) {
-  border-color: #1b1b1b;
+  border-color: var(--card-border);
 }
 
 .shadow-xs,

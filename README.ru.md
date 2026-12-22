@@ -178,8 +178,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o cla
 - [Политика безопасности (Security)](SECURITY.md)
 - [Участие в разработке](CONTRIBUTING.md)
 
-## Лицензия
+## Лицензия и авторство
 
-Claudy Server распространяется под лицензией **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. Полный текст см. в файле [LICENSE](LICENSE).
+Copyright © 2026 **luxora**. Claudy Server распространяется под лицензией **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. Полный текст см. в [LICENSE](LICENSE), условия атрибуции (раздел 7(b) AGPL-3.0) — в файле [NOTICE](NOTICE).
 
 Если вы запускаете модифицированную версию Claudy в сети, раздел 13 AGPL-3.0 обязывает предоставить пользователям доступ к исходному коду. Для этого можно указать переменную `SOURCE_URL` в `.env` — ссылка аккуратно отобразится в футере интерфейса.

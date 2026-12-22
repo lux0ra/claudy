@@ -1,7 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Info, KeyRound, LogOut, ShieldAlert, Trash2 } from 'lucide-svelte';
+  import { Info, KeyRound, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
   import { api, type AccountTrashPref, type UserProfile } from '../../lib/api';
+  import {
+    APPEARANCE_EVENT,
+    ensureSystemThemeSync,
+    loadAppearance,
+    resetAppearance,
+    saveAppearance,
+    type AppearanceState,
+    type DarkPresetId,
+    type ThemeMode,
+  } from '../../lib/appearance';
   import { formatBytes } from '../../lib/utils';
 
   let {
@@ -26,6 +36,28 @@
   let trashPref = $state<AccountTrashPref | null>(null);
   let savingTrash = $state(false);
 
+  // Personal appearance preferences (saved locally in browser)
+  let appearance = $state<AppearanceState>(loadAppearance());
+  let isDarkActive = $state(typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
+  const isCustomAppearance = $derived(appearance.mode !== 'system' || appearance.preset !== 'default');
+
+  function setMode(mode: ThemeMode) {
+    appearance = { ...appearance, mode };
+    isDarkActive = saveAppearance(appearance);
+  }
+
+  function selectDarkPreset(preset: DarkPresetId) {
+    if (!isDarkActive) return;
+    appearance = { ...appearance, preset };
+    isDarkActive = saveAppearance(appearance);
+  }
+
+  function handleResetAppearance() {
+    appearance = resetAppearance();
+    isDarkActive = document.documentElement.classList.contains('dark');
+    onToast('Appearance reset to defaults');
+  }
+
   async function loadTrashPref() {
     try {
       trashPref = await api.getAccountTrash();
@@ -34,7 +66,16 @@
     }
   }
 
-  onMount(loadTrashPref);
+  onMount(() => {
+    loadTrashPref();
+    ensureSystemThemeSync();
+    const onSync = () => {
+      appearance = loadAppearance();
+      isDarkActive = document.documentElement.classList.contains('dark');
+    };
+    window.addEventListener(APPEARANCE_EVENT, onSync);
+    return () => window.removeEventListener(APPEARANCE_EVENT, onSync);
+  });
 
   async function updatePersonalTrash(payload: { enabled?: boolean; retention_days?: number }) {
     savingTrash = true;
@@ -150,6 +191,80 @@
       {/if}
     </section>
   {/if}
+
+  <!-- Personal Appearance Preferences (saved locally in browser) -->
+  <section class="rounded-lg border border-border bg-card p-4 space-y-3.5 text-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 font-medium">
+        <Palette class="h-4 w-4 text-muted-foreground" />
+        <span>Appearance</span>
+      </div>
+      {#if isCustomAppearance}
+        <button
+          type="button"
+          onclick={handleResetAppearance}
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+        >
+          <RotateCcw class="h-3 w-3" />
+          <span>Reset</span>
+        </button>
+      {/if}
+    </div>
+
+    <!-- Theme Mode: System / Light / Dark -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="text-foreground">Theme</div>
+      <div role="radiogroup" aria-label="Theme mode" class="inline-flex rounded-md border border-border bg-background p-0.5">
+        {#each [
+          { id: 'system', label: 'System', icon: Monitor },
+          { id: 'light', label: 'Light', icon: Sun },
+          { id: 'dark', label: 'Dark', icon: Moon },
+        ] as opt (opt.id)}
+          {@const Icon = opt.icon}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={appearance.mode === opt.id}
+            onclick={() => setMode(opt.id as ThemeMode)}
+            class={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+              appearance.mode === opt.id
+                ? 'bg-foreground text-background font-medium'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Icon class="h-3 w-3" />
+            <span>{opt.label}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Dark Theme Surface: Default / OLED (enabled only while dark theme is active) -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+      <div class={isDarkActive ? 'text-foreground' : 'text-muted-foreground'}>Dark Theme</div>
+      <div role="radiogroup" aria-label="Dark theme palette" aria-disabled={!isDarkActive} class="inline-flex rounded-md border border-border bg-background p-0.5">
+        {#each [
+          { id: 'default', label: 'Default' },
+          { id: 'oled', label: 'OLED' },
+        ] as opt (opt.id)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={appearance.preset === opt.id}
+            disabled={!isDarkActive}
+            onclick={() => selectDarkPreset(opt.id as DarkPresetId)}
+            class={`rounded px-2.5 py-1 text-[11px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+              appearance.preset === opt.id
+                ? 'bg-foreground text-background font-medium'
+                : 'text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground'
+            }`}
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </section>
 
   <!-- Personal Trash Settings (bounded by global policy) -->
   {#if trashPref}

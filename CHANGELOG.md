@@ -2,6 +2,12 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.15] — 2026-12-22
+
+### Added
+- **Attribution & NOTICE:** Added `NOTICE` establishing authorship (`Copyright © 2026 luxora`), original repository reference, and a reasonable AGPL-3.0 Section 7(b) attribution notice; updated `README.md`, `README.ru.md`, and the release workflow to include `NOTICE` in signed release artifacts.
+- **Appearance settings (`Settings → Account → Appearance`):** Added browser-local `System / Light / Dark` theme mode and `Default / OLED` dark palette toggle (`#000000` background, `#090909` panels, `#1B1B1B` borders) with instant apply, zero-flash pre-paint loading via `theme.js`, and reset. Available to both regular users and admins; Light theme remains unchanged.
+
 ## [2.6.14] — 2026-12-22
 
 ### Fixed

@@ -1,13 +1,21 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { Sun, Moon } from 'lucide-svelte';
+  import { APPEARANCE_EVENT, ensureSystemThemeSync, setThemeMode } from '../lib/appearance';
 
   let dark = $state(document.documentElement.classList.contains('dark'));
 
+  onMount(() => {
+    ensureSystemThemeSync();
+    const sync = () => {
+      dark = document.documentElement.classList.contains('dark');
+    };
+    window.addEventListener(APPEARANCE_EVENT, sync);
+    return () => window.removeEventListener(APPEARANCE_EVENT, sync);
+  });
+
   function toggle() {
-    dark = !dark;
-    document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('claudy-theme', dark ? 'dark' : 'light');
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#030303' : '#fafafa');
+    dark = setThemeMode(dark ? 'light' : 'dark');
   }
 </script>
 
