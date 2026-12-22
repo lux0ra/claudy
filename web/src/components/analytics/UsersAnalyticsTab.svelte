@@ -131,6 +131,9 @@
         <div class="rounded-lg border border-border bg-card p-3">
           <div class="text-[11px] text-muted-foreground">Logical Storage</div>
           <div class="mt-1 font-mono text-base font-semibold">{formatBytes(summary.total_logical_bytes)}</div>
+          {#if (summary.total_reserved_bytes ?? 0) > 0}
+            <div class="mt-0.5 font-mono text-[10px] text-muted-foreground">+{formatBytes(summary.total_reserved_bytes ?? 0)} reserved</div>
+          {/if}
         </div>
         <div class="rounded-lg border border-border bg-card p-3">
           <div class="text-[11px] text-muted-foreground">Limited Quota</div>

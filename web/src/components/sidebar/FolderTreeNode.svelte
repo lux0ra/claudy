@@ -45,6 +45,8 @@
   const isActive = $derived(isFoldersSection && activeFolderId === folder.id);
   const canWrite = $derived(!sharedPerm || sharedPerm === 'edit');
   const isDropTarget = $derived(dropTargetFolderId === folder.id);
+  // Cap visual indentation so deeply nested folders keep readable labels (UX-02).
+  const visualDepth = $derived(Math.min(depth, 5));
 </script>
 
 <div>
@@ -83,7 +85,7 @@
       e.stopPropagation();
       onOpenContextMenu(e, folder, sharedPerm);
     }}
-    style={`padding-left: ${depth * 14 + 2}px`}
+    style={`padding-left: ${visualDepth * 14 + 2}px`}
     class={`group flex items-center gap-1.5 lg:gap-1 rounded-md pr-1 py-2 lg:py-1 text-sm lg:text-[13px] transition-colors select-none ${
       isDropTarget ? 'ring-1 ring-foreground/40' : 'hover:bg-foreground/[0.03]'
     }`}
@@ -106,6 +108,7 @@
 
     <button
       type="button"
+      title={folder.name}
       onclick={() => onSelectFolder(folder.id)}
       class={`flex min-w-0 flex-1 items-center gap-2.5 lg:gap-2 text-left transition-colors cursor-pointer ${
         isActive ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'

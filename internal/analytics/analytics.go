@@ -49,6 +49,8 @@ type Tracker struct {
 	viewDeltas      map[string]int64
 	dlDeltas        map[string]int64
 	lastAlertLevel  string
+	lastAlertGen    uint64
+	lastAlertCheck  time.Time
 	dirty           atomic.Bool
 	lastFlushUnixNs atomic.Int64
 	webhookClient   *http.Client
@@ -215,36 +217,38 @@ func (t *Tracker) Flush(ctx context.Context) {
 		t.mu.Unlock()
 		t.dirty.Store(true)
 	}
+	idle := bi == 0 && bo == 0 && up == 0 && dl == 0 && vw == 0 && er == 0 && len(vDeltas) == 0 && len(dDeltas) == 0
+	curGen := t.db.UsageGen()
+	if idle {
+		// Skip expensive full StorageUsage scans every 30s when traffic and storage are unchanged.
+		t.mu.Lock()
+		sameGen := t.lastAlertGen == curGen && !t.lastAlertCheck.IsZero() && time.Since(t.lastAlertCheck) < 5*time.Minute
+		t.mu.Unlock()
+		if sameGen {
+			return
+		}
+		localUsed, err := t.db.LocalPhysicalUsedBytes(ctx)
+		if err != nil {
+			return
+		}
+		t.mu.Lock()
+		t.lastAlertGen = curGen
+		t.lastAlertCheck = time.Now()
+		t.mu.Unlock()
+		t.applyAlert(localUsed)
+		return
+	}
+
 	usage, err := t.db.StorageUsage(ctx)
 	if err != nil {
 		restore()
 		return
 	}
-
-	// Check storage threshold alerts (deduplicated per level)
-	if alert := t.EvaluateAlert(usage.LocalPhysicalBytes + usage.TempUploadBytes); alert != nil {
-		t.mu.Lock()
-		changed := t.lastAlertLevel != alert.Level
-		if changed {
-			t.lastAlertLevel = alert.Level
-		}
-		t.mu.Unlock()
-		if changed {
-			t.logger.Warn("storage_threshold_alert", "level", alert.Level, "percent", alert.Percent, "message", alert.Message)
-			if t.webhookURL != "" {
-				go t.sendWebhook(alert)
-			}
-		}
-	} else {
-		t.mu.Lock()
-		t.lastAlertLevel = ""
-		t.mu.Unlock()
-	}
-
-	if bi == 0 && bo == 0 && up == 0 && dl == 0 && vw == 0 && er == 0 && len(vDeltas) == 0 && len(dDeltas) == 0 {
-		// Still record hourly storage snapshot once per flush if bucket doesn't exist yet
-		return
-	}
+	t.mu.Lock()
+	t.lastAlertGen = curGen
+	t.lastAlertCheck = time.Now()
+	t.mu.Unlock()
+	t.applyAlert(usage.LocalPhysicalBytes + usage.TempUploadBytes)
 
 	hourBucket := time.Now().UTC().Truncate(time.Hour).Unix()
 	bucket := db.TrafficBucket{
@@ -261,6 +265,27 @@ func (t *Tracker) Flush(ctx context.Context) {
 	if err := t.db.FlushTraffic(ctx, bucket, vDeltas, dDeltas); err != nil {
 		restore()
 		t.logger.Warn("analytics flush failed", "error", err)
+	}
+}
+
+func (t *Tracker) applyAlert(localUsed int64) {
+	if alert := t.EvaluateAlert(localUsed); alert != nil {
+		t.mu.Lock()
+		changed := t.lastAlertLevel != alert.Level
+		if changed {
+			t.lastAlertLevel = alert.Level
+		}
+		t.mu.Unlock()
+		if changed {
+			t.logger.Warn("storage_threshold_alert", "level", alert.Level, "percent", alert.Percent, "message", alert.Message)
+			if t.webhookURL != "" {
+				go t.sendWebhook(alert)
+			}
+		}
+	} else {
+		t.mu.Lock()
+		t.lastAlertLevel = ""
+		t.mu.Unlock()
 	}
 }
 

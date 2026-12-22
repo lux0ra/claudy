@@ -106,7 +106,7 @@ func defaultServiceCtl(ctx context.Context, action, service string) error {
 		return errors.New("service name is empty")
 	}
 	switch action {
-	case "stop", "start", "restart":
+	case "stop", "start", "restart", "reset-failed":
 	default:
 		return fmt.Errorf("unsupported service action %q", action)
 	}
@@ -404,19 +404,38 @@ func rollbackAndReport(
 		}
 	}
 
+	// Reset systemd failed state and StartLimitBurst counter before starting the restored binary.
+	var resetNote string
+	if err := opts.ServiceCtl(ctx, "reset-failed", m.ServiceName); err != nil {
+		resetNote = "reset-failed warning: " + err.Error()
+		fmt.Fprintf(os.Stderr, "updater rollback %s\n", resetNote)
+	}
+
+	restoredReady := false
 	if err := opts.ServiceCtl(ctx, "start", m.ServiceName); err != nil {
 		rbErrs = append(rbErrs, "service restart: "+err.Error())
+	} else if err := waitReadyAndVersion(ctx, opts.HTTPClient, m.HealthURL, m.ReadyURL, m.InfoURL, m.FromVersion, opts.HealthTimeout, opts.PollInterval); err != nil {
+		rbErrs = append(rbErrs, "restored service readiness check failed: "+err.Error())
 	} else {
-		_ = waitReadyAndVersion(ctx, opts.HTTPClient, m.HealthURL, m.ReadyURL, m.InfoURL, m.FromVersion, opts.HealthTimeout, opts.PollInterval)
+		restoredReady = true
 	}
 
 	_ = os.Remove(m.StagedPath)
 	_ = os.Remove(m.ChecksumsPath)
 	_ = os.Remove(m.SignaturePath)
-	m.State = StateRolledBack
-	m.Error = reason
-	if len(rbErrs) > 0 {
-		m.Error += "; rollback warnings: " + strings.Join(rbErrs, "; ")
+	if restoredReady && len(rbErrs) == 0 {
+		m.State = StateRolledBack
+		m.Error = reason
+		if resetNote != "" {
+			m.Error += "; " + resetNote
+		}
+	} else {
+		// Never report a clean rollback unless the previous service started and passed readiness/version checks.
+		m.State = StateFailed
+		if resetNote != "" {
+			rbErrs = append([]string{resetNote}, rbErrs...)
+		}
+		m.Error = reason + "; rollback requires manual intervention: " + strings.Join(rbErrs, "; ")
 	}
 	m.CompletedAt = time.Now().UTC()
 	_ = writeManifestAtomic(statePath, m)

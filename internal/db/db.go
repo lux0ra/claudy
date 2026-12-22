@@ -633,6 +633,13 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_log(target_user_id, created_at DESC)`,
 	}},
+	{version: 10, stmts: []string{
+		// Replace idx_files_owner_deleted with a composite covering default sort (pinned DESC, uploaded_at DESC)
+		// to eliminate TEMP B-TREE sorting on owner file listings, plus covering (owner_id, size) for quota SUM.
+		`DROP INDEX IF EXISTS idx_files_owner_deleted`,
+		`CREATE INDEX IF NOT EXISTS idx_files_owner_deleted_pinned ON files(owner_id, deleted_at, pinned DESC, uploaded_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_files_owner_size ON files(owner_id, size)`,
+	}},
 }
 
 func (d *DB) migrate() error {
@@ -879,6 +886,97 @@ func (d *DB) GetByID(ctx context.Context, id string) (FileRecord, error) {
 func (d *DB) GetByBucketAndName(ctx context.Context, bucket, filename string) (FileRecord, error) {
 	row := d.stmtGetByBucketName.QueryRowContext(ctx, bucket, filename)
 	return scanFile(row)
+}
+
+// ExistingBucketNames checks which filenames in a bucket already have metadata in SQLite in batches.
+func (d *DB) ExistingBucketNames(ctx context.Context, bucket string, names []string) (map[string]bool, error) {
+	existing := make(map[string]bool, len(names))
+	const batchSize = 500
+	for start := 0; start < len(names); start += batchSize {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		end := min(start+batchSize, len(names))
+		chunk := names[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, bucket)
+		for _, n := range chunk {
+			args = append(args, n)
+		}
+		rows, err := d.readSQL.QueryContext(ctx, `SELECT filename FROM files WHERE bucket = ? AND filename IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			existing[name] = true
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return existing, nil
+}
+
+// HasExistingData reports whether the database already contains files, multiple users, or a completed initial sync.
+func (d *DB) HasExistingData(ctx context.Context) (bool, error) {
+	if v, ok, err := d.GetSetting(ctx, "startup_sync_completed"); err == nil && ok && v == "1" {
+		return true, nil
+	}
+	var hasFile int
+	if err := d.readSQL.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files LIMIT 1)`).Scan(&hasFile); err != nil {
+		return false, err
+	}
+	if hasFile != 0 {
+		return true, nil
+	}
+	var userCount int
+	if err := d.readSQL.QueryRowContext(ctx, `SELECT COUNT(1) FROM users`).Scan(&userCount); err != nil {
+		return false, err
+	}
+	return userCount > 1, nil
+}
+
+// UsageGen returns a monotonic counter incremented on storage-mutating DB operations.
+func (d *DB) UsageGen() uint64 {
+	return d.usageGen.Load()
+}
+
+// LocalPhysicalUsedBytes computes only local physical + temp upload bytes for lightweight alert checks.
+func (d *DB) LocalPhysicalUsedBytes(ctx context.Context) (int64, error) {
+	var localBytes int64
+	if err := d.readSQL.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(size), 0)
+		FROM (
+			SELECT storage_path, MAX(size) AS size
+			FROM files
+			WHERE storage_type = 'local'
+			GROUP BY storage_path
+			UNION ALL
+			SELECT storage_path, size
+			FROM pending_deletes
+			WHERE storage_type = 'local' AND size > 0
+		)`).Scan(&localBytes); err != nil {
+		return 0, err
+	}
+	legacy, err := d.legacyPendingBytes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var tempBytes int64
+	if err := d.stmtUsageTemp.QueryRowContext(ctx).Scan(&tempBytes); err != nil {
+		return 0, err
+	}
+	return localBytes + legacy + tempBytes, nil
 }
 
 func (d *DB) GetByIDs(ctx context.Context, ids []string) ([]FileRecord, error) {

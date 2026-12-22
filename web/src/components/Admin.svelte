@@ -222,6 +222,20 @@
   let newTagColor = $state('');
   let emptyTrashOpen = $state(false);
   let deletePermanent = $state(false);
+  let deleteFolderTarget = $state<FolderItem | null>(null);
+  let deletingFolder = $state(false);
+  const trashEnabled = $derived(stats?.storage?.trash_enabled ?? true);
+  // Derive current folder label for mobile header (UX-04) with instant fallback before breadcrumbs load.
+  const currentFolderName = $derived.by(() => {
+    if (!currentFolderId) return '';
+    if (breadcrumbs.length > 0) return breadcrumbs[breadcrumbs.length - 1].name;
+    const owned = allFolders.find((f) => f.id === currentFolderId);
+    if (owned) return owned.name;
+    const shared = sharedFolders.find((sf) => sf.folder_id === currentFolderId);
+    if (shared) return shared.folder_name || shared.folder_id;
+    return '';
+  });
+  const parentFolderId = $derived(breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : '');
   let ShareModalComp = $state<Component<{
     targetType: 'file' | 'folder';
     targetId: string;
@@ -447,17 +461,30 @@
     await Promise.all([loadFiles(), loadFolders(), loadTags(), loadStats()]);
   }
 
-  async function loadSharedFolders() {
+  let sharedFoldersInFlight: Promise<void> | null = null;
+  let lastSharedFoldersAt = 0;
+
+  async function loadSharedFolders(force = false) {
     if (!multiUser.enabled) {
       sharedFolders = [];
       return;
     }
-    try {
-      const r = await api.listSharedFolders();
-      sharedFolders = r.folders;
-    } catch {
-      // non-critical
+    if (!force && Date.now() - lastSharedFoldersAt < 2000 && sharedFolders.length > 0) {
+      return;
     }
+    if (sharedFoldersInFlight) return sharedFoldersInFlight;
+    sharedFoldersInFlight = (async () => {
+      try {
+        const r = await api.listSharedFolders();
+        sharedFolders = r.folders;
+        lastSharedFoldersAt = Date.now();
+      } catch {
+        // non-critical
+      } finally {
+        sharedFoldersInFlight = null;
+      }
+    })();
+    return sharedFoldersInFlight;
   }
 
   function persistNavState() {
@@ -508,16 +535,18 @@
     newFolderOpen = true;
   }
 
-  async function loadFolders() {
+  async function loadFolders(refreshTree = true) {
     try {
-      const [curRes, allRes] = await Promise.all([
-        api.listFolders(section === 'trash' ? { trashed: true } : { parent_id: currentFolderId }),
-        api.listFolders({ all: true }),
-      ]);
+      const needAll = refreshTree || allFolders.length === 0;
+      const curPromise = api.listFolders(section === 'trash' ? { trashed: true } : { parent_id: currentFolderId });
+      const allPromise = needAll ? api.listFolders({ all: true }) : Promise.resolve(null);
+      const [curRes, allRes] = await Promise.all([curPromise, allPromise]);
       folders = curRes.folders;
       breadcrumbs = section === 'folders' ? curRes.breadcrumbs : [];
       sharedFolderPerm = section === 'folders' && curRes.shared_permission ? curRes.shared_permission : '';
-      allFolders = allRes.folders;
+      if (allRes) {
+        allFolders = allRes.folders;
+      }
       // Keep shared folder children fresh when browsing inside a shared tree.
       if (section === 'folders' && sharedFolderPerm && currentFolderId) {
         const nextMap = new Map(sharedChildrenMap);
@@ -538,9 +567,6 @@
           expandedFolderIds = next;
           persistExpandedFolders();
         }
-      }
-      if (multiUser.enabled) {
-        loadSharedFolders();
       }
     } catch {
       // If saved folder was deleted or revoked, fall back to All files cleanly.
@@ -575,7 +601,7 @@
       sortDir = 'desc';
     } else if (next !== 'trash' && sortBy === 'deleted') sortBy = 'date';
     persistNavState();
-    loadAll();
+    Promise.all([loadFiles(), loadFolders(false)]);
   }
 
   function openFolder(id: string) {
@@ -585,7 +611,7 @@
     selectedIds = new Set();
     lastSelectedId = '';
     persistNavState();
-    loadAll();
+    Promise.all([loadFiles(), loadFolders(false)]);
   }
 
   function selectSidebarTag(tagId: string) {
@@ -706,12 +732,12 @@
     };
     const onVis = () => {
       if (!document.hidden && authenticated) {
-        loadStats();
-        if (multiUser.enabled) loadSharedFolders();
+        if (activeTab !== 'settings') loadStats();
+        if (multiUser.enabled && activeTab === 'files') loadSharedFolders();
       }
     };
     const onFocus = () => {
-      if (authenticated && multiUser.enabled) loadSharedFolders();
+      if (authenticated && multiUser.enabled && activeTab === 'files') loadSharedFolders();
     };
     const onDocClick = () => {
       menuFileId = null;
@@ -741,10 +767,10 @@
         if (authenticated) {
           await switchTab(initialTab, false);
           await loadAll();
-          if (multiUser.enabled) {
-            api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
-          }
-          statsInterval = setInterval(loadStats, 15000);
+          statsInterval = setInterval(() => {
+            // Skip background stats polling on Settings where telemetry is not displayed (P-08).
+            if (activeTab !== 'settings') loadStats();
+          }, 15000);
         }
       } finally {
         checkingAuth = false;
@@ -1051,12 +1077,48 @@
   }
 
   async function removeFolder(folder: FolderItem, permanent = false) {
+    const isPermanent = permanent || section === 'trash' || !trashEnabled;
+    if (isPermanent) {
+      deleteFolderTarget = folder;
+      return;
+    }
     try {
-      const res = await api.deleteFolder(folder.id, permanent || section === 'trash');
+      const res = await api.deleteFolder(folder.id, false, 'trash');
       showToast(res.trashed ? 'Folder moved to Trash' : 'Folder deleted');
       await loadAll();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Delete folder failed';
+      // If Trash policy was disabled while UI was open, require explicit permanent-delete confirmation (F-01).
+      if (msg.toLowerCase().includes('trash is disabled')) {
+        loadStats();
+        deleteFolderTarget = folder;
+        return;
+      }
+      showToast(msg, 'err');
+    }
+  }
+
+  async function confirmPermanentDeleteFolder() {
+    if (!deleteFolderTarget || deletingFolder) return;
+    deletingFolder = true;
+    const target = deleteFolderTarget;
+    try {
+      const res = await api.deleteFolder(target.id, true, 'permanent');
+      deleteFolderTarget = null;
+      if (res.pending_cleanup) {
+        showToast('Folder deleted (physical storage cleanup queued)');
+      } else {
+        showToast('Folder permanently deleted');
+      }
+      if (currentFolderId === target.id) {
+        currentFolderId = parentFolderId;
+        persistNavState();
+      }
+      await loadAll();
+    } catch (err) {
       showToast(err instanceof Error ? err.message : 'Delete folder failed', 'err');
+    } finally {
+      deletingFolder = false;
     }
   }
 
@@ -1609,6 +1671,7 @@
               {stats}
               {currentUser}
               multiUserEnabled={multiUser.enabled}
+              {trashEnabled}
               expandedIds={expandedFolderIds}
               {dragItem}
               {dropTargetFolderId}
@@ -1656,7 +1719,31 @@
 
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
                   {#if section === 'folders'}
-                    <nav class="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label="Folder breadcrumbs">
+                    <!-- Mobile folder header with back navigation and truncated current folder name (UX-04) -->
+                    <div class="flex sm:hidden min-w-0 flex-1 items-center gap-1.5">
+                      {#if currentFolderId !== ''}
+                        <button
+                          type="button"
+                          onclick={() => openFolder(parentFolderId)}
+                          aria-label="Back to parent folder"
+                          title="Back"
+                          class="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          <ChevronLeft class="h-4 w-4" />
+                        </button>
+                        <h1
+                          title={currentFolderName || 'Folder'}
+                          class="min-w-0 truncate text-lg font-semibold tracking-tight text-foreground"
+                        >
+                          {currentFolderName || 'Folder'}
+                        </h1>
+                      {:else}
+                        <h1 class="text-lg font-semibold tracking-tight text-foreground truncate">Folders</h1>
+                      {/if}
+                    </div>
+
+                    <!-- Desktop breadcrumbs (preserved as-is) -->
+                    <nav class="hidden sm:flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap" aria-label="Folder breadcrumbs">
                       <button
                         type="button"
                         onclick={() => openFolder('')}
@@ -1985,7 +2072,7 @@
                     <button type="button" onclick={() => { moveFolderTarget = folder; moveTargetFolderId = folder.parent_id || ''; }} title="Move folder" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <FolderInput class="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onclick={() => removeFolder(folder, false)} title="Move folder to Trash" class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
+                    <button type="button" onclick={() => removeFolder(folder, false)} title={trashEnabled ? 'Move folder to Trash' : 'Delete folder permanently'} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive cursor-pointer">
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else if sharedFolderPerm === 'edit'}
@@ -3080,6 +3167,45 @@
             </div>
           {/each}
         {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Permanent Folder Delete Confirmation Modal (F-01) -->
+{#if deleteFolderTarget}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-folder-modal-title"
+      class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg"
+    >
+      <h2 id="delete-folder-modal-title" class="text-sm font-semibold">Delete folder permanently?</h2>
+      <p class="mt-2 text-xs text-muted-foreground">
+        Permanently delete <strong class="text-foreground">{deleteFolderTarget.name}</strong>
+        {#if deleteFolderTarget.file_count > 0 || deleteFolderTarget.subfolder_count > 0}
+          ({deleteFolderTarget.file_count} {deleteFolderTarget.file_count === 1 ? 'file' : 'files'}{deleteFolderTarget.subfolder_count > 0 ? `, ${deleteFolderTarget.subfolder_count} ${deleteFolderTarget.subfolder_count === 1 ? 'subfolder' : 'subfolders'}` : ''})
+        {/if}?
+        This action cannot be undone.
+      </p>
+      <div class="mt-5 flex justify-end gap-2 text-xs">
+        <button
+          type="button"
+          onclick={() => (deleteFolderTarget = null)}
+          disabled={deletingFolder}
+          class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer disabled:opacity-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onclick={confirmPermanentDeleteFolder}
+          disabled={deletingFolder}
+          class="h-8 rounded-md bg-destructive px-3 font-medium text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
+        >
+          {deletingFolder ? 'Deleting...' : 'Delete permanently'}
+        </button>
       </div>
     </div>
   </div>

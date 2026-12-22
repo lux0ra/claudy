@@ -50,15 +50,45 @@
   let draftRestored = $state(false);
 
   let preview = $state<RenderedMarkdown | null>(null);
+  let dialogEl = $state<HTMLDivElement | null>(null);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let prevFocused: HTMLElement | null = null;
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function handleDialogKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && dialogEl) {
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
 
   const isMarkdown = $derived(language === 'markdown');
   const lineCount = $derived(content ? content.split('\n').length : 0);
   const charCount = $derived(content.length);
 
   onMount(() => {
+    prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (initialContent) {
       title = initialTitle;
       content = initialContent;
@@ -84,6 +114,14 @@
     } else {
       schedulePreview();
     }
+    requestAnimationFrame(() => {
+      (titleInputEl ?? textareaEl)?.focus();
+    });
+    return () => {
+      if (prevFocused && prevFocused.isConnected) {
+        prevFocused.focus();
+      }
+    };
   });
 
   function scheduleDraftSave() {
@@ -249,12 +287,23 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-5 backdrop-blur-md">
-  <div class="flex h-[100dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-5xl flex-col rounded-none sm:rounded-xl border-0 sm:border border-border bg-card shadow-xl overflow-hidden safe-bottom">
+<div
+  class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-5 backdrop-blur-md"
+  onkeydown={handleDialogKeydown}
+  role="presentation"
+>
+  <div
+    bind:this={dialogEl}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="note-modal-title"
+    tabindex="-1"
+    class="flex h-[100dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-5xl flex-col rounded-none sm:rounded-xl border-0 sm:border border-border bg-card shadow-xl overflow-hidden safe-bottom"
+  >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-border px-4 py-3">
       <div class="flex items-center gap-2.5">
-        <h2 class="text-sm font-semibold">{isMarkdown ? 'Markdown Document' : 'Text / Code Note'}</h2>
+        <h2 id="note-modal-title" class="text-sm font-semibold">{isMarkdown ? 'Markdown Document' : 'Text / Code Note'}</h2>
         {#if draftRestored}
           <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">Draft restored</span>
           <button type="button" onclick={clearDraft} class="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer">Clear</button>
@@ -263,7 +312,7 @@
           <span class="text-[11px] text-muted-foreground animate-pulse">Uploading image...</span>
         {/if}
       </div>
-      <button type="button" onclick={onClose} class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+      <button type="button" onclick={onClose} aria-label="Close" class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
         <X class="h-4 w-4" />
       </button>
     </div>
@@ -273,6 +322,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-xs">
         <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
           <input
+            bind:this={titleInputEl}
             type="text"
             bind:value={title}
             oninput={scheduleDraftSave}

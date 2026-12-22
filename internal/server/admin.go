@@ -484,9 +484,10 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	auditResult := "rejected"
 	defer func() {
 		if managed {
-			s.logManagedAction(r.Context(), actor, u, true, "update_file", "file", r.PathValue("id"), "ok")
+			s.logManagedAction(r.Context(), actor, u, true, "update_file", "file", r.PathValue("id"), auditResult)
 		}
 	}()
 	id := r.PathValue("id")
@@ -599,41 +600,50 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 	if tagsByFile, err := s.db.GetTagsForFiles(r.Context(), []string{id}); err == nil {
 		dto.Tags = tagsByFile[id]
 	}
+	auditResult = "ok"
 	jsonReply(w, http.StatusOK, dto)
 }
 
-func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) error {
+// deleteFileRecordAndBlob separates metadata deletion from physical blob removal so callers
+// can distinguish full deletion, metadata-deleted with queued physical cleanup, and DB failure.
+func (s *Server) deleteFileRecordAndBlob(r *http.Request, rec db.FileRecord) (metadataDeleted bool, pendingCleanup bool, err error) {
 	defer s.db.BeginObject()()
 	defer s.db.LockRecord(rec)()
 	rec, unused, err := s.db.RemoveRecord(r.Context(), rec.ID, false)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	s.metaCache.Invalidate(rec.ID)
 	s.local.DeleteThumb(rec.ThumbPath)
 	if !unused {
-		return nil
+		return true, false, nil
 	}
-	return cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec)
+	if err := cleaner.DeletePhysical(r.Context(), s.db, s.local, s.getObject(), rec); err != nil {
+		return true, true, err
+	}
+	return true, false, nil
 }
 func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 	actor, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
 		return
 	}
+	auditResult := "rejected"
 	defer func() {
 		if managed {
-			s.logManagedAction(r.Context(), actor, u, true, "delete_file", "file", r.PathValue("id"), "ok")
+			s.logManagedAction(r.Context(), actor, u, true, "delete_file", "file", r.PathValue("id"), auditResult)
 		}
 	}()
 	id := r.PathValue("id")
-	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true" || mode == "permanent"
 	rec, err := s.db.GetByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			jsonError(w, http.StatusNotFound, "File not found")
 			return
 		}
+		auditResult = "error"
 		jsonError(w, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -646,29 +656,57 @@ func (s *Server) handleAdminDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ts := s.effectiveTrashSettings(r.Context(), u.ID)
+	if mode == "trash" && !ts.Enabled {
+		jsonError(w, http.StatusConflict, "Trash is disabled; confirm permanent deletion instead")
+		return
+	}
 	if !permanent && ts.Enabled {
 		if rec.DeletedAt != nil {
 			// Idempotent: already in Trash, never fall through to permanent deletion.
-			jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id})
+			auditResult = "ok"
+			jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id, "status": "trashed"})
 			return
 		}
 		purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 		if _, err := s.db.TrashFiles(r.Context(), []string{id}, purgeAt); err != nil {
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to move file to trash")
 			return
 		}
 		s.metaCache.Invalidate(id)
 		s.logger.Info("file moved to trash by admin", "id", id)
-		jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id})
+		auditResult = "ok"
+		jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": true, "id": id, "status": "trashed"})
 		return
 	}
-	if err := s.deleteFileRecordAndBlob(r, rec); err != nil {
-		s.logger.Error("delete file failed", "id", id, "error", err)
-		jsonError(w, http.StatusBadGateway, "Failed to delete file")
+	metaDeleted, pendingCleanup, delErr := s.deleteFileRecordAndBlob(r, rec)
+	if !metaDeleted {
+		auditResult = "error"
+		s.logger.Error("delete file failed", "id", id, "error", delErr)
+		jsonError(w, http.StatusInternalServerError, "Failed to delete file")
 		return
 	}
+	if pendingCleanup {
+		auditResult = "partial"
+		s.logger.Warn("file metadata deleted; physical cleanup queued", "id", id, "storage", rec.StorageType, "error", delErr)
+		jsonReply(w, http.StatusOK, map[string]any{
+			"deleted":         true,
+			"trashed":         false,
+			"id":              id,
+			"status":          "pending_cleanup",
+			"pending_cleanup": true,
+		})
+		return
+	}
+	auditResult = "ok"
 	s.logger.Info("file permanently deleted by admin", "id", id, "storage", rec.StorageType)
-	jsonReply(w, http.StatusOK, map[string]any{"deleted": true, "trashed": false, "id": id})
+	jsonReply(w, http.StatusOK, map[string]any{
+		"deleted":         true,
+		"trashed":         false,
+		"id":              id,
+		"status":          "deleted",
+		"pending_cleanup": false,
+	})
 }
 
 // copyMove hashes exactly the expected bytes and probes EOF separately so the
@@ -896,9 +934,10 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	auditResult := "rejected"
 	defer func() {
 		if managed {
-			s.logManagedAction(r.Context(), actor, u, true, "bulk_files", "file", u.ID, "ok")
+			s.logManagedAction(r.Context(), actor, u, true, "bulk_files", "file", u.ID, auditResult)
 		}
 	}()
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
@@ -967,6 +1006,7 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		for _, id := range body.IDs {
 			s.metaCache.Invalidate(id)
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	case "move_folder":
@@ -976,23 +1016,27 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, http.StatusNotFound, "Target folder not found")
 				return
 			}
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to move files")
 			return
 		}
 		for _, id := range body.IDs {
 			s.metaCache.Invalidate(id)
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	case "favorite", "unfavorite":
 		n, err := s.db.BulkSetFavorite(r.Context(), body.IDs, body.Action == "favorite")
 		if err != nil {
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to update favorites")
 			return
 		}
 		for _, id := range body.IDs {
 			s.metaCache.Invalidate(id)
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	case "add_tag":
@@ -1002,53 +1046,93 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, http.StatusNotFound, "Tag not found")
 				return
 			}
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to add tag")
 			return
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	case "remove_tag":
 		n, err := s.db.BulkRemoveTag(r.Context(), body.IDs, body.TagID)
 		if err != nil {
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to remove tag")
 			return
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	case "restore":
 		n, err := s.db.RestoreFiles(r.Context(), body.IDs)
 		if err != nil {
+			auditResult = "error"
 			jsonError(w, http.StatusInternalServerError, "Failed to restore files")
 			return
 		}
 		for _, id := range body.IDs {
 			s.metaCache.Invalidate(id)
 		}
+		auditResult = "ok"
 		jsonReply(w, http.StatusOK, map[string]any{"affected": n, "action": body.Action})
 		return
 	}
 
+	type bulkItemResult struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
 	ts := s.effectiveTrashSettings(r.Context(), u.ID)
 	affected := 0
+	pendingCleanupCount := 0
+	failedCount := 0
+	results := make([]bulkItemResult, 0, len(recs))
 	for _, rec := range recs {
 		switch body.Action {
 		case "delete":
 			if ts.Enabled {
 				// Idempotent: skip items already in Trash instead of permanently deleting them.
 				if rec.DeletedAt != nil {
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "trashed"})
 					continue
 				}
 				purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 				if n, err := s.db.TrashFiles(r.Context(), []string{rec.ID}, purgeAt); err == nil && n > 0 {
 					s.metaCache.Invalidate(rec.ID)
 					affected++
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "trashed"})
+				} else {
+					failedCount++
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "failed"})
 				}
-			} else if s.deleteFileRecordAndBlob(r, rec) == nil {
-				affected++
+			} else {
+				metaDeleted, pendingCleanup, _ := s.deleteFileRecordAndBlob(r, rec)
+				if metaDeleted {
+					affected++
+					if pendingCleanup {
+						pendingCleanupCount++
+						results = append(results, bulkItemResult{ID: rec.ID, Status: "pending_cleanup"})
+					} else {
+						results = append(results, bulkItemResult{ID: rec.ID, Status: "deleted"})
+					}
+				} else {
+					failedCount++
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "failed"})
+				}
 			}
 		case "permanent_delete":
-			if s.deleteFileRecordAndBlob(r, rec) == nil {
+			metaDeleted, pendingCleanup, _ := s.deleteFileRecordAndBlob(r, rec)
+			if metaDeleted {
 				affected++
+				if pendingCleanup {
+					pendingCleanupCount++
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "pending_cleanup"})
+				} else {
+					results = append(results, bulkItemResult{ID: rec.ID, Status: "deleted"})
+				}
+			} else {
+				failedCount++
+				results = append(results, bulkItemResult{ID: rec.ID, Status: "failed"})
 			}
 		case "pin":
 			p := true
@@ -1083,7 +1167,21 @@ func (s *Server) handleAdminBulkFiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jsonReply(w, http.StatusOK, map[string]any{"affected": affected, "action": body.Action})
+	if pendingCleanupCount > 0 || failedCount > 0 {
+		auditResult = "partial"
+	} else {
+		auditResult = "ok"
+	}
+	resp := map[string]any{
+		"affected":        affected,
+		"action":          body.Action,
+		"pending_cleanup": pendingCleanupCount,
+		"failed":          failedCount,
+	}
+	if len(results) > 0 {
+		resp["results"] = results
+	}
+	jsonReply(w, http.StatusOK, resp)
 }
 
 // POST /api/admin/files/zip — Streams a ZIP archive directly to the client without buffering in RAM.
@@ -1688,24 +1786,74 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 	rng := r.URL.Query().Get("range")
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 	if u.Role != db.RoleAdmin || scope == "personal" {
-		personal, err := s.toDetailedUserAnalyticsPayload(r.Context(), u.ID)
+		// Single detailed query avoids redundant full-table passes over the user's files (P-01).
+		det, err := s.db.GetDetailedUserAnalytics(r.Context(), u.ID)
 		if err != nil {
 			jsonError(w, http.StatusInternalServerError, "Failed to load personal analytics")
 			return
 		}
-		usage, _ := s.db.GetUserStorageUsage(r.Context(), u.ID)
-		views, downloads, uploads, _ := s.db.GetUserAnalyticsTotals(r.Context(), u.ID)
+		topDTOs := make([]fileDTO, 0, len(det.TopFiles))
+		for _, f := range det.TopFiles {
+			topDTOs = append(topDTOs, s.toDTO(f))
+		}
+		byKind := make(map[string]int64, len(det.ByKind))
+		byKindBytes := make(map[string]int64, len(det.ByKind))
+		for _, kb := range det.ByKind {
+			byKind[kb.Kind] = kb.Count
+			byKindBytes[kb.Kind] = kb.Bytes
+		}
+		usage := db.StorageUsage{
+			LocalCount:        det.LocalCount,
+			LocalBytes:        det.LocalLogicalBytes,
+			OCICount:          det.OCICount,
+			OCIBytes:          det.OCILogicalBytes,
+			TotalCount:        det.ActiveFiles,
+			TotalBytes:        det.LocalLogicalBytes + det.OCILogicalBytes,
+			PinnedCount:       det.PinnedCount,
+			ExpiringSoonCount: det.ExpiringSoonCount,
+			TrashCount:        det.TrashCount,
+			TrashBytes:        det.TrashBytes,
+			FavoritesCount:    det.FavoritesCount,
+			TempUploadBytes:   det.ReservedBytes,
+			ByKind:            byKind,
+			ByKindBytes:       byKindBytes,
+		}
+		personal := map[string]any{
+			"user_id":               det.UserID,
+			"username":              det.Username,
+			"role":                  det.Role,
+			"disabled":              det.Disabled,
+			"storage_used_bytes":    det.StorageUsedBytes,
+			"reserved_bytes":        det.ReservedBytes,
+			"quota_bytes":           det.QuotaBytes,
+			"quota_remaining_bytes": det.QuotaRemainingBytes,
+			"active_files":          det.ActiveFiles,
+			"folder_count":          det.FolderCount,
+			"local_count":           det.LocalCount,
+			"local_logical_bytes":   det.LocalLogicalBytes,
+			"oci_count":             det.OCICount,
+			"oci_logical_bytes":     det.OCILogicalBytes,
+			"trash_count":           det.TrashCount,
+			"trash_bytes":           det.TrashBytes,
+			"favorites_count":       det.FavoritesCount,
+			"pinned_count":          det.PinnedCount,
+			"expiring_soon_count":   det.ExpiringSoonCount,
+			"total_views":           det.TotalViews,
+			"total_downloads":       det.TotalDownloads,
+			"by_kind":               det.ByKind,
+			"top_files":             topDTOs,
+		}
 		jsonReply(w, http.StatusOK, map[string]any{
 			"scope":    "personal",
 			"range":    rng,
 			"series":   []db.TrafficBucket{},
-			"top":      personal["top_files"],
+			"top":      topDTOs,
 			"storage":  usage,
 			"personal": personal,
 			"totals": map[string]any{
-				"views":     views,
-				"downloads": downloads,
-				"uploads":   uploads,
+				"views":     det.TotalViews,
+				"downloads": det.TotalDownloads,
+				"uploads":   det.ActiveFiles,
 			},
 			"note": "Personal file statistics for your account.",
 		})

@@ -239,7 +239,10 @@ func TestR6IndependentDeletes(t *testing.T) {
 	}
 	remove := func(f db.FileRecord) <-chan error {
 		done := make(chan error, 1)
-		go func() { done <- s.deleteFileRecordAndBlob(httptest.NewRequest("DELETE", "/", nil), f) }()
+		go func() {
+			_, _, err := s.deleteFileRecordAndBlob(httptest.NewRequest("DELETE", "/", nil), f)
+			done <- err
+		}()
 		return done
 	}
 	first := remove(a)

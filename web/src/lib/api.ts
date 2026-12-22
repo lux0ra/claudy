@@ -83,6 +83,7 @@ export interface UsersAnalyticsSummary {
   disabled_accounts: number;
   total_user_files: number;
   total_logical_bytes: number;
+  total_reserved_bytes?: number;
   limited_quota_count: number;
   near_quota_count: number;
 }
@@ -94,6 +95,7 @@ export interface UserAnalyticsRow {
   disabled: boolean;
   file_count: number;
   storage_used_bytes: number;
+  reserved_bytes?: number;
   quota_bytes: number;
   quota_usage_pct: number;
   views: number;
@@ -106,6 +108,7 @@ export interface DetailedUserAnalytics {
   role: 'admin' | 'user';
   disabled: boolean;
   storage_used_bytes: number;
+  reserved_bytes?: number;
   quota_bytes: number;
   quota_remaining_bytes: number;
   active_files: number;
@@ -692,9 +695,12 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  deleteFile(id: string, permanent = false) {
-    const qs = permanent ? '?permanent=1' : '';
-    return request<{ deleted: boolean; trashed?: boolean; id: string }>(`/api/admin/files/${encodeURIComponent(id)}${qs}`, {
+  deleteFile(id: string, permanent = false, mode?: 'trash' | 'permanent') {
+    const params = new URLSearchParams();
+    if (permanent) params.set('permanent', '1');
+    if (mode) params.set('mode', mode);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request<{ deleted: boolean; trashed?: boolean; status?: string; pending_cleanup?: boolean; id: string }>(`/api/admin/files/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
     });
   },
@@ -809,9 +815,12 @@ export const api = {
       body: JSON.stringify({ password }),
     });
   },
-  deleteFolder(id: string, permanent = false) {
-    const qs = permanent ? '?permanent=1' : '';
-    return request<{ deleted?: boolean; trashed?: boolean; id: string }>(`/api/admin/folders/${encodeURIComponent(id)}${qs}`, {
+  deleteFolder(id: string, permanent = false, mode?: 'trash' | 'permanent') {
+    const params = new URLSearchParams();
+    if (permanent) params.set('permanent', '1');
+    if (mode) params.set('mode', mode);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request<{ deleted?: boolean; trashed?: boolean; status?: string; pending_cleanup?: boolean; pending_cleanup_files?: number; deleted_files?: number; id: string }>(`/api/admin/folders/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
     });
   },

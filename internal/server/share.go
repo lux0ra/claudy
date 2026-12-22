@@ -106,7 +106,13 @@ func (s *Server) handleAdminCreateShare(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	defer func() { _ = actor; _ = managed }()
+	auditResult := "rejected"
+	auditShareID := ""
+	defer func() {
+		if managed {
+			s.logManagedAction(r.Context(), actor, u, true, "create_share", "share", auditShareID, auditResult)
+		}
+	}()
 	var body struct {
 		TargetType     string `json:"target_type"`
 		TargetID       string `json:"target_id"`
@@ -197,6 +203,8 @@ func (s *Server) handleAdminCreateShare(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
+	auditShareID = rec.ID
+	auditResult = "ok"
 	jsonReply(w, http.StatusCreated, s.toShareDTO(r.Context(), rec))
 }
 
@@ -205,9 +213,11 @@ func (s *Server) handleAdminUpdateShare(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	auditAction := "update_share"
+	auditResult := "rejected"
 	defer func() {
 		if managed {
-			s.logManagedAction(r.Context(), actor, u, true, "update_share", "share", strings.TrimSpace(r.PathValue("id")), "ok")
+			s.logManagedAction(r.Context(), actor, u, true, auditAction, "share", strings.TrimSpace(r.PathValue("id")), auditResult)
 		}
 	}()
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -281,6 +291,10 @@ func (s *Server) handleAdminUpdateShare(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
+	if body.Revoke != nil && *body.Revoke {
+		auditAction = "revoke_share"
+	}
+	auditResult = "ok"
 	jsonReply(w, http.StatusOK, s.toShareDTO(r.Context(), rec))
 }
 
@@ -289,9 +303,10 @@ func (s *Server) handleAdminDeleteShare(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	auditResult := "rejected"
 	defer func() {
 		if managed {
-			s.logManagedAction(r.Context(), actor, u, true, "delete_share", "share", strings.TrimSpace(r.PathValue("id")), "ok")
+			s.logManagedAction(r.Context(), actor, u, true, "delete_share", "share", strings.TrimSpace(r.PathValue("id")), auditResult)
 		}
 	}()
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -305,9 +320,11 @@ func (s *Server) handleAdminDeleteShare(w http.ResponseWriter, r *http.Request) 
 			jsonError(w, http.StatusNotFound, "Share link not found")
 			return
 		}
+		auditResult = "error"
 		jsonError(w, http.StatusInternalServerError, "Failed to delete share link")
 		return
 	}
+	auditResult = "ok"
 	jsonReply(w, http.StatusOK, map[string]any{"deleted": true})
 }
 

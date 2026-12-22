@@ -2,6 +2,22 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.6.14] — 2026-12-22
+
+### Fixed
+- **Folder deletion safety (F-01, R-01):** `DELETE /api/admin/folders/{id}?mode=trash` and file `?mode=trash` now return `409 Conflict` when Trash is disabled instead of silently deleting permanently; permanent folder deletion requires explicit confirmation in the UI and continues safely through subtrees when physical cleanup is queued.
+- **SQLite restore ownership preservation (F-02):** Startup reconciliation no longer auto-imports untracked physical blobs under `admin` on existing or restored databases; untracked files are preserved and reported in logs (`CLAUDY_AUTO_IMPORT_ORPHANS=true` restores legacy import when explicitly needed).
+- **Managed admin audit accuracy (F-03, F-04):** Rejected admin file/share operations are recorded with `rejected`/`error`/`partial` outcomes instead of `ok`, and managed share link creation, revocation, and deletion are logged without exposing secret tokens.
+- **Partial delete reporting (F-05):** Single, bulk, and folder permanent deletes distinguish full deletion from metadata-deleted with queued physical cleanup (`status: "pending_cleanup"`, `pending_cleanup: true`).
+- **Users Analytics storage accounting (F-06):** Separated logical file bytes from pending upload session reserves and aligned UTC RFC3339 expiry checks so expired same-day upload sessions stop counting immediately.
+- **Updater rollback verification (F-07):** Rollback resets systemd failed/start-limit state (`systemctl reset-failed`, preserving any warning) before restarting the restored binary, and verifies readiness and version before reporting `rolled_back`; failed readiness marks `failed` with manual intervention guidance.
+- **Server Analytics telemetry & range errors (F-08, F-09):** Host CPU/RAM and uptime prefer live polled telemetry over stale range snapshots; failed range switches preserve the previously loaded range label and show an inline error banner with Retry.
+- **UI/UX accessibility & mobile navigation (UX-01 – UX-04):** Active Settings tab scrolls into view on mobile with `tablist`/`tab` semantics; deep folder tree indentation is capped so nested labels stay readable; New Note modal has dialog semantics, Escape close, and focus management; mobile folder view displays a compact back button and current folder title.
+
+### Performance
+- **SQLite & analytics (P-01 – P-04, P-06):** Schema migration v10 adds composite `(owner_id, deleted_at, pinned DESC, uploaded_at DESC)` and covering `(owner_id, size)` indexes; analytics reads use the WAL read pool and eliminate duplicate full-table scans; idle 30s analytics flushes skip full `StorageUsage` scans; quota reservation locks per owner; startup local storage scan checks existing filenames in batches.
+- **Frontend requests (P-05, P-07, P-08):** Folder navigation no longer reloads the full folder tree on every click; deduplicated `GET /api/admin/shared-folders` requests; paused 15s stats polling on Settings.
+
 ## [2.6.13] — 2026-12-20
 
 ### Changed

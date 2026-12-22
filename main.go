@@ -234,8 +234,8 @@ func main() {
 			}
 			syncCtx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
 			defer cancel()
-			if _, err := bgCleaner.SyncExistingFiles(syncCtx); err != nil {
-				logger.Warn("initial metadata sync error", "error", err)
+			if _, _, err := bgCleaner.ReconcileOnStartup(syncCtx); err != nil {
+				logger.Warn("initial metadata reconcile error", "error", err)
 			}
 		})
 	} else {

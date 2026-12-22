@@ -30,6 +30,7 @@
     stats,
     currentUser = null,
     multiUserEnabled = false,
+    trashEnabled = true,
     expandedIds,
     dragItem = null,
     dropTargetFolderId = null,
@@ -62,6 +63,7 @@
     stats: AdminStats | null;
     currentUser?: UserProfile | null;
     multiUserEnabled?: boolean;
+    trashEnabled?: boolean;
     expandedIds: Set<string>;
     dragItem?: { kind: 'file' | 'folder'; id: string } | null;
     dropTargetFolderId?: string | null;
@@ -528,7 +530,7 @@
         }}
         class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 cursor-pointer"
       >
-        <Trash2 class="h-3.5 w-3.5" /> Move to Trash
+        <Trash2 class="h-3.5 w-3.5" /> {trashEnabled ? 'Move to Trash' : 'Delete permanently'}
       </button>
     {/if}
   </div>

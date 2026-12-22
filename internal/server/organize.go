@@ -180,7 +180,8 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := r.PathValue("id")
-	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true" || mode == "permanent"
 
 	folder, err := s.db.GetFolder(r.Context(), id)
 	if err != nil {
@@ -197,6 +198,11 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 	}
 
 	ts := s.effectiveTrashSettings(r.Context(), u.ID)
+	if mode == "trash" && !ts.Enabled {
+		s.logManagedAction(r.Context(), actor, u, managed, "trash_folder", "folder", id, "rejected")
+		jsonError(w, http.StatusConflict, "Trash is disabled; confirm permanent deletion instead")
+		return
+	}
 	if !permanent && ts.Enabled {
 		if folder.DeletedAt != nil {
 			// Idempotent: already in Trash, never fall through to permanent subtree deletion.
@@ -210,6 +216,7 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 		purgeAt := time.Now().UTC().Add(time.Duration(ts.RetentionDays) * 24 * time.Hour)
 		trashedFileIDs, err := s.db.TrashFolder(r.Context(), id, purgeAt)
 		if err != nil {
+			s.logManagedAction(r.Context(), actor, u, managed, "trash_folder", "folder", id, "error")
 			jsonError(w, http.StatusInternalServerError, "Failed to move folder to trash")
 			return
 		}
@@ -228,30 +235,74 @@ func (s *Server) handleAdminDeleteFolder(w http.ResponseWriter, r *http.Request)
 	// Permanent deletion: delete all files inside subtree safely (respecting blob refs), then delete folders.
 	folderIDs, fileIDs, err := s.db.ListFolderSubtreeFileIDs(r.Context(), id)
 	if err != nil {
+		s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "error")
 		jsonError(w, http.StatusInternalServerError, "Failed to inspect folder contents")
 		return
 	}
 	recs, err := s.db.GetByIDs(r.Context(), fileIDs)
 	if err != nil {
+		s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "error")
 		jsonError(w, http.StatusInternalServerError, "Failed to load folder files")
 		return
 	}
+	type deleteResult struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	results := make([]deleteResult, 0, len(recs))
+	deletedCount := 0
+	pendingCount := 0
+	failedCount := 0
 	for _, rec := range recs {
-		if err := s.deleteFileRecordAndBlob(r, rec); err != nil {
-			s.logger.Error("permanent folder file delete failed", "id", rec.ID, "error", err)
-			jsonError(w, http.StatusBadGateway, "Failed to permanently delete folder contents")
-			return
+		metaDeleted, pendingCleanup, delErr := s.deleteFileRecordAndBlob(r, rec)
+		if !metaDeleted {
+			failedCount++
+			results = append(results, deleteResult{ID: rec.ID, Status: "failed"})
+			s.logger.Error("permanent folder file metadata delete failed", "id", rec.ID, "error", delErr)
+			continue
+		}
+		deletedCount++
+		if pendingCleanup {
+			pendingCount++
+			results = append(results, deleteResult{ID: rec.ID, Status: "pending_cleanup"})
+			s.logger.Warn("permanent folder file physical cleanup pending", "id", rec.ID, "error", delErr)
+		} else {
+			results = append(results, deleteResult{ID: rec.ID, Status: "deleted"})
 		}
 	}
+	if failedCount > 0 {
+		s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "partial")
+		jsonReply(w, http.StatusConflict, map[string]any{
+			"error":                 "Some files could not be removed; folder retained",
+			"deleted":               false,
+			"id":                    id,
+			"deleted_files":         deletedCount,
+			"pending_cleanup_files": pendingCount,
+			"failed_files":          failedCount,
+			"results":               results,
+		})
+		return
+	}
 	if err := s.db.DeleteFoldersByIDs(r.Context(), folderIDs); err != nil {
+		s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "error")
 		jsonError(w, http.StatusInternalServerError, "Failed to delete folder")
 		return
 	}
-	s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, "ok")
+	status := "deleted"
+	auditResult := "ok"
+	if pendingCount > 0 {
+		status = "pending_cleanup"
+		auditResult = "partial"
+	}
+	s.logManagedAction(r.Context(), actor, u, managed, "delete_folder_permanent", "folder", id, auditResult)
 	jsonReply(w, http.StatusOK, map[string]any{
-		"deleted":       true,
-		"id":            id,
-		"deleted_files": len(recs),
+		"deleted":               true,
+		"status":                status,
+		"pending_cleanup":       pendingCount > 0,
+		"id":                    id,
+		"deleted_files":         deletedCount,
+		"pending_cleanup_files": pendingCount,
+		"results":               results,
 	})
 }
 
@@ -469,7 +520,7 @@ func (s *Server) handleAdminEmptyTrash(w http.ResponseWriter, r *http.Request) {
 			if rec.DeletedAt == nil || normalizeOwnerID(rec.OwnerID) != u.ID {
 				continue
 			}
-			if err := s.deleteFileRecordAndBlob(r, rec); err == nil {
+			if metaDeleted, _, _ := s.deleteFileRecordAndBlob(r, rec); metaDeleted {
 				purged++
 			}
 		}

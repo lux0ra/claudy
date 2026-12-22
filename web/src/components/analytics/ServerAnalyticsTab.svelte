@@ -19,20 +19,22 @@
   let { stats = null }: { stats?: AdminStats | null } = $props();
 
   let range = $state<'24h' | '7d' | '30d'>('24h');
+  let loadedRange = $state<'24h' | '7d' | '30d'>('24h');
   let data = $state<AnalyticsResponse | null>(null);
   let loading = $state(true);
   let error = $state('');
   let loadSeq = 0;
   let hoverIdx = $state<number | null>(null);
 
-  async function load() {
+  async function load(targetRange: '24h' | '7d' | '30d' = range) {
     const seq = ++loadSeq;
     loading = true;
     error = '';
     try {
-      const res = await api.analytics(range, 'server');
+      const res = await api.analytics(targetRange, 'server');
       if (seq !== loadSeq) return;
       data = res;
+      loadedRange = targetRange;
     } catch (e) {
       if (seq !== loadSeq) return;
       error = e instanceof Error ? e.message : 'Failed to load server analytics';
@@ -41,10 +43,11 @@
     }
   }
 
-  onMount(load);
+  onMount(() => { load(range); });
 
-  const sys = $derived(data?.system ?? stats?.system ?? null);
-  const storage = $derived(data?.storage ?? stats?.storage ?? null);
+  // Prefer live polled stats for host/process telemetry so CPU, RAM, and uptime stay fresh (F-08).
+  const sys = $derived(stats?.system ?? data?.system ?? null);
+  const storage = $derived(stats?.storage ?? data?.storage ?? null);
 
   const totals = $derived.by(() => {
     if (!data) return { inBytes: 0, outBytes: 0, uploads: 0, downloads: 0, views: 0, errors: 0 };
@@ -97,7 +100,7 @@
 
   function fmtBucketTime(ts: number): string {
     const d = new Date(ts * 1000);
-    if (range === '24h') {
+    if (loadedRange === '24h') {
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
     return d.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit' });
@@ -131,7 +134,7 @@
       {#each [['24h', '24h'], ['7d', '7d'], ['30d', '30d']] as [val, label]}
         <button
           type="button"
-          onclick={() => { range = val as '24h' | '7d' | '30d'; load(); }}
+          onclick={() => { range = val as '24h' | '7d' | '30d'; load(range); }}
           class={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
             range === val ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground'
           }`}
@@ -149,9 +152,15 @@
   {:else if error && !data}
     <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center space-y-2">
       <p class="text-destructive">{error}</p>
-      <button type="button" onclick={load} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Retry</button>
+      <button type="button" onclick={() => load(range)} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">Retry</button>
     </div>
   {:else}
+    {#if error && data}
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
+        <span>Showing {loadedRange} data — failed to load {range}: {error}</span>
+        <button type="button" onclick={() => load(range)} class="h-7 rounded-md border border-destructive/40 bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer">Retry</button>
+      </div>
+    {/if}
     <!-- 1. System Resources vs Claudy Process (strictly separated metrics) -->
     {#if sys}
       <div class="grid gap-3 lg:grid-cols-2">
@@ -270,7 +279,7 @@
       <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:flex lg:justify-between">
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">Traffic In ({range})</span>
+          <span class="min-w-0 truncate">Traffic In ({loadedRange})</span>
           <ArrowDownToLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.inBytes)}</div>
@@ -279,7 +288,7 @@
 
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">Traffic Out ({range})</span>
+          <span class="min-w-0 truncate">Traffic Out ({loadedRange})</span>
           <ArrowUpFromLine class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.outBytes)}</div>
@@ -288,7 +297,7 @@
 
       <div class="min-w-0 lg:w-[22%]">
         <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">API Errors ({range})</span>
+          <span class="min-w-0 truncate">API Errors ({loadedRange})</span>
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
         </div>
         <div class="mt-1 font-mono text-sm font-semibold">{totals.errors}</div>
@@ -306,7 +315,7 @@
       </div>
       <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="font-medium">Bandwidth ({range})</div>
+        <div class="font-medium">Bandwidth ({loadedRange})</div>
         <div class="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span class="inline-flex items-center gap-1.5">
             <span class="h-2 w-2 rounded-full bg-foreground"></span> Traffic Out
@@ -319,7 +328,7 @@
 
       {#if series.length === 0}
         <div class="flex h-36 items-center justify-center rounded-md border border-dashed border-border text-[11px] text-muted-foreground">
-          No traffic recorded in the selected {range} window.
+          No traffic recorded in the selected {loadedRange} window.
         </div>
       {:else}
         <div class="relative">
@@ -327,7 +336,7 @@
             viewBox={`0 0 ${W} ${H}`}
             class="h-44 w-full overflow-visible text-foreground"
             role="img"
-            aria-label={`Bandwidth chart for ${range}`}
+            aria-label={`Bandwidth chart for ${loadedRange}`}
             onmouseleave={() => (hoverIdx = null)}
           >
             <!-- Horizontal gridlines + Y labels -->

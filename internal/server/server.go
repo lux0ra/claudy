@@ -73,6 +73,7 @@ type Server struct {
 	generalLimit    *ratelimit.Limiter
 
 	quotaMu       sync.Mutex
+	ownerQuotaMu  map[string]*sync.Mutex
 	reservedQuota map[string]int64
 }
 

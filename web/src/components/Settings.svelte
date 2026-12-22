@@ -76,8 +76,38 @@
   let activeTab = $state<SettingsTabId>('account');
   // Lazy-mount each tab on first visit and keep mounted so unsaved edits survive tab switches.
   let visited = $state<Set<SettingsTabId>>(new Set());
+  let tabNavEl = $state<HTMLElement | null>(null);
+  let canScrollLeft = $state(false);
+  let canScrollRight = $state(false);
+  const tabButtonEls = new Map<SettingsTabId, HTMLButtonElement>();
 
-  function selectTab(id: SettingsTabId, syncURL = true) {
+  function bindTabEl(node: HTMLButtonElement, id: SettingsTabId) {
+    tabButtonEls.set(id, node);
+    return {
+      destroy() {
+        tabButtonEls.delete(id);
+      },
+    };
+  }
+
+  function updateTabScrollHints() {
+    const el = tabNavEl;
+    if (!el) return;
+    canScrollLeft = el.scrollLeft > 4;
+    canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+  }
+
+  function scrollActiveTabIntoView(id: SettingsTabId, behavior: ScrollBehavior = 'smooth') {
+    requestAnimationFrame(() => {
+      const btn = tabButtonEls.get(id);
+      if (btn) {
+        btn.scrollIntoView({ behavior, inline: 'nearest', block: 'nearest' });
+      }
+      updateTabScrollHints();
+    });
+  }
+
+  function selectTab(id: SettingsTabId, syncURL = true, scrollBehavior: ScrollBehavior = 'smooth') {
     activeTab = id;
     if (!visited.has(id)) {
       const next = new Set(visited);
@@ -89,17 +119,23 @@
       url.searchParams.set('tab', id);
       window.history.replaceState({}, '', url.pathname + url.search);
     }
+    scrollActiveTabIntoView(id, scrollBehavior);
   }
 
   onMount(() => {
-    selectTab(readTabFromURL(tabs), false);
+    selectTab(readTabFromURL(tabs), false, 'instant');
     const onPop = () => {
       if (window.location.pathname === '/settings') {
-        selectTab(readTabFromURL(tabs), false);
+        selectTab(readTabFromURL(tabs), false, 'smooth');
       }
     };
+    const onResize = () => updateTabScrollHints();
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('resize', onResize);
+    };
   });
 
   $effect(() => {
@@ -118,28 +154,42 @@
   </div>
 
   <!-- Lightweight borderless tab bar directly on page background with crisp active underline -->
-  <nav
-    aria-label="Settings sections"
-    class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
-  >
-    {#each tabs as tab (tab.id)}
-      {@const active = activeTab === tab.id}
-      <button
-        type="button"
-        onclick={() => selectTab(tab.id)}
-        class={`relative shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer ${
-          active
-            ? 'text-foreground font-medium'
-            : 'text-muted-foreground hover:text-foreground'
-        }`}
-      >
-        {tab.label}
-        {#if active}
-          <span class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-foreground"></span>
-        {/if}
-      </button>
-    {/each}
-  </nav>
+  <div class="relative max-w-full">
+    <div
+      bind:this={tabNavEl}
+      onscroll={updateTabScrollHints}
+      role="tablist"
+      aria-label="Settings sections"
+      class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
+    >
+      {#each tabs as tab (tab.id)}
+        {@const active = activeTab === tab.id}
+        <button
+          use:bindTabEl={tab.id}
+          type="button"
+          role="tab"
+          aria-selected={active}
+          onclick={() => selectTab(tab.id)}
+          class={`relative shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer ${
+            active
+              ? 'text-foreground font-medium'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {tab.label}
+          {#if active}
+            <span class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-foreground"></span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+    {#if canScrollLeft}
+      <span aria-hidden="true" class="pointer-events-none absolute inset-y-0 left-0 w-5 bg-gradient-to-r from-background to-transparent"></span>
+    {/if}
+    {#if canScrollRight}
+      <span aria-hidden="true" class="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-background to-transparent"></span>
+    {/if}
+  </div>
 
   {#if visited.has('account')}
     <div class:hidden={activeTab !== 'account'}>

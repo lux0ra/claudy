@@ -237,6 +237,21 @@ func (s *Server) resolveUploadAuth(r *http.Request) (ownerID string, ownerHash s
 
 // reserveUserQuota atomically checks and reserves addBytes against ownerID's storage quota.
 // Returns an idempotent release function that MUST be called when the upload finishes or fails.
+func (s *Server) lockOwnerQuota(ownerID string) func() {
+	s.quotaMu.Lock()
+	if s.ownerQuotaMu == nil {
+		s.ownerQuotaMu = make(map[string]*sync.Mutex)
+	}
+	mu := s.ownerQuotaMu[ownerID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.ownerQuotaMu[ownerID] = mu
+	}
+	s.quotaMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (s *Server) reserveUserQuota(ctx context.Context, ownerID string, addBytes int64) (func(), error) {
 	if addBytes < 0 {
 		addBytes = 0
@@ -248,19 +263,24 @@ func (s *Server) reserveUserQuota(ctx context.Context, ownerID string, addBytes 
 	if u.QuotaBytes <= 0 {
 		return func() {}, nil
 	}
-	s.quotaMu.Lock()
-	defer s.quotaMu.Unlock()
-	if s.reservedQuota == nil {
-		s.reservedQuota = make(map[string]int64)
-	}
+	// Serialize quota checks per owner rather than globally so concurrent uploads by different users do not contend.
+	unlock := s.lockOwnerQuota(u.ID)
+	defer unlock()
 	used, err := s.db.GetUserQuotaUsedBytes(ctx, u.ID)
 	if err != nil {
 		return nil, err
 	}
-	if used+s.reservedQuota[u.ID]+addBytes > u.QuotaBytes {
+	s.quotaMu.Lock()
+	if s.reservedQuota == nil {
+		s.reservedQuota = make(map[string]int64)
+	}
+	reserved := s.reservedQuota[u.ID]
+	if used+reserved+addBytes > u.QuotaBytes {
+		s.quotaMu.Unlock()
 		return nil, errQuotaExceeded
 	}
-	s.reservedQuota[u.ID] += addBytes
+	s.reservedQuota[u.ID] = reserved + addBytes
+	s.quotaMu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -665,7 +685,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		end := min(i+100, len(fileIDs))
 		if recs, err := s.db.GetByIDs(r.Context(), fileIDs[i:end]); err == nil {
 			for _, rec := range recs {
-				_ = s.deleteFileRecordAndBlob(r, rec)
+				_, _, _ = s.deleteFileRecordAndBlob(r, rec)
 			}
 		}
 	}

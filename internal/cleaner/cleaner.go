@@ -263,6 +263,83 @@ func (c *Cleaner) cleanExpired(ctx context.Context) {
 	}
 }
 
+// ReconcileOnStartup runs legacy metadata backfill only on an uninitialized database
+// (or when CLAUDY_AUTO_IMPORT_ORPHANS=true). On existing or restored databases it scans
+// in read-only mode so unknown blobs are never reassigned to admin with lost metadata.
+func (c *Cleaner) ReconcileOnStartup(ctx context.Context) (untracked int, imported int, err error) {
+	if os.Getenv("CLAUDY_AUTO_IMPORT_ORPHANS") == "true" {
+		imported, err = c.SyncExistingFiles(ctx)
+		return 0, imported, err
+	}
+	hasData, checkErr := c.db.HasExistingData(ctx)
+	if checkErr != nil {
+		return 0, 0, checkErr
+	}
+	if !hasData {
+		imported, err = c.SyncExistingFiles(ctx)
+		if err == nil {
+			_ = c.db.SaveSettings(ctx, map[string]string{"startup_sync_completed": "1"}, nil)
+		}
+		return 0, imported, err
+	}
+	untracked, err = c.scanUntrackedLocal(ctx)
+	return untracked, 0, err
+}
+
+func (c *Cleaner) scanUntrackedLocal(ctx context.Context) (int, error) {
+	untracked := 0
+	var samples []string
+	var firstErr error
+	for _, bucket := range []string{"screenshots", "videos", "files"} {
+		if ctx.Err() != nil {
+			return untracked, ctx.Err()
+		}
+		entries, err := c.local.ReadBucket(bucket)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !storage.IsValidStorageName(entry.Name()) {
+				continue
+			}
+			names = append(names, entry.Name())
+		}
+		if len(names) == 0 {
+			continue
+		}
+		existing, err := c.db.ExistingBucketNames(ctx, bucket, names)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, name := range names {
+			if existing[name] {
+				continue
+			}
+			if c.db.Pending(ctx, bucket, name) {
+				continue
+			}
+			untracked++
+			if len(samples) < 5 {
+				samples = append(samples, bucket+"/"+name)
+			}
+		}
+	}
+	if untracked > 0 {
+		c.logger.Warn("untracked local storage objects found during startup reconcile; physical files preserved and auto-import skipped to protect ownership",
+			"count", untracked,
+			"sample", samples,
+		)
+	}
+	return untracked, firstErr
+}
+
 // SyncExistingFiles recovers metadata for pre-existing files in OCI buckets and local SSD into SQLite.
 // It never deletes, modifies, or assigns new expiration dates to existing files.
 func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
@@ -276,16 +353,36 @@ func (c *Cleaner) SyncExistingFiles(ctx context.Context) (int, error) {
 	}
 
 	for _, bucket := range []string{"screenshots", "videos", "files"} {
+		if ctx.Err() != nil {
+			return added, ctx.Err()
+		}
 		entries, err := c.local.ReadBucket(bucket)
 		if err != nil {
 			record(err)
 			continue
 		}
+		validEntries := make([]os.DirEntry, 0, len(entries))
+		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !storage.IsValidStorageName(entry.Name()) {
 				continue
 			}
-			if _, err := c.db.GetByBucketAndName(ctx, bucket, entry.Name()); err == nil {
+			validEntries = append(validEntries, entry)
+			names = append(names, entry.Name())
+		}
+		if len(names) == 0 {
+			continue
+		}
+		existing, err := c.db.ExistingBucketNames(ctx, bucket, names)
+		if err != nil {
+			record(err)
+			continue
+		}
+		for _, entry := range validEntries {
+			if ctx.Err() != nil {
+				return added, ctx.Err()
+			}
+			if existing[entry.Name()] {
 				continue
 			}
 			info, err := entry.Info()
