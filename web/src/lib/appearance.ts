@@ -73,7 +73,21 @@ export function applyAppearance(state: AppearanceState): boolean {
   return isDark;
 }
 
+let themeSwitchTimer: ReturnType<typeof setTimeout> | undefined;
+
+function pulseThemeTransition(): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const root = document.documentElement;
+  root.classList.add('theme-switching');
+  clearTimeout(themeSwitchTimer);
+  themeSwitchTimer = setTimeout(() => {
+    root.classList.remove('theme-switching');
+  }, 210);
+}
+
 export function saveAppearance(state: AppearanceState): boolean {
+  pulseThemeTransition();
   if (typeof localStorage !== 'undefined') {
     if (state.mode === 'system') {
       localStorage.removeItem(THEME_STORAGE_KEY);

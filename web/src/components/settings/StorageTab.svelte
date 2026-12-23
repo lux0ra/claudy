@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { slide } from 'svelte/transition';
   import { Cloud, HardDrive, Trash2 } from 'lucide-svelte';
   import { api, type OrphanObject, type StorageRules, type StorageSettings } from '../../lib/api';
   import { formatBytes, formatDate, t, tp, translateError } from '../../lib/i18n/index.svelte';
@@ -188,7 +189,7 @@
     </div>
 
     {#if showS3Editor}
-      <div class="rounded-md border border-border bg-background p-3 space-y-2.5 inset-surface">
+      <div transition:slide={{ duration: 180 }} class="rounded-md border border-border bg-background p-3 space-y-2.5 inset-surface">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div>
             <label class="block text-[11px] text-muted-foreground mb-1" for="set-s3-p">{t('storage.s3Provider')}</label>

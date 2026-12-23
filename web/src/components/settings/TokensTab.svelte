@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { slide } from 'svelte/transition';
   import { Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-svelte';
   import { api, type APIToken } from '../../lib/api';
   import { copyToClipboard } from '../../lib/utils';
@@ -114,7 +115,7 @@
     </form>
 
     {#if newSecret}
-      <div class="rounded-md border border-foreground/30 bg-muted/40 p-3 space-y-2 text-xs">
+      <div transition:slide={{ duration: 170 }} class="rounded-md border border-foreground/30 bg-muted/40 p-3 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
           <span class="font-medium">{t('tokens.copyNow')}</span>
           <button type="button" onclick={() => (newSecret = '')} class="text-muted-foreground hover:text-foreground cursor-pointer">{t('common.dismiss')}</button>
@@ -122,7 +123,7 @@
         <div class="flex items-center gap-2">
           <code class="flex-1 select-all break-all rounded bg-background px-2 py-1.5 font-mono text-[11px] border border-border">{newSecret}</code>
           <button type="button" onclick={copySecret} class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2.5 hover:bg-accent cursor-pointer">
-            {#if copiedSecret}<Check class="h-3.5 w-3.5 text-emerald-500" /> {t('common.copied')}{:else}<Copy class="h-3.5 w-3.5" /> {t('common.copy')}{/if}
+            {#if copiedSecret}<Check class="h-3.5 w-3.5 text-emerald-500 claudy-icon-pop" /> {t('common.copied')}{:else}<Copy class="h-3.5 w-3.5" /> {t('common.copy')}{/if}
           </button>
         </div>
       </div>
@@ -172,7 +173,7 @@
         onclick={copyEndpoint}
         class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] hover:bg-accent cursor-pointer"
       >
-        {#if copiedEndpoint}<Check class="h-3 w-3 text-emerald-500" /> {t('common.copiedUrl')}{:else}<Copy class="h-3 w-3 text-muted-foreground" /> {t('common.copyUrl')}{/if}
+        {#if copiedEndpoint}<Check class="h-3 w-3 text-emerald-500 claudy-icon-pop" /> {t('common.copiedUrl')}{:else}<Copy class="h-3 w-3 text-muted-foreground" /> {t('common.copyUrl')}{/if}
       </button>
     </div>
     <div class="rounded-md border border-border bg-background px-3 py-2 font-mono inset-surface text-[11px] break-all text-foreground">

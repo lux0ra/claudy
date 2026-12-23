@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { slide } from 'svelte/transition';
   import { Globe, Info, KeyRound, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
   import { api, type AccountTrashPref, type UserProfile } from '../../lib/api';
   import {
@@ -165,7 +166,7 @@
       </div>
 
       {#if showPwForm}
-        <form onsubmit={changeOwnPassword} class="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
+        <form transition:slide={{ duration: 170 }} onsubmit={changeOwnPassword} class="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
           <input
             type="password"
             bind:value={curPw}

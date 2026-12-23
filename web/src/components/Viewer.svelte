@@ -262,7 +262,7 @@
             class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent cursor-pointer"
           >
             {#if copiedView}
-              <Check class="h-3.5 w-3.5 text-emerald-500" />
+              <Check class="h-3.5 w-3.5 text-emerald-500 claudy-icon-pop" />
               <span>{t('common.copied')}</span>
             {:else}
               <Copy class="h-3.5 w-3.5 text-muted-foreground" />
@@ -723,7 +723,7 @@
                 class="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent cursor-pointer"
               >
                 {#if copiedRaw}
-                  <Check class="h-3 w-3 text-emerald-500" />
+                  <Check class="h-3 w-3 text-emerald-500 claudy-icon-pop" />
                   <span>{t('viewer.directUrlCopied')}</span>
                 {:else}
                   <Copy class="h-3 w-3 text-muted-foreground" />

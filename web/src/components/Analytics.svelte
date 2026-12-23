@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { contentMotion } from '../lib/content-motion';
+  import { onMount, untrack } from 'svelte';
   import { api, type AdminStats, type DetailedUserAnalytics, type UserProfile } from '../lib/api';
   import { t, translateError } from '../lib/i18n/index.svelte';
   import ServerAnalyticsTab from './analytics/ServerAnalyticsTab.svelte';
@@ -11,14 +12,12 @@
   let {
     stats = null,
     currentUser = null,
-    initialTab = '',
-    initialUserId = '',
+    userRequest,
     onManageUserFiles,
   }: {
     stats?: AdminStats | null;
     currentUser?: UserProfile | null;
-    initialTab?: string;
-    initialUserId?: string;
+    userRequest?: { id: string };
     onManageUserFiles?: (user: { id: string; username: string; role: 'admin' | 'user' }) => void;
   } = $props();
 
@@ -29,11 +28,11 @@
     { id: 'personal', label: t('analytics.tab.personal') },
   ]);
 
-  function resolveInitialTab(): AnalyticsTabId {
+  function resolveTab(params: URLSearchParams): AnalyticsTabId {
     if (!isAdmin) return 'personal';
-    const raw = (initialTab || new URLSearchParams(window.location.search).get('tab') || '').toLowerCase();
+    const raw = (params.get('tab') || '').toLowerCase();
     if (raw === 'users' || raw === 'personal' || raw === 'server') return raw;
-    if (initialUserId || new URLSearchParams(window.location.search).get('user')) return 'users';
+    if (params.get('user')) return 'users';
     return 'server';
   }
 
@@ -76,9 +75,32 @@
     }
   }
 
+  function syncURL() {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('tab') && !params.has('user')) return;
+    inspectUserId = params.get('user') || '';
+    selectTab(resolveTab(params), false);
+  }
+
   onMount(() => {
-    inspectUserId = initialUserId || new URLSearchParams(window.location.search).get('user') || '';
-    selectTab(resolveInitialTab(), false);
+    const params = new URLSearchParams(window.location.search);
+    inspectUserId = params.get('user') || '';
+    selectTab(resolveTab(params), false);
+    const onPop = () => {
+      if (window.location.pathname === '/analytics') syncURL();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
+
+  $effect(() => {
+    const id = userRequest?.id;
+    if (id) {
+      untrack(() => {
+        inspectUserId = id;
+        selectTab('users', false);
+      });
+    }
   });
 </script>
 
@@ -116,32 +138,34 @@
     </nav>
   {/if}
 
-  {#if isAdmin && visited.has('server')}
-    <div class:hidden={activeTab !== 'server'}>
-      <ServerAnalyticsTab {stats} />
-    </div>
-  {/if}
+  <div use:contentMotion={{ key: activeTab, duration: '--dur-content-tab' }}>
+    {#if isAdmin && visited.has('server')}
+      <div class:hidden={activeTab !== 'server'}>
+        <ServerAnalyticsTab {stats} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('users')}
-    <div class:hidden={activeTab !== 'users'}>
-      <UsersAnalyticsTab initialUserId={inspectUserId} {onManageUserFiles} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('users')}
+      <div class:hidden={activeTab !== 'users'}>
+        <UsersAnalyticsTab initialUserId={inspectUserId} {onManageUserFiles} />
+      </div>
+    {/if}
 
-  {#if visited.has('personal')}
-    <div class:hidden={activeTab !== 'personal'}>
-      {#if personalLoading && !personalData}
-        <div class="flex justify-center py-12">
-          <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-        </div>
-      {:else if personalError && !personalData}
-        <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center text-xs space-y-2">
-          <p class="text-destructive">{personalError}</p>
-          <button type="button" onclick={loadPersonal} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.retry')}</button>
-        </div>
-      {:else if personalData}
-        <PersonalAnalyticsView data={personalData} />
-      {/if}
-    </div>
-  {/if}
+    {#if visited.has('personal')}
+      <div class:hidden={activeTab !== 'personal'}>
+        {#if personalLoading && !personalData}
+          <div class="flex justify-center py-12">
+            <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
+          </div>
+        {:else if personalError && !personalData}
+          <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center text-xs space-y-2">
+            <p class="text-destructive">{personalError}</p>
+            <button type="button" onclick={loadPersonal} class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer">{t('common.retry')}</button>
+          </div>
+        {:else if personalData}
+          <PersonalAnalyticsView data={personalData} />
+        {/if}
+      </div>
+    {/if}
+  </div>
 </div>

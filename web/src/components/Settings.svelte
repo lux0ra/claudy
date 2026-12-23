@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { contentMotion } from '../lib/content-motion';
   import { onMount } from 'svelte';
   import type { AdminStats, UserProfile } from '../lib/api';
   import { t } from '../lib/i18n/index.svelte';
@@ -192,45 +193,47 @@
     {/if}
   </div>
 
-  {#if visited.has('account')}
-    <div class:hidden={activeTab !== 'account'}>
-      <AccountTab {currentUser} {quotaUsedBytes} {multiUserEnabled} {onToast} {onLogoutAll} />
-    </div>
-  {/if}
+  <div use:contentMotion={{ key: activeTab, duration: '--dur-content-tab' }}>
+    {#if visited.has('account')}
+      <div class:hidden={activeTab !== 'account'}>
+        <AccountTab {currentUser} {quotaUsedBytes} {multiUserEnabled} {onToast} {onLogoutAll} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('users')}
-    <div class:hidden={activeTab !== 'users'}>
-      <UsersTab {currentUser} {onToast} {onMultiUserChanged} {onManageUserFiles} {onViewUserAnalytics} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('users')}
+      <div class:hidden={activeTab !== 'users'}>
+        <UsersTab {currentUser} {onToast} {onMultiUserChanged} {onManageUserFiles} {onViewUserAnalytics} />
+      </div>
+    {/if}
 
-  {#if visited.has('tokens')}
-    <div class:hidden={activeTab !== 'tokens'}>
-      <TokensTab {currentUser} {onToast} />
-    </div>
-  {/if}
+    {#if visited.has('tokens')}
+      <div class:hidden={activeTab !== 'tokens'}>
+        <TokensTab {currentUser} {onToast} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('storage')}
-    <div class:hidden={activeTab !== 'storage'}>
-      <StorageTab {onToast} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('storage')}
+      <div class:hidden={activeTab !== 'storage'}>
+        <StorageTab {onToast} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('policies')}
-    <div class:hidden={activeTab !== 'policies'}>
-      <PoliciesTab {stats} {onToast} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('policies')}
+      <div class:hidden={activeTab !== 'policies'}>
+        <PoliciesTab {stats} {onToast} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('backups')}
-    <div class:hidden={activeTab !== 'backups'}>
-      <BackupsTab {onToast} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('backups')}
+      <div class:hidden={activeTab !== 'backups'}>
+        <BackupsTab {onToast} />
+      </div>
+    {/if}
 
-  {#if isAdmin && visited.has('updates')}
-    <div class:hidden={activeTab !== 'updates'}>
-      <UpdatesTab {onToast} />
-    </div>
-  {/if}
+    {#if isAdmin && visited.has('updates')}
+      <div class:hidden={activeTab !== 'updates'}>
+        <UpdatesTab {onToast} />
+      </div>
+    {/if}
+  </div>
 </div>

@@ -43,7 +43,19 @@
   --border: #e4e4e4;
   --accent: #ededed;
   --destructive: #dc2626;
+  /* Shared motion system tokens */
   --motion-out: cubic-bezier(0.2, 0.72, 0.28, 1);
+  --ease-out: cubic-bezier(0.2, 0.72, 0.28, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-press: 110ms;
+  --dur-micro: 150ms;
+  --dur-menu: 160ms;
+  --dur-dialog: 190ms;
+  --dur-page: 170ms;
+  --dur-content: 220ms;
+  --dur-content-tab: 160ms;
+  --ease-content: ease-out;
+  --dur-sidebar: 220ms;
 }
 
 .dark {
@@ -146,11 +158,11 @@ html.dark, html.dark body {
   outline-offset: 2px;
 }
 
-/* Subtle landing-inspired motion for dialogs, menus, and toasts */
-@keyframes claudy-pop {
+/* Motion System: tailored curves per interaction type */
+@keyframes claudy-menu-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.985);
+    transform: translateY(-4px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -158,10 +170,138 @@ html.dark, html.dark body {
   }
 }
 
-[role="menu"],
-[role="dialog"],
+@keyframes claudy-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes claudy-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes claudy-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes claudy-section-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+[role="menu"] {
+  animation: claudy-menu-in var(--dur-menu) var(--ease-spring) both;
+}
+
+[role="dialog"] {
+  animation: claudy-dialog-in var(--dur-dialog) var(--ease-spring) both;
+}
+
 [role="status"] {
-  animation: claudy-pop 160ms var(--motion-out) both;
+  animation: claudy-toast-in var(--dur-dialog) var(--ease-spring) both;
+}
+
+.claudy-icon-pop {
+  animation: claudy-icon-pop var(--dur-menu) var(--ease-spring) both;
+}
+
+.claudy-section-in {
+  animation: claudy-section-in var(--dur-page) var(--ease-out) both;
+}
+
+/* Tactile pressed feel on interactive buttons (no bouncy hover) */
+@media (prefers-reduced-motion: no-preference) {
+  button:not(:disabled) {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+  button:not(:disabled):active {
+    transform: scale(0.975);
+  }
+  input,
+  select,
+  textarea {
+    transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+  }
+}
+
+/* Smooth Light / Dark / AMOLED theme switch (user-triggered only, never on initial load) */
+@media (prefers-reduced-motion: no-preference) {
+  html.theme-switching,
+  html.theme-switching body,
+  html.theme-switching header,
+  html.theme-switching nav,
+  html.theme-switching aside,
+  html.theme-switching .surface-panel,
+  html.theme-switching .inset-surface {
+    transition:
+      background-color 180ms var(--ease-out),
+      color 180ms var(--ease-out),
+      border-color 180ms var(--ease-out);
+  }
+}
+
+/* Smooth Desktop Sidebar collapse/expand shell */
+.sidebar-shell {
+  width: 13rem;
+  opacity: 1;
+  overflow: hidden;
+  transition:
+    width var(--dur-sidebar) var(--ease-spring),
+    opacity 160ms var(--ease-out),
+    margin-right var(--dur-sidebar) var(--ease-spring);
+}
+.sidebar-shell[data-collapsed="1"] {
+  width: 0;
+  opacity: 0;
+  margin-right: -2rem;
+  pointer-events: none;
+}
+@media (min-width: 1024px) {
+  .sidebar-shell[data-collapsed="1"] {
+    margin-right: -2.5rem;
+  }
+}
+
+/* Accessibility: honor prefers-reduced-motion across all decorative motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:not(:disabled):active {
+    transform: none !important;
+  }
 }
 
 /* Shared typography tokens inspired by claudy.luxora.lol */

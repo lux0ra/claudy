@@ -355,7 +355,7 @@
         <div class="relative">
           <svg
             viewBox={`0 0 ${W} ${H}`}
-            class="h-44 w-full overflow-visible text-foreground"
+            class={`h-44 w-full overflow-visible text-foreground transition-opacity duration-150 ${loading ? 'opacity-50' : 'opacity-100'}`}
             role="img"
             aria-label={t('analytics.chartAria', { range: loadedRangeLabel })}
             onmouseleave={() => (hoverIdx = null)}
@@ -410,7 +410,7 @@
 
           {#if hoverIdx !== null && series[hoverIdx]}
             {@const b = series[hoverIdx]}
-            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-1.5 inset-surface font-mono text-[11px]">
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-1.5 inset-surface font-mono text-[11px] claudy-section-in">
               <span class="text-muted-foreground">{formatDateTime(new Date(b.bucket_ts * 1000))}</span>
               <div class="flex flex-wrap items-center gap-3">
                 <span>{t('analytics.legendOut')}: <strong class="text-foreground">{formatBytes(b.bytes_out)}</strong></span>

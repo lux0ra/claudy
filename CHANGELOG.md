@@ -2,6 +2,14 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.7.7] — 2026-12-23
+
+### Changed
+- Refined admin and public viewer surfaces, including pure black OLED panels and subtle contrast for nested controls and cards.
+- Added a shared motion system for page and folder navigation, sidebar and folder expansion, menus, dialogs, toasts, theme changes, and copy confirmations.
+- Added quick transitions between Settings and Analytics tabs while keeping the navigation still and preserving drafts and tab state.
+- Smoothed file reordering and view changes, Analytics chart transitions, and expandable Settings panels. Motion respects the system reduced-motion preference.
+
 ## [2.7.6] — 2026-12-23
 
 ### Changed

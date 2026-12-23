@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Component } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { fly, slide } from 'svelte/transition';
   import {
     AlertTriangle,
     ArrowLeftRight,
@@ -54,6 +56,7 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
+  import { contentMotion } from '../lib/content-motion';
   import FileSidebar, { type SidebarSection } from './sidebar/FileSidebar.svelte';
   import {
     api,
@@ -105,14 +108,12 @@
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let managedUser = $state<{ id: string; username: string; role: 'admin' | 'user' } | null>(null);
   let managedReturnTo = $state<{ tab: 'settings' | 'analytics'; search: string } | null>(null);
-  let analyticsInitialTab = $state('');
-  let analyticsInspectUserId = $state('');
+  let analyticsUserRequest = $state<{ id: string }>();
 
   let AnalyticsComp = $state<Component<{
     stats?: AdminStats | null;
     currentUser?: UserProfile | null;
-    initialTab?: string;
-    initialUserId?: string;
+    userRequest?: { id: string };
     onManageUserFiles?: (user: { id: string; username: string; role: 'admin' | 'user' }) => void;
   }> | null>(null);
   let SettingsComp = $state<Component<{
@@ -400,6 +401,7 @@
     managedUser = user;
     setManagedUser(user.id);
     resetFileWorkspaceState();
+    ++pageRequest;
     activeTab = 'files';
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
@@ -424,8 +426,7 @@
   }
 
   async function openUserAnalytics(user: { id: string; username: string }) {
-    analyticsInitialTab = 'users';
-    analyticsInspectUserId = user.id;
+    analyticsUserRequest = { id: user.id };
     if (managedUser) {
       managedUser = null;
       managedReturnTo = null;
@@ -435,7 +436,24 @@
     await switchTab('analytics', false);
   }
 
+  let pageRequest = 0;
+
   async function switchTab(tab: 'files' | 'analytics' | 'settings', push = true) {
+    const request = ++pageRequest;
+    try {
+      if (tab === 'analytics' && !AnalyticsComp) {
+        const mod = await import('./Analytics.svelte');
+        AnalyticsComp = mod.default;
+      }
+      if (tab === 'settings' && !SettingsComp) {
+        const mod = await import('./Settings.svelte');
+        SettingsComp = mod.default;
+      }
+    } catch (error) {
+      if (request === pageRequest) showToast(translateError(error), 'err');
+      return;
+    }
+    if (request !== pageRequest) return;
     if (tab !== 'files' && managedUser) {
       managedUser = null;
       managedReturnTo = null;
@@ -449,14 +467,6 @@
     }
     if (tab === 'files' && authenticated && multiUser.enabled && !managedUser) {
       loadSharedFolders();
-    }
-    if (tab === 'analytics' && !AnalyticsComp) {
-      const mod = await import('./Analytics.svelte');
-      AnalyticsComp = mod.default;
-    }
-    if (tab === 'settings' && !SettingsComp) {
-      const mod = await import('./Settings.svelte');
-      SettingsComp = mod.default;
     }
   }
 
@@ -633,9 +643,15 @@
     loadFiles();
   }
 
+  const fileScope = $derived(JSON.stringify([section, section === 'folders' ? currentFolderId : '', managedUser?.id]));
+  let loadedFileScope = $state('');
+  let animateFileReorder = $state(true);
+
   async function loadFiles() {
     if (listAbort) listAbort.abort();
-    listAbort = new AbortController();
+    const request = new AbortController();
+    listAbort = request;
+    const scope = fileScope;
     loadingFiles = true;
     try {
       const minB = minSizeMB ? Math.round(Number(minSizeMB) * 1024 * 1024) : 0;
@@ -660,13 +676,16 @@
           limit: section === 'recent' ? 30 : PAGE_SIZE,
           offset: pageOffset,
         },
-        listAbort.signal
+        request.signal
       );
+      if (request.signal.aborted) return;
       if (res.files.length === 0 && pageOffset > 0 && res.total > 0) {
         pageOffset = Math.floor((res.total - 1) / PAGE_SIZE) * PAGE_SIZE;
         await loadFiles();
         return;
       }
+      animateFileReorder = loadedFileScope === scope;
+      loadedFileScope = scope;
       files = res.files;
       total = res.total;
       // Prune selection & anchor to visible result set so hidden files are never accidentally targeted.
@@ -682,7 +701,7 @@
       if (e instanceof DOMException && e.name === 'AbortError') return;
       showToast(translateError(e, 'files.loadFailed'), 'err');
     } finally {
-      loadingFiles = false;
+      if (listAbort === request) loadingFiles = false;
     }
   }
 
@@ -862,8 +881,10 @@
       showToast(translateError(error), 'err');
       return;
     }
+    ++pageRequest;
     authenticated = false;
     currentUser = null;
+    analyticsUserRequest = undefined;
     sharedFolders = [];
     files = [];
     stats = null;
@@ -1519,7 +1540,7 @@
       <LanguageToggle />
       <ThemeToggle />
     </div>
-    <div class="w-full max-w-[340px] space-y-6">
+    <div class="w-full max-w-[340px] space-y-6 claudy-section-in">
       <div class="flex flex-col items-center gap-2 text-center">
         <div class="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-card text-foreground">
           <Logo size={20} />
@@ -1672,19 +1693,20 @@
     </header>
 
     <main class="flex-1 w-full mx-auto max-w-7xl space-y-4 sm:space-y-5 px-3 py-4 sm:px-6 sm:py-5">
-      {#if activeTab === 'analytics'}
+      <div hidden={activeTab !== 'analytics'} use:contentMotion={{ key: activeTab === 'analytics' ? 'analytics' : null }}>
         {#if AnalyticsComp}
           <AnalyticsComp
             {stats}
             {currentUser}
-            initialTab={analyticsInitialTab}
-            initialUserId={analyticsInspectUserId}
+            userRequest={analyticsUserRequest}
             onManageUserFiles={(u) => enterManagedMode(u, 'analytics')}
           />
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
         {/if}
-      {:else if activeTab === 'settings'}
+      </div>
+
+      <div hidden={activeTab !== 'settings'} use:contentMotion={{ key: activeTab === 'settings' ? 'settings' : null }}>
         {#if SettingsComp}
           <SettingsComp
             {currentUser}
@@ -1707,7 +1729,9 @@
         {:else}
           <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
         {/if}
-      {:else}
+      </div>
+
+      <div hidden={activeTab !== 'files'} class="space-y-4 sm:space-y-5">
         <!-- Storage Alert / OCI Lifecycle Warning -->
         {#if stats?.alert}
           <div
@@ -1753,44 +1777,43 @@
 
         <!-- Finder/Vercel-inspired File Manager Layout: Flat Left Tree + Main Content -->
         <div class="flex items-start gap-8 lg:gap-10">
-          {#if !sidebarCollapsed || mobileSidebarOpen}
-            <FileSidebar
-              bind:this={fileSidebar}
-              onOpenFolderMenu={() => (menuFileId = null)}
-              {section}
-              {currentFolderId}
-              {allFolders}
-              {sharedFolders}
-              {sharedChildrenMap}
-              {tags}
-              {selectedTagId}
-              {stats}
-              {currentUser}
-              multiUserEnabled={multiUser.enabled}
-              {trashEnabled}
-              expandedIds={expandedFolderIds}
-              {dragItem}
-              {dropTargetFolderId}
-              mobileOpen={mobileSidebarOpen}
-              {tagDotClass}
-              onToggleCollapse={toggleSidebar}
-              onCloseMobile={() => (mobileSidebarOpen = false)}
-              onSelectSection={(s) => switchSection(s)}
-              onSelectFolder={(id) => openFolder(id)}
-              onToggleExpand={toggleFolderExpand}
-              onSelectTag={selectSidebarTag}
-              onOpenTagManager={() => (tagManagerOpen = true)}
-              onCreateFolder={(parentId) => openNewFolderModal(parentId)}
-              onRenameFolder={(f) => { renameFolderTarget = f; renameFolderValue = f.name; }}
-              onShareFolder={(f) => openShareModal({ type: 'folder', id: f.id, name: f.name, visibility: f.visibility })}
-              onMoveFolder={(f) => { moveFolderTarget = f; moveTargetFolderId = f.parent_id || ''; }}
-              onDeleteFolder={(f) => removeFolder(f, false)}
-              onDragStartFolder={(id) => (dragItem = { kind: 'folder', id })}
-              onDragOverFolder={(id) => (dropTargetFolderId = id)}
-              onDragLeaveFolder={() => (dropTargetFolderId = null)}
-              onDropOnFolder={(id) => handleDropOnFolder(id)}
-            />
-          {/if}
+          <FileSidebar
+            bind:this={fileSidebar}
+            onOpenFolderMenu={() => (menuFileId = null)}
+            {section}
+            {currentFolderId}
+            {allFolders}
+            {sharedFolders}
+            {sharedChildrenMap}
+            {tags}
+            {selectedTagId}
+            {stats}
+            {currentUser}
+            multiUserEnabled={multiUser.enabled}
+            {trashEnabled}
+            expandedIds={expandedFolderIds}
+            {dragItem}
+            {dropTargetFolderId}
+            collapsed={sidebarCollapsed}
+            mobileOpen={mobileSidebarOpen}
+            {tagDotClass}
+            onToggleCollapse={toggleSidebar}
+            onCloseMobile={() => (mobileSidebarOpen = false)}
+            onSelectSection={(s) => switchSection(s)}
+            onSelectFolder={(id) => openFolder(id)}
+            onToggleExpand={toggleFolderExpand}
+            onSelectTag={selectSidebarTag}
+            onOpenTagManager={() => (tagManagerOpen = true)}
+            onCreateFolder={(parentId) => openNewFolderModal(parentId)}
+            onRenameFolder={(f) => { renameFolderTarget = f; renameFolderValue = f.name; }}
+            onShareFolder={(f) => openShareModal({ type: 'folder', id: f.id, name: f.name, visibility: f.visibility })}
+            onMoveFolder={(f) => { moveFolderTarget = f; moveTargetFolderId = f.parent_id || ''; }}
+            onDeleteFolder={(f) => removeFolder(f, false)}
+            onDragStartFolder={(id) => (dragItem = { kind: 'folder', id })}
+            onDragOverFolder={(id) => (dropTargetFolderId = id)}
+            onDragLeaveFolder={() => (dropTargetFolderId = null)}
+            onDropOnFolder={(id) => handleDropOnFolder(id)}
+          />
 
           <div class="min-w-0 flex-1 space-y-4">
             <!-- Workspace Header: Compact Heading + Contextual Task Actions -->
@@ -2008,7 +2031,7 @@
           </div>
 
           {#if showUploadOptions}
-            <div class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <div transition:slide={{ duration: 160 }} class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
               <label class="inline-flex items-center gap-1.5">
                 <span>{t('files.target')}</span>
                 <select
@@ -2230,7 +2253,7 @@
 
         <!-- Bulk Action Bar -->
         {#if selectedIds.size > 0}
-          <section class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
+          <section transition:fly={{ y: 10, duration: 160 }} class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
             <div class="flex items-center gap-2">
               <span class="font-medium font-mono">{tp('plural.selected', selectedIds.size)}</span>
               <button
@@ -2578,6 +2601,11 @@
         {/if}
         </section>
 
+        <div
+          class="space-y-4"
+          inert={loadingFiles && loadedFileScope !== '' && fileScope !== loadedFileScope}
+          use:contentMotion={{ key: activeTab === 'files' && loadedFileScope ? JSON.stringify([loadedFileScope, viewMode]) : null }}
+        >
         <!-- Gallery -->
         {#if loadingFiles && files.length === 0}
           <div class="flex justify-center py-16">
@@ -2628,6 +2656,7 @@
             {#each files as f (f.id)}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
+                animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 200 : 0 }}
                 data-context-menu-trigger
                 draggable={section !== 'trash'}
                 ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
@@ -2803,7 +2832,7 @@
             {/each}
           </section>
         {:else}
-          <section class="overflow-x-auto rounded-lg border border-border bg-card">
+          <section class="overflow-x-auto surface-panel">
             <table class="w-full text-left text-xs">
               <thead class="border-b border-border bg-muted/40 text-muted-foreground">
                 <tr>
@@ -2819,6 +2848,7 @@
               <tbody class="divide-y divide-border">
                 {#each files as f (f.id)}
                   <tr
+                    animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 200 : 0 }}
                     data-context-menu-trigger
                     oncontextmenu={(e) => openFileMenu(e, f.id)}
                     class={`transition-colors hover:bg-muted/30 ${selectedIds.has(f.id) ? 'bg-accent/50' : ''}`}
@@ -2905,8 +2935,9 @@
           </nav>
         {/if}
           </div>
+          </div>
         </div>
-      {/if}
+      </div>
     </main>
     <Footer />
 

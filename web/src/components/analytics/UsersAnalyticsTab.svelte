@@ -66,11 +66,10 @@
     }
   }
 
-  onMount(async () => {
-    await loadTable();
-    if (initialUserId) {
-      await inspectUser(initialUserId);
-    }
+  onMount(loadTable);
+
+  $effect(() => {
+    if (initialUserId) void inspectUser(initialUserId);
   });
 
   function toggleSort(col: typeof sortBy) {

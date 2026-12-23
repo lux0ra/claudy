@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fade, fly } from 'svelte/transition';
   import {
     Clock,
     File as FileIcon,
@@ -35,6 +36,7 @@
     expandedIds,
     dragItem = null,
     dropTargetFolderId = null,
+    collapsed = false,
     mobileOpen = false,
     tagDotClass,
     onToggleCollapse,
@@ -69,6 +71,7 @@
     expandedIds: Set<string>;
     dragItem?: { kind: 'file' | 'folder'; id: string } | null;
     dropTargetFolderId?: string | null;
+    collapsed?: boolean;
     mobileOpen?: boolean;
     tagDotClass: (color?: string) => string;
     onToggleCollapse?: () => void;
@@ -447,12 +450,17 @@
   </div>
 {/snippet}
 
-<!-- Desktop Sidebar: flat on page background, zero borders/shadows/fills -->
+<!-- Desktop Sidebar: flat on page background, smooth collapse/expand shell -->
 <aside
   aria-label={t('nav.toggleSidebar')}
-  class="hidden lg:block w-52 shrink-0 sticky top-[68px] h-[calc(100vh-5.5rem)]"
+  aria-hidden={collapsed || undefined}
+  inert={collapsed || undefined}
+  data-collapsed={collapsed ? '1' : undefined}
+  class="hidden lg:block shrink-0 sticky top-[68px] h-[calc(100vh-5.5rem)] sidebar-shell"
 >
-  {@render navBody()}
+  <div class="w-52 h-full">
+    {@render navBody()}
+  </div>
 </aside>
 
 <!-- Mobile Slide-over Drawer -->
@@ -460,11 +468,13 @@
   <div class="fixed inset-0 z-50 lg:hidden flex">
     <div
       role="presentation"
+      transition:fade={{ duration: 150 }}
       onclick={onCloseMobile}
       class="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
     ></div>
     <aside
       aria-label={t('nav.toggleSidebar')}
+      transition:fly={{ x: -280, duration: 220 }}
       class="relative z-10 flex h-full w-72 max-w-[86vw] flex-col bg-background px-4 py-5 shadow-xl"
     >
       <div class="mb-4 flex items-center justify-between px-1.5">
