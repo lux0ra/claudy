@@ -38,12 +38,12 @@
   }
 </script>
 
-<div class="space-y-4">
+<div class="space-y-5">
   <!-- Global Trash Policy -->
   {#if trashCfg}
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+    <section class="surface-panel p-5 space-y-3.5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 font-medium">
+        <div class="flex items-center gap-2 section-title">
           <Trash2 class="h-4 w-4 text-muted-foreground" />
           <span>{t('policies.trashTitle')}</span>
         </div>
@@ -111,8 +111,8 @@
 
   <!-- Global File Auto-Expiry & Upload Limits (configured on server) -->
   {#if stats}
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
-      <div class="flex items-center gap-2 font-medium">
+    <section class="surface-panel p-5 space-y-3.5 text-xs">
+      <div class="flex items-center gap-2 section-title">
         <Clock class="h-4 w-4 text-muted-foreground" />
         <span>{t('policies.expiryTitle')}</span>
       </div>

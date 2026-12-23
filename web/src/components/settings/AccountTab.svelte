@@ -124,14 +124,14 @@
   }
 </script>
 
-<div class="space-y-4">
+<div class="space-y-5">
   {#if currentUser}
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3">
+    <section class="surface-panel p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 text-xs">
+        <div class="flex items-center gap-2">
           <KeyRound class="h-4 w-4 text-muted-foreground" />
-          <span class="font-medium">{t('account.title')}</span>
-          <span class="font-mono text-muted-foreground">@{currentUser.username}</span>
+          <span class="section-title">{t('account.title')}</span>
+          <span class="font-mono text-xs text-muted-foreground">@{currentUser.username}</span>
           <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{currentUser.role}</span>
         </div>
         <button
@@ -200,9 +200,9 @@
   {/if}
 
   <!-- Personal Appearance Preferences (saved locally in browser) -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3.5 text-xs">
+  <section class="surface-panel p-5 space-y-4 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2 font-medium">
+      <div class="flex items-center gap-2 section-title">
         <Palette class="h-4 w-4 text-muted-foreground" />
         <span>{t('appearance.title')}</span>
       </div>
@@ -248,7 +248,7 @@
     </div>
 
     <!-- Theme Mode: System / Light / Dark -->
-    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="text-foreground">{t('theme.label')}</div>
       <div role="radiogroup" aria-label={t('theme.label')} class="inline-flex rounded-md border border-border bg-background p-0.5">
         {#each [
@@ -276,7 +276,7 @@
     </div>
 
     <!-- Dark Theme Surface: Default / OLED (enabled only while dark theme is active) -->
-    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class={isDarkActive ? 'text-foreground' : 'text-muted-foreground'}>{t('theme.darkPalette')}</div>
       <div role="radiogroup" aria-label={t('theme.darkPalette')} aria-disabled={!isDarkActive} class="inline-flex rounded-md border border-border bg-background p-0.5">
         {#each [
@@ -304,9 +304,9 @@
 
   <!-- Personal Trash Settings (bounded by global policy) -->
   {#if trashPref}
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+    <section class="surface-panel p-5 space-y-3.5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 font-medium">
+        <div class="flex items-center gap-2 section-title">
           <Trash2 class="h-4 w-4 text-muted-foreground" />
           <span>{t('account.trashTitle')}</span>
         </div>
@@ -359,10 +359,10 @@
   {/if}
 
   {#if onLogoutAll}
-    <section class="rounded-lg border border-destructive/30 bg-card p-4 text-xs">
+    <section class="surface-panel !border-destructive/30 p-5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="space-y-0.5">
-          <div class="flex items-center gap-1.5 font-medium text-foreground">
+          <div class="flex items-center gap-1.5 section-title">
             <ShieldAlert class="h-4 w-4 text-destructive" />
             <span>{t('account.sessionsTitle')}</span>
           </div>

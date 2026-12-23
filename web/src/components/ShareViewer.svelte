@@ -191,21 +191,21 @@
             </a>
           </div>
         {:else if f.kind === 'image'}
-          <div class="flex items-center justify-center overflow-hidden rounded-xl border border-border bg-card min-h-[240px] max-h-[76vh]">
+          <div class="flex items-center justify-center overflow-hidden surface-panel min-h-[240px] max-h-[76vh]">
             <img src={data.download_url} alt={f.original_name} class="max-h-[76vh] w-auto max-w-full object-contain" />
           </div>
         {:else if f.kind === 'video'}
-          <div class="flex items-center justify-center overflow-hidden rounded-xl border border-border bg-background min-h-[240px] max-h-[76vh]">
+          <div class="flex items-center justify-center overflow-hidden rounded-lg border border-border bg-background min-h-[240px] max-h-[76vh]">
             <!-- svelte-ignore a11y_media_has_caption -->
             <video src={data.download_url} controls playsinline preload="metadata" class="max-h-[76vh] w-full object-contain"></video>
           </div>
         {:else if f.kind === 'audio'}
-          <div class="flex flex-col items-center gap-4 rounded-xl border border-border bg-card p-8">
-            <p class="text-base font-semibold tracking-tight">{f.original_name}</p>
+          <div class="flex flex-col items-center gap-4 surface-panel p-8">
+            <p class="section-title text-base">{f.original_name}</p>
             <audio src={data.download_url} controls preload="metadata" class="w-full max-w-lg"></audio>
           </div>
         {:else if mdRendered}
-          <div class="rounded-xl border border-border bg-card px-5 py-6 sm:px-8 sm:py-7">
+          <div class="surface-panel px-5 py-6 sm:px-8 sm:py-7">
             <MarkdownPreview
               html={mdRendered.html}
               codeBlocks={mdRendered.codeBlocks}

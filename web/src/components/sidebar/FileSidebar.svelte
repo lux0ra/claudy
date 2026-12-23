@@ -193,8 +193,8 @@
         <button
           type="button"
           onclick={() => pickSection('all')}
-          class={`flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-[13px] transition-colors hover:bg-foreground/[0.03] cursor-pointer ${
-            section === 'all' && !selectedTagId ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+          class={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 lg:py-1.5 text-sm lg:text-[13px] transition-colors cursor-pointer ${
+            section === 'all' && !selectedTagId ? 'bg-foreground/[0.06] text-foreground font-medium' : 'text-muted-foreground hover:bg-foreground/[0.03] hover:text-foreground'
           }`}
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
@@ -209,8 +209,8 @@
         <button
           type="button"
           onclick={() => pickSection('favorites')}
-          class={`flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-[13px] transition-colors hover:bg-foreground/[0.03] cursor-pointer ${
-            section === 'favorites' ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+          class={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 lg:py-1.5 text-sm lg:text-[13px] transition-colors cursor-pointer ${
+            section === 'favorites' ? 'bg-foreground/[0.06] text-foreground font-medium' : 'text-muted-foreground hover:bg-foreground/[0.03] hover:text-foreground'
           }`}
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
@@ -225,8 +225,8 @@
         <button
           type="button"
           onclick={() => pickSection('recent')}
-          class={`flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-[13px] transition-colors hover:bg-foreground/[0.03] cursor-pointer ${
-            section === 'recent' ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+          class={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 lg:py-1.5 text-sm lg:text-[13px] transition-colors cursor-pointer ${
+            section === 'recent' ? 'bg-foreground/[0.06] text-foreground font-medium' : 'text-muted-foreground hover:bg-foreground/[0.03] hover:text-foreground'
           }`}
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">
@@ -238,8 +238,8 @@
         <button
           type="button"
           onclick={() => pickSection('trash')}
-          class={`flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 lg:py-1 text-sm lg:text-[13px] transition-colors hover:bg-foreground/[0.03] cursor-pointer ${
-            section === 'trash' ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
+          class={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 lg:py-1.5 text-sm lg:text-[13px] transition-colors cursor-pointer ${
+            section === 'trash' ? 'bg-foreground/[0.06] text-foreground font-medium' : 'text-muted-foreground hover:bg-foreground/[0.03] hover:text-foreground'
           }`}
         >
           <span class="flex items-center gap-2.5 lg:gap-2 min-w-0">

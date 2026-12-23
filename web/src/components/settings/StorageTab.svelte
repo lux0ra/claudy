@@ -155,9 +155,10 @@
 {#if !storageCfg}
   <div class="flex justify-center py-8"><div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
 {:else}
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+  <div class="space-y-5 text-xs">
+  <section class="surface-panel p-5 space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2 font-medium">
+      <div class="flex items-center gap-2 section-title">
         <HardDrive class="h-4 w-4 text-muted-foreground" />
         <span>{t('storage.modeTitle')}</span>
       </div>
@@ -257,11 +258,11 @@
       </div>
     {/if}
 
-    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted-foreground">
-      <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
+    <div class={`grid grid-cols-1 gap-3 text-muted-foreground ${storageCfg.mode !== 'local' ? 'sm:grid-cols-2' : ''}`}>
+      <div class="rounded-md px-3.5 py-2.5 space-y-1 inset-surface">
         <div class="flex items-center justify-between text-foreground font-medium">
-          <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5" /> {t('storage.localDisk')}</span>
-          <span class="font-mono">{tp('plural.file', storageCfg.usage.local_count)}</span>
+          <span class="inline-flex items-center gap-1.5"><HardDrive class="h-3.5 w-3.5 text-muted-foreground" /> {t('storage.localDisk')}</span>
+          <span class="font-mono text-xs">{tp('plural.file', storageCfg.usage.local_count)}</span>
         </div>
         <div class="font-mono text-[11px]">
           {formatBytes(storageCfg.usage.local_physical_bytes)} / {formatBytes(storageCfg.local_limit_bytes)} ({t('storage.osReserve', { size: formatBytes(storageCfg.min_free_disk) })})
@@ -269,15 +270,15 @@
       </div>
 
       {#if storageCfg.mode !== 'local'}
-        <div class="rounded-md border border-border bg-background px-3 py-2 space-y-1 inset-surface">
+        <div class="rounded-md px-3.5 py-2.5 space-y-1 inset-surface">
           <div class="flex items-center justify-between text-foreground font-medium">
             <span class="inline-flex items-center gap-1.5">
-              <Cloud class="h-3.5 w-3.5" />
+              <Cloud class="h-3.5 w-3.5 text-muted-foreground" />
               {storageCfg.object_provider === 's3'
                 ? `S3 (${(storageCfg.s3_provider_preset || 'custom').toUpperCase()})`
                 : t('storage.oracleCloud')}
             </span>
-            <span class="font-mono">{storageCfg.oci_connected ? tp('plural.file', storageCfg.usage.oci_count) : t('storage.notConnected')}</span>
+            <span class="font-mono text-xs">{storageCfg.oci_connected ? tp('plural.file', storageCfg.usage.oci_count) : t('storage.notConnected')}</span>
           </div>
           <div class="font-mono text-[11px] truncate">
             {#if storageCfg.object_provider === 's3'}
@@ -320,62 +321,62 @@
     {/if}
 
     <!-- Enhanced Storage Overview -->
-    <div class="border-t border-border pt-3 space-y-2">
-      <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('storage.overviewTitle')}</div>
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.logicalBytes')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.total_bytes)}</div>
+    <div class="space-y-3">
+      <div class="section-eyebrow">{t('storage.overviewTitle')}</div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-6 gap-y-4">
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.logicalBytes')}</div>
+          <div class="kpi-value text-lg text-foreground">{formatBytes(storageCfg.usage.total_bytes)}</div>
         </div>
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.physicalBytes')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.total_physical_bytes)}</div>
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.physicalBytes')}</div>
+          <div class="kpi-value text-lg text-foreground">{formatBytes(storageCfg.usage.total_physical_bytes)}</div>
         </div>
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.inFlightUploads')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.temp_upload_bytes || 0)}</div>
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.inFlightUploads')}</div>
+          <div class="kpi-value text-lg text-foreground">{formatBytes(storageCfg.usage.temp_upload_bytes || 0)}</div>
         </div>
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.freeSpace')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.local_free_bytes || 0)}</div>
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.freeSpace')}</div>
+          <div class="kpi-value text-lg text-foreground">{formatBytes(storageCfg.usage.local_free_bytes || 0)}</div>
         </div>
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.dedupSaved')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{formatBytes(storageCfg.usage.dedup_saved_bytes || 0)}</div>
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.dedupSaved')}</div>
+          <div class="kpi-value text-lg text-foreground">{formatBytes(storageCfg.usage.dedup_saved_bytes || 0)}</div>
         </div>
-        <div class="rounded-md border border-border bg-background px-2.5 py-2 inset-surface">
-          <div class="text-muted-foreground truncate">{t('storage.pendingDeletes')}</div>
-          <div class="font-mono font-medium text-foreground mt-0.5">{storageCfg.usage.pending_delete_count || 0} &middot; {formatBytes(storageCfg.usage.pending_delete_bytes || 0)}</div>
+        <div class="space-y-1">
+          <div class="text-[11px] text-muted-foreground truncate">{t('storage.pendingDeletes')}</div>
+          <div class="kpi-value text-lg text-foreground">{storageCfg.usage.pending_delete_count || 0} &middot; {formatBytes(storageCfg.usage.pending_delete_bytes || 0)}</div>
         </div>
       </div>
     </div>
   </section>
 
   <!-- Storage Rules -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs mt-3">
+  <section class="surface-panel p-5 space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <div class="font-medium">{t('storage.rulesTitle')}</div>
+        <div class="section-title">{t('storage.rulesTitle')}</div>
         <p class="text-[11px] text-muted-foreground mt-0.5">{t('storage.rulesDesc')}</p>
       </div>
       <button
         type="button"
         disabled={savingRules}
         onclick={saveRules}
-        class="h-7 rounded-md bg-foreground px-3 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
+        class="h-8 rounded-md bg-foreground px-3.5 text-xs font-medium text-background hover:opacity-90 disabled:opacity-40 cursor-pointer"
       >
         {t('storage.saveRules')}
       </button>
     </div>
 
-    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-3.5">
       {#each RULE_CATS as cat (cat.id)}
         <div>
           <label class="block text-[11px] text-muted-foreground mb-1 truncate" for={`rule-cat-${cat.id}`}>{t(cat.key)}</label>
           <select
             id={`rule-cat-${cat.id}`}
             bind:value={rulesDraft.categories[cat.id]}
-            class="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+            class="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs"
           >
             <option value="default">{t('storage.ruleDefault')}</option>
             <option value="local">{t('storage.ruleLocal')}</option>
@@ -385,7 +386,7 @@
       {/each}
     </div>
 
-    <div class="flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
+    <div class="flex flex-wrap items-end justify-between gap-4 pt-1">
       <div class="flex flex-wrap items-end gap-2">
         <div>
           <label class="block text-[11px] text-muted-foreground mb-1" for="rule-size-mb">{t('storage.sizeRuleLabel')}</label>
@@ -395,10 +396,10 @@
             min="0"
             step="1"
             bind:value={rulesDraft.size_threshold_mb}
-            class="h-8 w-28 rounded-md border border-border bg-background px-2 font-mono text-xs"
+            class="h-8.5 w-28 rounded-md border border-border bg-background px-2.5 font-mono text-xs"
           />
         </div>
-        <select bind:value={rulesDraft.size_target} class="h-8 rounded-md border border-border bg-background px-2 text-xs">
+        <select bind:value={rulesDraft.size_target} class="h-8.5 rounded-md border border-border bg-background px-2.5 text-xs">
           <option value="default">{t('storage.ruleDefault')}</option>
           <option value="local">{t('storage.ruleLocal')}</option>
           <option value="oci">{t('storage.ruleObject')}</option>
@@ -408,7 +409,7 @@
       <label class="inline-flex items-start gap-2 cursor-pointer max-w-sm">
         <input type="checkbox" bind:checked={rulesDraft.fallback_enabled} class="mt-0.5 accent-foreground" />
         <span>
-          <span class="block text-xs font-medium">{t('storage.fallbackLabel')}</span>
+          <span class="block text-xs font-medium text-foreground">{t('storage.fallbackLabel')}</span>
           <span class="block text-[11px] text-muted-foreground">{t('storage.fallbackDesc')}</span>
         </span>
       </label>
@@ -416,7 +417,7 @@
   </section>
 
   <!-- Admin Orphaned Objects -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs mt-3">
+  <section class="surface-panel p-5 space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
         <div class="font-medium">{t('storage.orphansTitle')}</div>
@@ -475,4 +476,5 @@
       {/if}
     {/if}
   </section>
+  </div>
 {/if}

@@ -177,161 +177,166 @@
         <button type="button" onclick={() => load(range)} class="h-7 rounded-md border border-destructive/40 bg-card px-2.5 text-foreground hover:bg-accent cursor-pointer">{t('common.retry')}</button>
       </div>
     {/if}
-    <!-- 1. System Resources vs Claudy Process (strictly separated metrics) -->
-    {#if sys}
-      <div class="grid gap-3 lg:grid-cols-2">
-        <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('analytics.hostSystem')}</div>
-          <div class="grid grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <div class="flex items-center gap-1.5 text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><Cpu class="h-3.5 w-3.5" /> {t('analytics.cpu')}</span>
-                <span class="font-mono text-[11px]">{sys.cpu_cores} vCPU</span>
-              </div>
-              {#if sys.cpu_available}
-                <div class="font-mono text-sm font-semibold">{sys.cpu_percent.toFixed(1)}%</div>
-                <div class="h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div class="h-full bg-foreground" style={`width: ${Math.min(100, sys.cpu_percent)}%`}></div>
-                </div>
-              {:else}
-                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
-                <div class="text-[10px] text-muted-foreground">{t('analytics.cpuNoProc')}</div>
-              {/if}
-            </div>
-
-            <div class="space-y-1">
-              <div class="flex items-center gap-1.5 text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5"><MemoryStick class="h-3.5 w-3.5" /> {t('analytics.systemRam')}</span>
-                {#if sys.mem_available}
-                  <span class="font-mono text-[11px]">{sys.mem_percent.toFixed(0)}%</span>
-                {/if}
-              </div>
-              {#if sys.mem_available}
-                <div class="font-mono text-sm font-semibold">
-                  {formatBytes(sys.mem_used_bytes)} <span class="text-[11px] font-normal text-muted-foreground">/ {formatBytes(sys.mem_total_bytes)}</span>
-                </div>
-                <div class="h-1 w-full overflow-hidden rounded-full bg-muted">
-                  <div class="h-full bg-foreground" style={`width: ${Math.min(100, sys.mem_percent)}%`}></div>
-                </div>
-              {:else}
-                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
-                <div class="text-[10px] text-muted-foreground">{t('analytics.ramNoProc')}</div>
-              {/if}
-            </div>
-          </div>
-        </section>
-
-        <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('analytics.claudyProcess')}</div>
-          <div class="grid grid-cols-3 gap-3">
-            <div class="space-y-1">
-              <div class="text-[11px] text-muted-foreground">{t('analytics.processRss')}</div>
-              {#if sys.process_rss_available}
-                <div class="font-mono text-sm font-semibold">{formatBytes(sys.process_rss_bytes ?? 0)}</div>
-              {:else}
-                <div class="font-mono text-sm text-muted-foreground">{t('common.unavailable')}</div>
-              {/if}
-              <div class="text-[10px] text-muted-foreground">{t('analytics.residentMemory')}</div>
-            </div>
-            <div class="space-y-1">
-              <div class="text-[11px] text-muted-foreground">{t('analytics.goHeap')}</div>
-              <div class="font-mono text-sm font-semibold">{formatBytes(sys.go_alloc_bytes)}</div>
-              <div class="text-[10px] text-muted-foreground">{t('analytics.liveGoObjects')}</div>
-            </div>
-            <div class="space-y-1">
-              <div class="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Clock class="h-3 w-3" /> {t('analytics.uptime')}</div>
-              <div class="font-mono text-sm font-semibold">{formatUptime(sys.uptime_seconds)}</div>
-              <div class="text-[10px] text-muted-foreground">{t('analytics.sinceStart')}</div>
-            </div>
-          </div>
-        </section>
-      </div>
-    {/if}
-
-    <!-- 2. Physical Storage -->
+    <!-- 1. Physical Storage Hero Strip -->
     {#if storage}
-      <section class="rounded-lg border border-border bg-card p-4">
-        <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:flex lg:justify-between">
-        <div class="min-w-0 lg:w-[22%]">
-          <div class="flex items-center gap-2 text-muted-foreground">
-            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><HardDrive class="h-3.5 w-3.5 shrink-0" /> {t('analytics.localSsdPhysical')}</span>
-            <span class="shrink-0 font-mono">{storage.local_count}</span>
+      <section class="surface-panel p-5">
+        <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-muted-foreground">
+              <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><HardDrive class="h-3.5 w-3.5 shrink-0" /> {t('analytics.localSsdPhysical')}</span>
+              <span class="shrink-0 font-mono text-[11px]">{storage.local_count}</span>
+            </div>
+            <div class="kpi-value text-2xl text-foreground">
+              {formatBytes(storage.local_physical_bytes)}
+            </div>
+            <div class="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+              <span>/ {formatBytes(storage.local_limit_bytes)}</span>
+              <span>{localPct}%</span>
+            </div>
+            <div class="h-1 w-full overflow-hidden rounded-full bg-muted">
+              <div class="h-full rounded-full bg-foreground transition-all" style={`width: ${localPct}%`}></div>
+            </div>
           </div>
-          <div class="mt-1 font-mono text-sm font-semibold">
-            {formatBytes(storage.local_physical_bytes)}
-            <span class="text-[11px] font-normal text-muted-foreground"> / {formatBytes(storage.local_limit_bytes)}</span>
-          </div>
-          <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
-            <div class="h-full bg-foreground" style={`width: ${localPct}%`}></div>
-          </div>
-        </div>
 
-        <div class="min-w-0 lg:w-[22%]">
-          <div class="flex items-center gap-2 text-muted-foreground">
-            <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><Cloud class="h-3.5 w-3.5 shrink-0" /> {t('analytics.objectStorage')}</span>
-            <span class="shrink-0 font-mono">{storage.oci_count}</span>
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-muted-foreground">
+              <span class="inline-flex min-w-0 items-center gap-1.5 truncate"><Cloud class="h-3.5 w-3.5 shrink-0" /> {t('analytics.objectStorage')}</span>
+              <span class="shrink-0 font-mono text-[11px]">{storage.oci_count}</span>
+            </div>
+            <div class="kpi-value text-2xl text-foreground">{formatBytes(storage.oci_physical_bytes)}</div>
+            <div class="text-[11px] text-muted-foreground">{storage.oci_enabled ? t('analytics.cloudConnected') : t('analytics.localOnly')}</div>
           </div>
-          <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.oci_physical_bytes)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">{storage.oci_enabled ? t('analytics.cloudConnected') : t('analytics.localOnly')}</div>
-        </div>
 
-        <div class="min-w-0 lg:w-[22%]">
-          <div class="text-muted-foreground">{t('analytics.totalPhysical')}</div>
-          <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.total_physical_bytes)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">{t('analytics.logicalDeduped', { size: formatBytes(storage.total_bytes) })}</div>
-        </div>
+          <div class="min-w-0 space-y-1.5">
+            <div class="text-muted-foreground">{t('analytics.totalPhysical')}</div>
+            <div class="kpi-value text-2xl text-foreground">{formatBytes(storage.total_physical_bytes)}</div>
+            <div class="text-[11px] text-muted-foreground">{t('analytics.logicalDeduped', { size: formatBytes(storage.total_bytes) })}</div>
+          </div>
 
-        <div class="min-w-0 lg:w-[22%]">
-          <div class="text-muted-foreground">{t('analytics.trashAndPinned')}</div>
-          <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(storage.trash_bytes ?? 0)}</div>
-          <div class="mt-1 text-[11px] text-muted-foreground">{t('analytics.trashPinnedMeta', { trash: storage.trash_count ?? 0, pinned: storage.pinned_count })}</div>
-        </div>
+          <div class="min-w-0 space-y-1.5">
+            <div class="text-muted-foreground">{t('analytics.trashAndPinned')}</div>
+            <div class="kpi-value text-2xl text-foreground">{formatBytes(storage.trash_bytes ?? 0)}</div>
+            <div class="text-[11px] text-muted-foreground">{t('analytics.trashPinnedMeta', { trash: storage.trash_count ?? 0, pinned: storage.pinned_count })}</div>
+          </div>
         </div>
       </section>
     {/if}
 
+    <!-- 2. System Resources vs Claudy Process (strictly separated metrics) -->
+    {#if sys}
+      <div class="grid gap-4 lg:grid-cols-2">
+        <section class="surface-panel p-5 space-y-4">
+          <div class="section-eyebrow">{t('analytics.hostSystem')}</div>
+          <div class="grid grid-cols-2 gap-5">
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5 text-muted-foreground">
+                <Cpu class="h-3.5 w-3.5 shrink-0" />
+                <span>{t('analytics.cpu')}</span>
+                <span class="font-mono text-[11px] text-muted-foreground/80">{sys.cpu_cores} vCPU</span>
+              </div>
+              {#if sys.cpu_available}
+                <div class="kpi-value text-xl text-foreground">{sys.cpu_percent.toFixed(1)}%</div>
+                <div class="h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div class="h-full rounded-full bg-foreground" style={`width: ${Math.min(100, sys.cpu_percent)}%`}></div>
+                </div>
+              {:else}
+                <div class="text-sm font-medium text-muted-foreground">{t('common.unavailable')}</div>
+                <div class="text-[11px] text-muted-foreground/80">{t('analytics.cpuNoProc')}</div>
+              {/if}
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5 text-muted-foreground">
+                <MemoryStick class="h-3.5 w-3.5 shrink-0" />
+                <span>{t('analytics.systemRam')}</span>
+                {#if sys.mem_available}
+                  <span class="font-mono text-[11px] text-muted-foreground/80">{sys.mem_percent.toFixed(0)}%</span>
+                {/if}
+              </div>
+              {#if sys.mem_available}
+                <div class="kpi-value text-xl text-foreground">
+                  {formatBytes(sys.mem_used_bytes)} <span class="text-xs font-normal text-muted-foreground">/ {formatBytes(sys.mem_total_bytes)}</span>
+                </div>
+                <div class="h-1 w-full overflow-hidden rounded-full bg-muted">
+                  <div class="h-full rounded-full bg-foreground" style={`width: ${Math.min(100, sys.mem_percent)}%`}></div>
+                </div>
+              {:else}
+                <div class="text-sm font-medium text-muted-foreground">{t('common.unavailable')}</div>
+                <div class="text-[11px] text-muted-foreground/80">{t('analytics.ramNoProc')}</div>
+              {/if}
+            </div>
+          </div>
+        </section>
+
+        <section class="surface-panel p-5 space-y-4">
+          <div class="section-eyebrow">{t('analytics.claudyProcess')}</div>
+          <div class="grid grid-cols-3 gap-4">
+            <div class="space-y-1.5">
+              <div class="text-muted-foreground">{t('analytics.processRss')}</div>
+              {#if sys.process_rss_available}
+                <div class="kpi-value text-xl text-foreground">{formatBytes(sys.process_rss_bytes ?? 0)}</div>
+              {:else}
+                <div class="text-sm font-medium text-muted-foreground">{t('common.unavailable')}</div>
+              {/if}
+              <div class="text-[11px] text-muted-foreground/80">{t('analytics.residentMemory')}</div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-muted-foreground">{t('analytics.goHeap')}</div>
+              <div class="kpi-value text-xl text-foreground">{formatBytes(sys.go_alloc_bytes)}</div>
+              <div class="text-[11px] text-muted-foreground/80">{t('analytics.liveGoObjects')}</div>
+            </div>
+            <div class="space-y-1.5">
+              <div class="inline-flex items-center gap-1.5 text-muted-foreground"><Clock class="h-3.5 w-3.5 shrink-0" /> {t('analytics.uptime')}</div>
+              <div class="kpi-value text-xl text-foreground">{formatUptime(sys.uptime_seconds)}</div>
+              <div class="text-[11px] text-muted-foreground/80">{t('analytics.sinceStart')}</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    {/if}
+
     <!-- 3. Observed Traffic Summary + Rebuilt Bandwidth Chart -->
-    <section class="rounded-lg border border-border bg-card p-4 space-y-6">
-      <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:flex lg:justify-between">
-      <div class="min-w-0 lg:w-[22%]">
-        <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">{t('analytics.trafficIn', { range: loadedRangeLabel })}</span>
-          <ArrowDownToLine class="h-3.5 w-3.5 shrink-0" />
+    <section class="surface-panel p-5 space-y-6">
+      <div class="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
+        <div class="min-w-0 space-y-1.5">
+          <div class="inline-flex items-center gap-1.5 text-muted-foreground">
+            <ArrowDownToLine class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{t('analytics.trafficIn', { range: loadedRangeLabel })}</span>
+          </div>
+          <div class="kpi-value text-xl text-foreground">{formatBytes(totals.inBytes)}</div>
+          <div class="font-mono text-[11px] text-muted-foreground">{tp('plural.upload', totals.uploads)}</div>
         </div>
-        <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.inBytes)}</div>
-        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{tp('plural.upload', totals.uploads)}</div>
-      </div>
 
-      <div class="min-w-0 lg:w-[22%]">
-        <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">{t('analytics.trafficOut', { range: loadedRangeLabel })}</span>
-          <ArrowUpFromLine class="h-3.5 w-3.5 shrink-0" />
+        <div class="min-w-0 space-y-1.5">
+          <div class="inline-flex items-center gap-1.5 text-muted-foreground">
+            <ArrowUpFromLine class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{t('analytics.trafficOut', { range: loadedRangeLabel })}</span>
+          </div>
+          <div class="kpi-value text-xl text-foreground">{formatBytes(totals.outBytes)}</div>
+          <div class="font-mono text-[11px] text-muted-foreground">{t('analytics.trafficOutMeta', { downloads: totals.downloads, views: totals.views })}</div>
         </div>
-        <div class="mt-1 font-mono text-sm font-semibold">{formatBytes(totals.outBytes)}</div>
-        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">{t('analytics.trafficOutMeta', { downloads: totals.downloads, views: totals.views })}</div>
-      </div>
 
-      <div class="min-w-0 lg:w-[22%]">
-        <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">{t('analytics.apiErrors', { range: loadedRangeLabel })}</span>
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+        <div class="min-w-0 space-y-1.5">
+          <div class="inline-flex items-center gap-1.5 text-muted-foreground">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{t('analytics.apiErrors', { range: loadedRangeLabel })}</span>
+          </div>
+          <div class="kpi-value text-xl text-foreground">{totals.errors}</div>
+          <div class="text-[11px] text-muted-foreground">{t('analytics.apiErrorsMeta')}</div>
         </div>
-        <div class="mt-1 font-mono text-sm font-semibold">{totals.errors}</div>
-        <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.apiErrorsMeta')}</div>
-      </div>
 
-      <div class="min-w-0 lg:w-[22%]">
-        <div class="flex items-center gap-2 text-muted-foreground">
-          <span class="min-w-0 truncate">{t('analytics.dataPoints')}</span>
-          <Activity class="h-3.5 w-3.5 shrink-0" />
+        <div class="min-w-0 space-y-1.5">
+          <div class="inline-flex items-center gap-1.5 text-muted-foreground">
+            <Activity class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{t('analytics.dataPoints')}</span>
+          </div>
+          <div class="kpi-value text-xl text-foreground">{series.length}</div>
+          <div class="text-[11px] text-muted-foreground">{t('analytics.hourlyBuckets')}</div>
         </div>
-        <div class="mt-1 font-mono text-sm font-semibold">{series.length}</div>
-        <div class="mt-0.5 text-[11px] text-muted-foreground">{t('analytics.hourlyBuckets')}</div>
-      </div>
       </div>
       <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="font-medium">{t('analytics.bandwidth', { range: loadedRangeLabel })}</div>
+        <div class="section-title">{t('analytics.bandwidth', { range: loadedRangeLabel })}</div>
         <div class="flex items-center gap-4 text-[11px] text-muted-foreground">
           <span class="inline-flex items-center gap-1.5">
             <span class="h-2 w-2 rounded-full bg-foreground"></span> {t('analytics.legendOut')}
@@ -425,8 +430,8 @@
 
     <!-- Global Top Files -->
     {#if data && data.top.length > 0}
-      <section class="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div class="font-medium">{t('analytics.topFilesServer')}</div>
+      <section class="surface-panel p-5 space-y-3">
+        <div class="section-title">{t('analytics.topFilesServer')}</div>
         <div class="divide-y divide-border rounded-md border border-border inset-surface">
           {#each data.top as f (f.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">

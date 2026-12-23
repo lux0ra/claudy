@@ -124,9 +124,9 @@
   {@const isInstalling = installingUpdate || INSTALL_UPDATE_STATES.has(updateStatus.state)}
   {@const isBusy = isChecking || isInstalling}
   {@const canInstall = updateStatus.update_available && updateStatus.supported && updateStatus.helper_ready && updateStatus.signing_key_configured && !isBusy}
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+  <section class="surface-panel p-5 space-y-4 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2 font-medium">
+      <div class="flex items-center gap-2 section-title">
         <RefreshCw class={`h-4 w-4 text-muted-foreground ${isBusy ? 'animate-spin' : ''}`} />
         <span>{t('updates.title')}</span>
       </div>

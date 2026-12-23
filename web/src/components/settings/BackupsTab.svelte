@@ -38,9 +38,9 @@
   }
 </script>
 
-<section class="rounded-lg border border-border bg-card p-4 space-y-3">
+<section class="surface-panel p-5 space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="flex items-center gap-2 text-xs font-medium">
+    <div class="flex items-center gap-2 section-title">
       <Database class="h-4 w-4 text-muted-foreground" />
       <span>{t('backups.title')}</span>
     </div>

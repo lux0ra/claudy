@@ -113,45 +113,47 @@
     {/if}
 
     {#if summary}
-      <section class="grid grid-cols-2 gap-2.5 lg:grid-cols-6">
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="text-[11px] text-muted-foreground">{t('analytics.totalAccounts')}</div>
-          <div class="mt-1 font-mono text-base font-semibold">{summary.total_accounts}</div>
-        </div>
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="text-[11px] text-muted-foreground">{t('analytics.enabledDisabled')}</div>
-          <div class="mt-1 font-mono text-base font-semibold">
-            {summary.enabled_accounts} <span class="text-xs font-normal text-muted-foreground">/ {summary.disabled_accounts}</span>
+      <section class="surface-panel p-5">
+        <div class="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
+          <div class="space-y-1">
+            <div class="text-[11px] text-muted-foreground">{t('analytics.totalAccounts')}</div>
+            <div class="kpi-value text-xl text-foreground">{summary.total_accounts}</div>
           </div>
-        </div>
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="text-[11px] text-muted-foreground">{t('analytics.totalUserFiles')}</div>
-          <div class="mt-1 font-mono text-base font-semibold">{summary.total_user_files}</div>
-        </div>
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="text-[11px] text-muted-foreground">{t('analytics.logicalStorage')}</div>
-          <div class="mt-1 font-mono text-base font-semibold">{formatBytes(summary.total_logical_bytes)}</div>
-          {#if (summary.total_reserved_bytes ?? 0) > 0}
-            <div class="mt-0.5 font-mono text-[10px] text-muted-foreground">{t('analytics.reservedMeta', { size: formatBytes(summary.total_reserved_bytes ?? 0) })}</div>
-          {/if}
-        </div>
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="text-[11px] text-muted-foreground">{t('analytics.limitedQuota')}</div>
-          <div class="mt-1 font-mono text-base font-semibold">{summary.limited_quota_count}</div>
-        </div>
-        <div class="rounded-lg border border-border bg-card p-3">
-          <div class="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{t('analytics.nearQuota')}</span>
-            {#if summary.near_quota_count > 0}<AlertTriangle class="h-3.5 w-3.5 text-amber-500" />{/if}
+          <div class="space-y-1">
+            <div class="text-[11px] text-muted-foreground">{t('analytics.enabledDisabled')}</div>
+            <div class="kpi-value text-xl text-foreground">
+              {summary.enabled_accounts} <span class="text-xs font-normal text-muted-foreground">/ {summary.disabled_accounts}</span>
+            </div>
           </div>
-          <div class="mt-1 font-mono text-base font-semibold">{summary.near_quota_count}</div>
+          <div class="space-y-1">
+            <div class="text-[11px] text-muted-foreground">{t('analytics.totalUserFiles')}</div>
+            <div class="kpi-value text-xl text-foreground">{summary.total_user_files}</div>
+          </div>
+          <div class="space-y-1">
+            <div class="text-[11px] text-muted-foreground">{t('analytics.logicalStorage')}</div>
+            <div class="kpi-value text-xl text-foreground">{formatBytes(summary.total_logical_bytes)}</div>
+            {#if (summary.total_reserved_bytes ?? 0) > 0}
+              <div class="font-mono text-[10px] text-muted-foreground">{t('analytics.reservedMeta', { size: formatBytes(summary.total_reserved_bytes ?? 0) })}</div>
+            {/if}
+          </div>
+          <div class="space-y-1">
+            <div class="text-[11px] text-muted-foreground">{t('analytics.limitedQuota')}</div>
+            <div class="kpi-value text-xl text-foreground">{summary.limited_quota_count}</div>
+          </div>
+          <div class="space-y-1">
+            <div class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              {#if summary.near_quota_count > 0}<AlertTriangle class="h-3.5 w-3.5 text-amber-500" />{/if}
+              <span>{t('analytics.nearQuota')}</span>
+            </div>
+            <div class="kpi-value text-xl text-foreground">{summary.near_quota_count}</div>
+          </div>
         </div>
       </section>
     {/if}
 
-    <section class="rounded-lg border border-border bg-card p-4 space-y-3">
+    <section class="surface-panel p-5 space-y-3.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 font-medium">
+        <div class="flex items-center gap-2 section-title">
           <Users class="h-4 w-4 text-muted-foreground" />
           <span>{t('analytics.accountsBreakdown', { count: total })}</span>
         </div>

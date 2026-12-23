@@ -301,9 +301,9 @@
     {#if loading}
       <div class="my-auto h-7 w-7 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
     {:else if error || !file}
-      <div class="my-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-card p-8 text-center">
+      <div class="my-auto flex max-w-sm flex-col items-center gap-3 px-4 py-12 text-center">
         <FileWarning class="h-8 w-8 text-muted-foreground" />
-        <h1 class="text-base font-medium">{t('viewer.fileNotFound')}</h1>
+        <h1 class="section-title text-base">{t('viewer.fileNotFound')}</h1>
         <p class="text-xs text-muted-foreground">
           {error || t('viewer.fileNotFoundDesc')}
         </p>
@@ -690,72 +690,71 @@
           </div>
         {/if}
 
-        <!-- Rich Metadata Summary (only when extended metadata is present) -->
-        {#if file.media_format || file.video_codec || file.audio_codec || file.fps || file.bitrate || file.sample_rate || file.archive_entries || file.sha256}
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border bg-card px-4 py-2.5 text-[11px] text-muted-foreground">
-            <span class="font-medium text-foreground">{t('viewer.metadata')}</span>
-            {#if file.media_format}<span>{t('viewer.format')}: <span class="font-mono text-foreground uppercase">{file.media_format}</span></span>{/if}
-            {#if file.width && file.height}<span>{t('viewer.resolution')}: <span class="font-mono text-foreground">{file.width}&times;{file.height}</span></span>{/if}
-            {#if file.duration_ms}<span>{t('viewer.duration')}: <span class="font-mono text-foreground">{formatDuration(file.duration_ms)}</span></span>{/if}
-            {#if file.fps}<span>{t('viewer.fps')}: <span class="font-mono text-foreground">{file.fps}</span></span>{/if}
-            {#if file.video_codec}<span>{t('viewer.videoCodec')}: <span class="font-mono text-foreground uppercase">{file.video_codec}</span></span>{/if}
-            {#if file.audio_codec}<span>{t('viewer.audioCodec')}: <span class="font-mono text-foreground uppercase">{file.audio_codec}</span></span>{/if}
-            {#if file.bitrate}<span>{t('viewer.bitrate')}: <span class="font-mono text-foreground">{formatBitrate(file.bitrate)}</span></span>{/if}
-            {#if file.sample_rate}<span>{t('viewer.sampleRate')}: <span class="font-mono text-foreground">{formatSampleRate(file.sample_rate)}</span></span>{/if}
-            {#if file.archive_entries}<span>{t('viewer.archiveEntries', { count: file.archive_entries })}</span>{/if}
-            {#if file.sha256}<span class="truncate max-w-[14rem]" title={file.sha256}>{t('viewer.sha256')}: <span class="font-mono text-foreground">{file.sha256.slice(0, 16)}&hellip;</span></span>{/if}
-          </div>
-        {/if}
-
-        <!-- Metadata footer -->
-        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            <span class="font-mono text-foreground">{formatBytes(file.size)}</span>
-            {#if file.width && file.height}
-              <span class="font-mono">{file.width}&times;{file.height}</span>
-            {/if}
-            {#if file.duration_ms}
-              <span class="font-mono">{formatDuration(file.duration_ms)}</span>
-            {/if}
-            <span>{formatDate(file.uploaded_at)}</span>
-            <span class="font-mono">{file.mime_type}</span>
-            <span class="inline-flex items-center gap-1">
-              {#if file.storage_type === 'local'}
-                <HardDrive class="h-3.5 w-3.5" /> SSD
-              {:else}
-                <Cloud class="h-3.5 w-3.5" /> OCI
+        <!-- Unified Metadata Strip (keeps focus on file content) -->
+        <div class="surface-panel px-4 py-3.5 space-y-2.5 text-xs text-muted-foreground">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span class="font-mono font-medium text-foreground">{formatBytes(file.size)}</span>
+              {#if file.width && file.height}
+                <span class="font-mono">{file.width}&times;{file.height}</span>
               {/if}
-            </span>
-            <span class="inline-flex items-center gap-1">
-              <Clock class="h-3.5 w-3.5" />
-              {formatRetention(file.expires_at, file.pinned)}
-            </span>
+              {#if file.duration_ms}
+                <span class="font-mono">{formatDuration(file.duration_ms)}</span>
+              {/if}
+              <span>{formatDate(file.uploaded_at)}</span>
+              <span class="font-mono">{file.mime_type}</span>
+              <span class="inline-flex items-center gap-1">
+                {#if file.storage_type === 'local'}
+                  <HardDrive class="h-3.5 w-3.5" /> SSD
+                {:else}
+                  <Cloud class="h-3.5 w-3.5" /> OCI
+                {/if}
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <Clock class="h-3.5 w-3.5" />
+                {formatRetention(file.expires_at, file.pinned)}
+              </span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                onclick={() => copyLink('raw')}
+                class="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent cursor-pointer"
+              >
+                {#if copiedRaw}
+                  <Check class="h-3 w-3 text-emerald-500" />
+                  <span>{t('viewer.directUrlCopied')}</span>
+                {:else}
+                  <Copy class="h-3 w-3 text-muted-foreground" />
+                  <span>{t('viewer.copyDirectUrl')}</span>
+                {/if}
+              </button>
+              <a
+                href={file.raw_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                <span>{t('viewer.raw')}</span>
+                <ExternalLink class="h-3 w-3 text-muted-foreground" />
+              </a>
+            </div>
           </div>
 
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              onclick={() => copyLink('raw')}
-              class="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent cursor-pointer"
-            >
-              {#if copiedRaw}
-                <Check class="h-3 w-3 text-emerald-500" />
-                <span>{t('viewer.directUrlCopied')}</span>
-              {:else}
-                <Copy class="h-3 w-3 text-muted-foreground" />
-                <span>{t('viewer.copyDirectUrl')}</span>
-              {/if}
-            </button>
-            <a
-              href={file.raw_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent"
-            >
-              <span>{t('viewer.raw')}</span>
-              <ExternalLink class="h-3 w-3 text-muted-foreground" />
-            </a>
-          </div>
+          {#if file.media_format || file.video_codec || file.audio_codec || file.fps || file.bitrate || file.sample_rate || file.archive_entries || file.sha256}
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+              <span class="font-medium text-foreground">{t('viewer.metadata')}</span>
+              {#if file.media_format}<span>{t('viewer.format')}: <span class="font-mono text-foreground uppercase">{file.media_format}</span></span>{/if}
+              {#if file.fps}<span>{t('viewer.fps')}: <span class="font-mono text-foreground">{file.fps}</span></span>{/if}
+              {#if file.video_codec}<span>{t('viewer.videoCodec')}: <span class="font-mono text-foreground uppercase">{file.video_codec}</span></span>{/if}
+              {#if file.audio_codec}<span>{t('viewer.audioCodec')}: <span class="font-mono text-foreground uppercase">{file.audio_codec}</span></span>{/if}
+              {#if file.bitrate}<span>{t('viewer.bitrate')}: <span class="font-mono text-foreground">{formatBitrate(file.bitrate)}</span></span>{/if}
+              {#if file.sample_rate}<span>{t('viewer.sampleRate')}: <span class="font-mono text-foreground">{formatSampleRate(file.sample_rate)}</span></span>{/if}
+              {#if file.archive_entries}<span>{t('viewer.archiveEntries', { count: file.archive_entries })}</span>{/if}
+              {#if file.sha256}<span class="truncate max-w-[14rem]" title={file.sha256}>{t('viewer.sha256')}: <span class="font-mono text-foreground">{file.sha256.slice(0, 16)}&hellip;</span></span>{/if}
+            </div>
+          {/if}
         </div>
       </div>
     {/if}

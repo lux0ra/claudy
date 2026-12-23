@@ -82,10 +82,10 @@
   }
 </script>
 
-<div class="space-y-4">
-  <section class="rounded-lg border border-border bg-card p-4 space-y-4">
+<div class="space-y-5">
+  <section class="surface-panel p-5 space-y-4">
     <div class="space-y-1">
-      <div class="flex items-center gap-2 text-xs font-medium">
+      <div class="flex items-center gap-2 section-title">
         <KeyRound class="h-4 w-4 text-muted-foreground" />
         <span>{t('tokens.title')}</span>
       </div>
@@ -164,9 +164,9 @@
   </section>
 
   <!-- Quick Upload Endpoint & Integration Instructions -->
-  <section class="rounded-lg border border-border bg-card p-4 space-y-3 text-xs">
+  <section class="surface-panel p-5 space-y-3.5 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="font-medium">{t('tokens.endpointTitle')}</h2>
+      <h2 class="section-title">{t('tokens.endpointTitle')}</h2>
       <button
         type="button"
         onclick={copyEndpoint}

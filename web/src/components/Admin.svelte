@@ -1519,77 +1519,79 @@
       <LanguageToggle />
       <ThemeToggle />
     </div>
-    <div class="w-full max-w-xs rounded-xl border border-border bg-card p-6 shadow-xs">
-      <div class="mb-5 flex items-center gap-2.5">
-        <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted text-foreground">
-          <Logo size={18} />
+    <div class="w-full max-w-[340px] space-y-6">
+      <div class="flex flex-col items-center gap-2 text-center">
+        <div class="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-card text-foreground">
+          <Logo size={20} />
         </div>
-        <div>
-          <h1 class="text-sm font-semibold tracking-tight">Claudy</h1>
+        <div class="space-y-0.5">
+          <h1 class="page-title text-xl text-foreground">Claudy</h1>
           <p class="text-xs text-muted-foreground">{t('brand.subtitle')}</p>
         </div>
       </div>
 
-      {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
-        <div class="mb-3 grid grid-cols-2 rounded-md border border-border bg-background p-0.5 text-xs">
-          <button
-            type="button"
-            onclick={() => { authMode = 'login'; loginError = ''; }}
-            class={`rounded py-1 font-medium cursor-pointer ${authMode === 'login' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
-          >
-            {t('auth.signIn')}
-          </button>
-          <button
-            type="button"
-            onclick={() => { authMode = 'register'; loginError = ''; }}
-            class={`rounded py-1 font-medium cursor-pointer ${authMode === 'register' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
-          >
-            {t('auth.switchToRegister')}
-          </button>
-        </div>
-      {/if}
+      <div class="surface-panel p-5 sm:p-6">
+        {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
+          <div class="mb-4 grid grid-cols-2 rounded-md border border-border bg-background p-0.5 text-xs">
+            <button
+              type="button"
+              onclick={() => { authMode = 'login'; loginError = ''; }}
+              class={`rounded py-1.5 font-medium transition-colors cursor-pointer ${authMode === 'login' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {t('auth.signIn')}
+            </button>
+            <button
+              type="button"
+              onclick={() => { authMode = 'register'; loginError = ''; }}
+              class={`rounded py-1.5 font-medium transition-colors cursor-pointer ${authMode === 'register' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {t('auth.switchToRegister')}
+            </button>
+          </div>
+        {/if}
 
-      <form onsubmit={handleLogin} class="flex flex-col gap-3">
-        {#if multiUser.enabled}
+        <form onsubmit={handleLogin} class="flex flex-col gap-3">
+          {#if multiUser.enabled}
+            <input
+              type="text"
+              bind:value={loginUsername}
+              placeholder={t('auth.username')}
+              autocomplete="username"
+              required
+              class="h-9.5 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+            />
+          {/if}
           <input
-            type="text"
-            bind:value={loginUsername}
-            placeholder={t('auth.username')}
-            autocomplete="username"
+            type="password"
+            bind:value={password}
+            placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
+            autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
             required
-            class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+            class="h-9.5 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
           />
-        {/if}
-        <input
-          type="password"
-          bind:value={password}
-          placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
-          autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
-          required
-          class="h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
-        />
-        {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
-          <input
-            type="text"
-            bind:value={regInviteCode}
-            placeholder={t('auth.inviteCode')}
-            required
-            class="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
-          />
-        {/if}
-        {#if loginError}
-          <p class="text-xs text-destructive">{loginError}</p>
-        {/if}
-        <button
-          type="submit"
-          disabled={loggingIn}
-          class="h-9 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-        >
-          {loggingIn
-            ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
-            : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
-        </button>
-      </form>
+          {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
+            <input
+              type="text"
+              bind:value={regInviteCode}
+              placeholder={t('auth.inviteCode')}
+              required
+              class="h-9.5 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+            />
+          {/if}
+          {#if loginError}
+            <p class="text-xs text-destructive">{loginError}</p>
+          {/if}
+          <button
+            type="submit"
+            disabled={loggingIn}
+            class="mt-1 h-9.5 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {loggingIn
+              ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
+              : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
+          </button>
+        </form>
+      </div>
     </div>
   </div>
 {:else}
@@ -1792,19 +1794,19 @@
 
           <div class="min-w-0 flex-1 space-y-4">
             <!-- Workspace Header: Compact Heading + Contextual Task Actions -->
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-0.5">
-              <div class="min-w-0 flex-1 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onclick={toggleSidebar}
-                  title={t('nav.toggleSidebar')}
-                  aria-label={t('nav.toggleSidebar')}
-                  class={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer ${sidebarCollapsed ? '' : 'lg:hidden'}`}
-                >
-                  <PanelLeft class="h-3.5 w-3.5" />
-                </button>
-
+            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-0.5">
+              <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <div class="inline-flex min-w-0 max-w-full items-center gap-2">
+                  <button
+                    type="button"
+                    onclick={toggleSidebar}
+                    title={t('nav.toggleSidebar')}
+                    aria-label={t('nav.toggleSidebar')}
+                    class={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer ${sidebarCollapsed ? '' : 'lg:hidden'}`}
+                  >
+                    <PanelLeft class="h-3.5 w-3.5" />
+                  </button>
+
                   {#if section === 'folders'}
                     <!-- Mobile folder header with back navigation and truncated current folder name -->
                     <div class="flex sm:hidden min-w-0 items-center gap-1.5">
@@ -1970,7 +1972,7 @@
             class={`flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 transition-all cursor-pointer ${
               dragActive
                 ? 'border-foreground bg-accent py-6'
-                : 'border-border bg-card/50 dark:bg-[#0a0a0a] py-2.5 hover:border-muted-foreground/50 hover:bg-card dark:hover:bg-[#121212]'
+                : 'border-border/80 bg-card/50 py-2.5 hover:border-foreground/30 hover:bg-card'
             }`}
           >
             <div class="flex min-w-0 items-center gap-2.5">
@@ -2582,8 +2584,8 @@
             <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
           </div>
         {:else if files.length === 0}
-          <div class="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-4 py-12 text-center">
-            <p class="text-sm font-medium text-foreground">
+          <div class="flex flex-col items-center gap-2 px-4 py-16 text-center">
+            <p class="section-title text-base">
               {#if searchQuery.trim() || activeFilterCount > 0}
                 {t('files.noMatchingFiles')}
               {:else if section === 'trash'}
@@ -2596,7 +2598,7 @@
                 {t('files.emptyTitle')}
               {/if}
             </p>
-            <p class="max-w-xs text-xs text-muted-foreground">
+            <p class="max-w-sm text-xs text-muted-foreground">
               {#if searchQuery.trim() || activeFilterCount > 0}
                 {t('files.noMatchingDesc')}
               {:else if section === 'trash'}
@@ -2615,14 +2617,14 @@
               <button
                 type="button"
                 onclick={() => { searchQuery = ''; resetAllFilters(); }}
-                class="mt-1 inline-flex h-8 items-center rounded-md border border-border bg-background px-3 text-xs hover:bg-accent cursor-pointer"
+                class="mt-2 inline-flex h-8 items-center rounded-md border border-border bg-card px-3 text-xs hover:bg-accent cursor-pointer"
               >
                 {t('files.resetSearchFilters')}
               </button>
             {/if}
           </div>
         {:else if viewMode === 'grid'}
-          <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          <section class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each files as f (f.id)}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
@@ -2643,8 +2645,8 @@
                     toggleSelect(f.id);
                   }
                 }}
-                class={`group relative rounded-lg border bg-card transition-colors ${
-                  selectedIds.has(f.id) ? 'border-foreground ring-1 ring-foreground/20' : 'border-border hover:border-muted-foreground/40'
+                class={`group relative surface-panel transition-colors ${
+                  selectedIds.has(f.id) ? '!border-foreground ring-1 ring-foreground/20' : 'hover:!border-foreground/25'
                 } ${selectionMode ? 'cursor-pointer' : ''}`}
               >
                 <div class="relative aspect-video overflow-hidden rounded-t-lg bg-muted">
