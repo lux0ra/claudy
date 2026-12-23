@@ -1925,14 +1925,6 @@
                 {#if !managedUser && section !== 'trash' && !isReadOnlyShared}
                   <button
                     type="button"
-                    onclick={() => fileInputEl?.click()}
-                    class="inline-flex sm:hidden h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
-                  >
-                    <Upload class="h-3.5 w-3.5" />
-                    <span>{t('files.upload')}</span>
-                  </button>
-                  <button
-                    type="button"
                     onclick={() => (noteOpen = true)}
                     class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
                   >

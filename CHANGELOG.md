@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.7.8] — 2026-12-23
+
+### Changed
+- Removed the duplicate upload button from the mobile file manager header. The upload area still opens the file picker and shows upload options.
+
 ## [2.7.7] — 2026-12-23
 
 ### Changed
