@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.5] — 2026-12-29
+
+### Changed
+- **Login & Initial Setup Screens:** Redesigned the authentication screen and initial Setup Wizard into a cleaner frameless layout with a left-aligned brand header, large borderless Claudy icon, monospace server host address on login, a 4-step progress indicator with smooth step transitions in SetupWizard, taller `rounded-xl` inputs/buttons, soft segmented login/register switcher, and safe-area positioning for top-right theme/language toggles.
+
 ## [2.8.4] — 2026-12-29
 
 ### Fixed

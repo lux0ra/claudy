@@ -1827,36 +1827,47 @@
     }}
   />
 {:else if !authenticated}
-  <div class="min-h-screen flex flex-col items-center justify-center bg-background p-4">
-    <div class="absolute top-4 right-4 flex items-center gap-1">
+  <div class="min-h-[100dvh] flex flex-col items-center justify-center bg-background px-5 py-10">
+    <div class="fixed top-[max(1rem,env(safe-area-inset-top,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] z-10 flex items-center gap-1">
       <LanguageToggle />
       <ThemeToggle />
     </div>
-    <div class="w-full max-w-[340px] space-y-6 claudy-section-in">
-      <div class="flex flex-col items-center gap-2 text-center">
-        <div class="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-card text-foreground">
-          <Logo size={20} />
+
+    <div class="w-full max-w-[360px] space-y-7 claudy-section-in">
+      <!-- Brand -->
+      <div class="flex items-center gap-3.5 text-left">
+        <div class="shrink-0 text-foreground">
+          <Logo size={36} />
         </div>
-        <div class="space-y-0.5">
-          <h1 class="page-title text-xl text-foreground">Claudy</h1>
-          <p class="text-xs text-muted-foreground">{t('brand.subtitle')}</p>
+        <div class="min-w-0 space-y-0.5">
+          <h1 class="page-title text-xl sm:text-2xl text-foreground">Claudy</h1>
+          <p class="truncate font-mono text-xs text-muted-foreground">{window.location.host}</p>
         </div>
       </div>
 
-      <div class="surface-panel p-5 sm:p-6">
+      <!-- Auth Form -->
+      <div class="space-y-4">
         {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
-          <div class="mb-4 grid grid-cols-2 rounded-md border border-border bg-background p-0.5 text-xs">
+          <div class="grid grid-cols-2 gap-1 rounded-xl bg-muted/80 p-1 text-[13px]">
             <button
               type="button"
               onclick={() => { authMode = 'login'; loginError = ''; }}
-              class={`rounded py-1.5 font-medium transition-colors cursor-pointer ${authMode === 'login' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+              class={`rounded-lg py-2 font-medium transition-colors cursor-pointer ${
+                authMode === 'login'
+                  ? 'bg-card text-foreground border border-border/60'
+                  : 'border border-transparent text-muted-foreground hover:text-foreground'
+              }`}
             >
               {t('auth.signIn')}
             </button>
             <button
               type="button"
               onclick={() => { authMode = 'register'; loginError = ''; }}
-              class={`rounded py-1.5 font-medium transition-colors cursor-pointer ${authMode === 'register' ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+              class={`rounded-lg py-2 font-medium transition-colors cursor-pointer ${
+                authMode === 'register'
+                  ? 'bg-card text-foreground border border-border/60'
+                  : 'border border-transparent text-muted-foreground hover:text-foreground'
+              }`}
             >
               {t('auth.switchToRegister')}
             </button>
@@ -1871,7 +1882,7 @@
               placeholder={t('auth.username')}
               autocomplete="username"
               required
-              class="h-9.5 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+              class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
             />
           {/if}
           <input
@@ -1880,24 +1891,33 @@
             placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
             autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
             required
-            class="h-9.5 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+            class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
           />
           {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
-            <input
-              type="text"
-              bind:value={regInviteCode}
-              placeholder={t('auth.inviteCode')}
-              required
-              class="h-9.5 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
-            />
+            <div transition:slide={{ duration: 160 }}>
+              <input
+                type="text"
+                bind:value={regInviteCode}
+                placeholder={t('auth.inviteCode')}
+                required
+                class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+              />
+            </div>
           {/if}
+
           {#if loginError}
-            <p class="text-xs text-destructive">{loginError}</p>
+            <div
+              transition:slide={{ duration: 150 }}
+              class="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+            >
+              {loginError}
+            </div>
           {/if}
+
           <button
             type="submit"
             disabled={loggingIn || passkeyLoggingIn}
-            class="mt-1 h-9.5 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            class="mt-1 h-11 w-full rounded-xl bg-foreground text-sm font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             {loggingIn
               ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
@@ -1907,11 +1927,12 @@
           {#if authMode === 'login' && passkeyAvailable}
             <button
               type="button"
+              transition:slide={{ duration: 160 }}
               disabled={loggingIn || passkeyLoggingIn}
               onclick={handlePasskeyLogin}
-              class="inline-flex h-9.5 w-full items-center justify-center gap-2 rounded-md border border-border bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+              class="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-muted/75 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
             >
-              <Fingerprint class="h-3.5 w-3.5 text-muted-foreground" />
+              <Fingerprint class="h-4 w-4 text-muted-foreground" />
               <span>{passkeyLoggingIn ? t('passkey.signingIn') : t('passkey.signIn')}</span>
             </button>
           {/if}

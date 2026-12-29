@@ -151,7 +151,6 @@ export const ru: TranslationDict = {
   'err.users.not_found': 'Пользователь не найден.',
 
   // Brand & Footer
-  'brand.subtitle': 'Личный файловый хостинг',
   'footer.license': 'Лицензия AGPL-3.0-only',
   'footer.sourceCode': 'Исходный код',
 

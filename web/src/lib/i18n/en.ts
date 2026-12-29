@@ -131,7 +131,6 @@ export const en = {
   'err.users.not_found': 'User was not found.',
 
   // Brand & Footer
-  'brand.subtitle': 'Personal file host',
   'footer.license': 'Licensed under AGPL-3.0-only',
   'footer.sourceCode': 'Source Code',
 
