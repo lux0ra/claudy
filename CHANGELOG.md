@@ -2,6 +2,18 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.0] — 2026-12-29
+
+### Added
+- **WebDAV Network Drive (`/dav/`):** Opt-in WebDAV Class 2 endpoint (`OPTIONS`, `PROPFIND`, `PROPPATCH`, `GET`, `HEAD`, `PUT`, `DELETE`, `MKCOL`, `MOVE`, `LOCK`, `UNLOCK`) over virtual SQLite folders and files, enabling read-write mounting in macOS Finder (`⌘K`), Windows, and mobile clients. Protected by dedicated `webdav`-scoped API tokens, failed-auth IP lockout, `CSP: sandbox` + safe attachment headers, per-path write serialization, and quota/blocklist enforcement.
+- **Remote URL Upload (`POST /api/admin/upload-url`):** Download public HTTP/HTTPS files directly into Claudy from the File Manager or Command Palette with strict SSRF and DNS rebinding protection (`internal/netpolicy`, public IPv4/IPv6 pinning, ports `80`/`443` only, redirect re-validation, `DisableCompression`), dedicated concurrency slots, and early quota/blocklist enforcement.
+- **Passkeys (WebAuthn — Touch ID / Face ID / Windows Hello):** Zero-dependency Go stdlib WebAuthn verification (ES256, EdDSA, RS256) with SQLite migration v12, discoverable credentials, required user verification (`UV`), monotonic `sign_count` clone protection, and device management in `Settings → Account`.
+- **Upload Security, Lossless EXIF Stripping & Auto Image Optimization (`Settings → Policies`):** Configurable blocked file extensions (with one-click dangerous executables preset enforced across uploads, resumable uploads, notes, renames, URL uploads, and WebDAV), streaming lossless EXIF/GPS/XMP/IPTC/comment removal for JPEG & PNG (preserving `ICC_PROFILE` and EXIF `Orientation`), and optional low-RAM auto-compression for large JPEG/PNG files (skipping APNG, 16-bit, and ICC-tagged PNGs; keeping original unless >=5% smaller).
+- **Rich Social Previews & oEmbed 1.0 (`/api/oembed`):** Enhanced Open Graph, Twitter Cards, and oEmbed metadata for Telegram, Discord, and iMessage, strictly refusing private, deleted, password-protected, or download-limited share links.
+- **Shared Folder Photo Gallery & Lightbox:** Added Gallery / Grid / List view switcher for public shared folders (`ShareViewer`) with auto-gallery for media folders and a fullscreen lightbox supporting keyboard (`←`/`→`/`Esc`) and touch swipe navigation.
+- **Productivity & PWA:** Added `⌘K` / `Ctrl+K` Command Palette (instant file/folder/tag search and quick actions), recursive Folder Drag & Drop upload preserving virtual directory hierarchies, one-click ShareX `.sxcu` / MacShot / iOS Shortcuts presets in `Settings → API Tokens`, and installable PWA manifest with confirmed Share Target upload.
+- **Localization:** Full English and Russian translations for all new v2.8.0 features and server error codes.
+
 ## [2.7.8] — 2026-12-23
 
 ### Changed
