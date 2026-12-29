@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, type Component } from 'svelte';
   import { flip } from 'svelte/animate';
-  import { fly, slide } from 'svelte/transition';
+  import { fade, fly, slide } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import {
     AlertTriangle,
     ArrowLeftRight,
@@ -1971,12 +1972,12 @@
           <button
             type="button"
             onclick={() => (paletteOpen = true)}
-            title={t('cmd.placeholder')}
-            aria-label={t('cmd.placeholder')}
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card/60 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            title={`${t('common.search')} (⌘K)`}
+            aria-label={t('common.search')}
+            class="inline-flex h-8 px-2.5 items-center justify-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
           >
             <Search class="h-3.5 w-3.5" />
-            <kbd class="hidden sm:inline font-mono text-[10px]">⌘K</kbd>
+            <span class="hidden sm:inline">{t('common.search')}</span>
           </button>
           {#if activeTab === 'files' && !managedUser && (!currentUser || currentUser.role === 'admin')}
             <button
@@ -2278,7 +2279,7 @@
 
         <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash, read-only shared folders, and managed-user mode) -->
         {#if section !== 'trash' && !isReadOnlyShared && !managedUser}
-        <section class="space-y-2">
+        <section transition:slide={{ duration: 190, easing: cubicOut }} class="space-y-2">
           <input
             bind:this={fileInputEl}
             type="file"
@@ -2340,7 +2341,7 @@
           </div>
 
           {#if showUploadOptions}
-            <div transition:slide={{ duration: 160 }} class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <div transition:slide={{ duration: 180, easing: cubicOut }} class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
               <label class="inline-flex items-center gap-1.5">
                 <span>{t('files.target')}</span>
                 <select
@@ -2380,7 +2381,7 @@
 
           <!-- Upload Queue -->
           {#if queue.length > 0}
-            <div class="rounded-lg border border-border bg-card divide-y divide-border text-xs">
+            <div transition:slide={{ duration: 180, easing: cubicOut }} class="rounded-lg border border-border bg-card divide-y divide-border text-xs">
               <div class="flex items-center justify-between px-3 py-2 text-muted-foreground">
                 <span class="font-medium text-foreground">{t('files.uploadQueue')} ({queue.length})</span>
                 <button type="button" onclick={clearFinishedQueue} class="hover:text-foreground cursor-pointer">
@@ -2448,7 +2449,7 @@
 
         <!-- Folders Grid (Folders view or trashed folders in Trash) -->
         {#if (section === 'folders' || section === 'trash') && folders.length > 0}
-          <section class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          <section transition:slide={{ duration: 180, easing: cubicOut }} class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each folders as folder (folder.id)}
               <div
                 role="button"
@@ -2521,7 +2522,7 @@
 
         <!-- Active/Recent Move & Integrity Job Bars -->
         {#if moveJob}
-          <section class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+          <section transition:slide={{ duration: 170, easing: cubicOut }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <ArrowLeftRight class="h-3.5 w-3.5 text-muted-foreground" />
               <span>{t('storage.moveProgress', { target: moveJob.target.toUpperCase(), done: moveJob.completed, total: moveJob.total })}</span>
@@ -2545,7 +2546,7 @@
           </section>
         {/if}
         {#if integrityJob}
-          <section class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+          <section transition:slide={{ duration: 170, easing: cubicOut }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <CheckSquare class="h-3.5 w-3.5 text-muted-foreground" />
               <span>{t('storage.integrityProgress', { checked: integrityJob.checked, total: integrityJob.total, ok: integrityJob.ok_count, mismatch: integrityJob.mismatch_count, missing: integrityJob.missing_count })}</span>
@@ -2802,7 +2803,7 @@
         </div>
 
         {#if showAdvFilters}
-          <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
+          <div transition:slide={{ duration: 190, easing: cubicOut }} class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
             <select
               bind:value={kindFilter}
               onchange={() => { pageOffset = 0; loadFiles(); }}
@@ -2882,7 +2883,7 @@
             {/if}
           </div>
         {:else if activeFilterCount > 0}
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div transition:slide={{ duration: 150, easing: cubicOut }} class="flex flex-wrap items-center gap-1.5 text-[11px]">
             {#if kindFilter !== 'all'}
               <button type="button" onclick={() => { kindFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
                 {t('files.typeChip', { kind: kindFilter })} <X class="h-3 w-3 text-muted-foreground" />
@@ -3423,7 +3424,7 @@
 
 <!-- Rename Modal -->
 {#if renameTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.renameFileTitle')}</h2>
       <form onsubmit={saveRename} class="space-y-3">
@@ -3444,7 +3445,7 @@
 
 <!-- Retention Modal -->
 {#if retentionTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.setRetentionTitle')}</h2>
       <form onsubmit={saveRetention} class="space-y-3 text-xs">
@@ -3471,7 +3472,7 @@
 <!-- Delete Confirmation Modal -->
 {#if deleteTarget || bulkDeleteOpen}
   {@const isPerm = deletePermanent || section === 'trash' || stats?.storage.trash_enabled === false}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
@@ -3496,7 +3497,7 @@
 
 <!-- New Folder Modal -->
 {#if newFolderOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.newFolderTitle')}</h2>
       <form onsubmit={createNewFolder} class="space-y-3">
@@ -3512,7 +3513,7 @@
 
 <!-- Rename Folder Modal -->
 {#if renameFolderTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.renameFolderTitle')}</h2>
       <form onsubmit={saveFolderRename} class="space-y-3">
@@ -3528,7 +3529,7 @@
 
 <!-- Move Folder Modal (touch-friendly folder reorganization) -->
 {#if moveFolderTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold truncate">{t('dialog.moveFolderTitle')} &middot; {moveFolderTarget.name}</h2>
       <form onsubmit={confirmMoveFolder} class="space-y-3 text-xs">
@@ -3549,7 +3550,7 @@
 
 <!-- Move Files to Folder Modal -->
 {#if moveModalFiles}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.moveFilesCount', { count: moveModalFiles.length })}</h2>
       <form onsubmit={confirmMoveFiles} class="space-y-3 text-xs">
@@ -3571,7 +3572,7 @@
 <!-- Edit File Tags Modal (with autocomplete & quick create) -->
 {#if tagEditorFile}
   {@const filteredTags = tags.filter((t) => !tagInput.trim() || t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <h2 class="text-sm font-semibold truncate">{t('files.manageTags')} &middot; {tagEditorFile.original_name}</h2>
       <div class="flex gap-1.5">
@@ -3630,7 +3631,7 @@
 
 <!-- Tag Manager Modal -->
 {#if tagManagerOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">{t('dialog.manageTagsTitle')}</h2>
@@ -3669,7 +3670,7 @@
 
 <!-- Permanent Folder Delete Confirmation Modal (F-01) -->
 {#if deleteFolderTarget}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div
       role="dialog"
       aria-modal="true"
@@ -3713,7 +3714,7 @@
 
 <!-- Empty Trash Confirmation Modal -->
 {#if emptyTrashOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">{t('dialog.emptyTrashTitle')}</h2>
       <p class="mt-2 text-xs text-muted-foreground">
@@ -3767,6 +3768,7 @@
 {#if urlUploadOpen}
   <div
     role="presentation"
+    transition:fade={{ duration: 140 }}
     onclick={() => !urlUploading && (urlUploadOpen = false)}
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
   >
@@ -3819,6 +3821,7 @@
 {#if sharedPendingFiles.length > 0}
   <div
     role="presentation"
+    transition:fade={{ duration: 140 }}
     onclick={() => (sharedPendingFiles = [])}
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
   >
@@ -3865,8 +3868,12 @@
 
 <!-- Toast -->
 {#if toast}
-  <div class="fixed mobile-above-nav right-3 sm:right-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs shadow-md">
-    {#if toast.kind === 'ok'}<Check class="h-3.5 w-3.5 text-emerald-500" />{:else}<X class="h-3.5 w-3.5 text-destructive" />{/if}
+  <div
+    role="status"
+    transition:fly={{ y: 12, duration: 180, easing: cubicOut }}
+    class="fixed mobile-above-nav right-3 sm:right-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs shadow-md"
+  >
+    {#if toast.kind === 'ok'}<Check class="h-3.5 w-3.5 text-emerald-500 claudy-icon-pop" />{:else}<X class="h-3.5 w-3.5 text-destructive claudy-icon-pop" />{/if}
     <span>{toast.msg}</span>
   </div>
 {/if}

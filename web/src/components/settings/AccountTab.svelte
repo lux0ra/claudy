@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { slide } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import { Fingerprint, Globe, Info, KeyRound, LogOut, Monitor, Moon, Palette, Plus, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
   import { api, type AccountTrashPref, type PasskeyItem, type UserProfile } from '../../lib/api';
   import { isWebAuthnSupported, registerPasskey } from '../../lib/webauthn';
@@ -384,7 +385,7 @@
         {/if}
       </p>
       {#if trashPref.global_enabled && trashPref.enabled}
-        <div class="flex flex-wrap items-center gap-2">
+        <div transition:slide={{ duration: 180, easing: cubicOut }} class="flex flex-wrap items-center gap-2">
           <span class="text-muted-foreground">{t('account.trashPurgeAfter', { days: trashPref.max_retention_days })}</span>
           <div class="inline-flex rounded-md border border-border bg-background p-0.5">
             {#each retentionPresets as d}

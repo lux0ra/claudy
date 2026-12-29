@@ -23,6 +23,7 @@ export const en = {
   'common.saving': 'Saving...',
   'common.cancel': 'Cancel',
   'common.close': 'Close',
+  'common.search': 'Search',
   'common.delete': 'Delete',
   'common.deleting': 'Deleting...',
   'common.deletePermanent': 'Delete permanently',

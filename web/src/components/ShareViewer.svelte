@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fade } from 'svelte/transition';
+  import { contentMotion } from '../lib/content-motion';
   import {
     ChevronLeft,
     ChevronRight,
@@ -402,6 +404,7 @@
         {/if}
 
         <!-- Files -->
+        <div use:contentMotion={{ key: JSON.stringify([data.folder?.id || '', folderView]) }}>
         {#if (data.files || []).length === 0}
           <div class="rounded-lg border border-border bg-card py-12 text-center text-xs text-muted-foreground">
             {t('share.emptyFolder')}
@@ -539,6 +542,7 @@
             {/each}
           </section>
         {/if}
+        </div>
       </div>
     {/if}
   </main>
@@ -548,6 +552,7 @@
 {#if previewFile}
   <div
     role="presentation"
+    transition:fade={{ duration: 150 }}
     onclick={() => (previewFile = null)}
     onkeydown={(e) => e.key === 'Escape' && (previewFile = null)}
     ontouchstart={onLightboxTouchStart}

@@ -25,6 +25,7 @@ export const ru: TranslationDict = {
   'common.saving': 'Сохранение...',
   'common.cancel': 'Отмена',
   'common.close': 'Закрыть',
+  'common.search': 'Поиск',
   'common.delete': 'Удалить',
   'common.deleting': 'Удаление...',
   'common.deletePermanent': 'Удалить навсегда',

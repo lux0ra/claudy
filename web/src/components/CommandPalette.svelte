@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { fade } from 'svelte/transition';
   import {
     BarChart3,
     Clock,
@@ -241,8 +242,9 @@
 {#if open}
   <div
     role="presentation"
+    transition:fade={{ duration: 140 }}
     onclick={onClose}
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-4 sm:pt-[12vh] backdrop-blur-[2px]"
+    class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 px-3 pt-4 sm:p-6 backdrop-blur-sm"
   >
     <div
       role="dialog"
@@ -251,10 +253,10 @@
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
-      class="w-full max-w-lg overflow-hidden surface-panel"
+      class="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
     >
-      <div class="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
+      <div class="flex items-center gap-3 border-b border-border/70 px-4 py-3.5">
+        <Search class="h-4 w-4 shrink-0 text-muted-foreground/80" />
         <input
           bind:this={inputEl}
           type="text"
@@ -264,17 +266,17 @@
           aria-activedescendant={items[selectedIdx] ? `cmd-opt-${items[selectedIdx].id}` : undefined}
           bind:value={query}
           placeholder={t('cmd.placeholder')}
-          class="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          class="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground/70 !outline-none focus:!outline-none focus-visible:!outline-none"
         />
         {#if searching}
           <div class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
         {/if}
-        <kbd class="hidden sm:inline-flex rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{'Esc'}</kbd>
+        <kbd class="hidden sm:inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/80">{'Esc'}</kbd>
         <button
           type="button"
           onclick={onClose}
           aria-label={t('common.close')}
-          class="sm:hidden inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          class="sm:hidden inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
         >
           <X class="h-4 w-4" />
         </button>
@@ -284,16 +286,16 @@
         bind:this={listEl}
         id="cmd-palette-listbox"
         role="listbox"
-        class="max-h-[54vh] overflow-y-auto p-1.5"
+        class="max-h-[min(60vh,460px)] overflow-y-auto p-2"
       >
         {#if items.length === 0}
-          <p class="px-3 py-8 text-center text-xs text-muted-foreground">{t('cmd.noResults')}</p>
+          <p class="px-3 py-10 text-center text-xs text-muted-foreground">{t('cmd.noResults')}</p>
         {:else}
           {#each items as item, idx (item.id)}
             {@const showGroup = idx === 0 || items[idx - 1].group !== item.group}
             {@const Icon = item.icon}
             {#if showGroup}
-              <div class="px-2.5 pt-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+              <div class={`px-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70 ${idx === 0 ? 'pt-1' : 'pt-3'}`}>
                 {item.group}
               </div>
             {/if}
@@ -305,12 +307,12 @@
               data-idx={idx}
               onmouseenter={() => (selectedIdx = idx)}
               onclick={item.run}
-              class={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
-                selectedIdx === idx ? 'bg-accent text-foreground font-medium' : 'text-foreground/85 hover:bg-accent/60'
+              class={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-[13px] transition-colors cursor-pointer !outline-none focus-visible:!outline-none ${
+                selectedIdx === idx ? 'bg-accent text-foreground font-medium' : 'text-foreground/85 hover:bg-accent/55'
               }`}
             >
               <span class="flex min-w-0 items-center gap-2.5">
-                <Icon class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <Icon class={`h-4 w-4 shrink-0 ${selectedIdx === idx ? 'text-foreground' : 'text-muted-foreground/80'}`} />
                 <span class="truncate">{item.label}</span>
               </span>
               {#if item.meta}
@@ -321,8 +323,8 @@
         {/if}
       </div>
 
-      <div class="hidden sm:block border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
-        {t('cmd.hint')}
+      <div class="hidden sm:flex items-center justify-between border-t border-border/70 bg-muted/25 px-4 py-2 text-[11px] text-muted-foreground/80">
+        <span>{t('cmd.hint')}</span>
       </div>
     </div>
   </div>

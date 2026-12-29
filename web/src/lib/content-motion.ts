@@ -19,8 +19,8 @@ export const contentMotion: Action<HTMLElement, ContentMotion> = (node, { key })
       const time = style.getPropertyValue(duration).trim();
       const milliseconds = parseFloat(time) * (time.endsWith('ms') ? 1 : 1000);
       animation = node.animate(
-        [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
-        { duration: milliseconds, easing: style.getPropertyValue('--ease-content').trim() },
+        [{ opacity: 0, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
+        { duration: milliseconds, easing: style.getPropertyValue('--ease-spring').trim() || 'cubic-bezier(0.22, 1, 0.36, 1)' },
       );
     },
     destroy() {

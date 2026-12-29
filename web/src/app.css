@@ -52,9 +52,9 @@
   --dur-menu: 160ms;
   --dur-dialog: 190ms;
   --dur-page: 170ms;
-  --dur-content: 220ms;
+  --dur-content: 190ms;
   --dur-content-tab: 160ms;
-  --ease-content: ease-out;
+  --ease-content: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-sidebar: 220ms;
 }
 

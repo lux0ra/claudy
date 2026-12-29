@@ -2,6 +2,12 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.1] — 2026-12-29
+
+### Changed
+- **Command Palette & Navbar Search:** Replaced the bordered `⌘K` badge in the top navbar with a clean borderless Search button matching the rest of the header, centered the Command Palette dialog vertically on desktop, removed the unwanted focus outline box on the search input, and refined spacing and contrast.
+- **Smoother UI Motion:** Eliminated layout jumps when switching between All Files and Trash by smoothly sliding the upload dropzone, folders grid, upload queue, and job status bars; added smooth `slide` transitions to the Filters panel, active filter chips, and Trash retention controls; added `fade` backdrop transitions across modals and the lightbox, `fly` transitions for toasts, and `contentMotion` transitions when switching shared folder views (`Gallery` / `Grid` / `List`).
+
 ## [2.8.0] — 2026-12-29
 
 ### Added
