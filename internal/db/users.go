@@ -415,6 +415,7 @@ FROM users WHERE id = ?`, id))
 		`DELETE FROM tags WHERE owner_id = ?`,
 		`DELETE FROM folders WHERE owner_id = ?`,
 		`DELETE FROM api_tokens WHERE owner_id = ?`,
+		`DELETE FROM passkeys WHERE user_id = ?`,
 		`DELETE FROM upload_sessions WHERE owner_id = ?`,
 		`DELETE FROM invites WHERE created_by = ? AND used_by = ''`,
 		`DELETE FROM users WHERE id = ?`,

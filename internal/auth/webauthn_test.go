@@ -91,7 +91,7 @@ func TestWebAuthnES256RegistrationAndAssertion(t *testing.T) {
 	})
 	var getAuth bytes.Buffer
 	getAuth.Write(rpHash[:])
-	getAuth.WriteByte(0x01) // UP
+	getAuth.WriteByte(0x05) // UP | UV
 	binary.BigEndian.PutUint32(sc[:], 2)
 	getAuth.Write(sc[:])
 
@@ -118,5 +118,34 @@ func TestWebAuthnES256RegistrationAndAssertion(t *testing.T) {
 	// Wrong origin must fail.
 	if _, err := VerifyWebAuthnAssertion(loginClientData, getAuth.Bytes(), sig, reg.PublicKeySPKI, reg.Alg, 1, loginChallenge, "https://evil.example", rpID); err == nil {
 		t.Fatal("expected origin mismatch rejection")
+	}
+	// Missing UV flag (0x01 without 0x04) must fail for passwordless login.
+	noUVAuth := append([]byte{}, getAuth.Bytes()...)
+	noUVAuth[32] = 0x01
+	if _, err := VerifyWebAuthnAssertion(loginClientData, noUVAuth, sig, reg.PublicKeySPKI, reg.Alg, 1, loginChallenge, origin, rpID); err == nil {
+		t.Fatal("expected UV-missing assertion rejection")
+	}
+	// crossOrigin=true must fail.
+	crossOriginCD, _ := json.Marshal(WebAuthnClientData{
+		Type:        "webauthn.get",
+		Challenge:   loginChallenge,
+		Origin:      origin,
+		CrossOrigin: true,
+	})
+	if _, err := VerifyWebAuthnAssertion(crossOriginCD, getAuth.Bytes(), sig, reg.PublicKeySPKI, reg.Alg, 1, loginChallenge, origin, rpID); err == nil {
+		t.Fatal("expected crossOrigin rejection")
+	}
+}
+
+func TestWebAuthnCBORUnhashableMapKeyNoPanic(t *testing.T) {
+	// CBOR map with []byte key: { h'00': 0 } = 0xa1 0x41 0x00 0x00
+	malicious := []byte{0xa1, 0x41, 0x00, 0x00}
+	cd, _ := json.Marshal(WebAuthnClientData{
+		Type:      "webauthn.create",
+		Challenge: "abc",
+		Origin:    "https://cdn.example.com",
+	})
+	if _, err := VerifyWebAuthnRegistration(cd, malicious, "abc", "https://cdn.example.com", "cdn.example.com"); err == nil {
+		t.Fatal("expected error for CBOR map with unhashable byte-string key")
 	}
 }

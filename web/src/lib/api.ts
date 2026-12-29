@@ -1360,7 +1360,7 @@ export const api = {
       filename: string;
       original_name?: string;
       size: number;
-      mime_type: string;
+      type?: string;
       kind: string;
       storage_type: string;
     }>('/api/admin/upload-url', {

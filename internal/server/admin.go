@@ -1213,6 +1213,10 @@ func (s *Server) handleAdminCreateNote(w http.ResponseWriter, r *http.Request) {
 	} else if filepath.Ext(title) == "" {
 		title = title + "." + ext
 	}
+	if blockedExt := s.blockedExtensionFor(r.Context(), title, ext); blockedExt != "" {
+		jsonErrorCode(w, http.StatusBadRequest, "extension_blocked", fmt.Sprintf("File extension .%s is blocked by server policy", blockedExt))
+		return
+	}
 
 	reservation := &diskReservation{s: s}
 	defer reservation.release()
@@ -1383,10 +1387,29 @@ func (s *Server) handleAdminCreateToken(w http.ResponseWriter, r *http.Request) 
 		jsonError(w, http.StatusBadRequest, "Token name is required (max 80 chars)")
 		return
 	}
-	scopes := strings.TrimSpace(body.Scopes)
-	if scopes == "" {
-		scopes = "upload"
+	rawScopes := strings.TrimSpace(body.Scopes)
+	if rawScopes == "" {
+		rawScopes = "upload"
 	}
+	validScopes := make([]string, 0, 3)
+	seenScope := make(map[string]struct{}, 3)
+	for sc := range strings.FieldsFuncSeq(rawScopes, func(r rune) bool { return r == ',' || r == ' ' }) {
+		sc = strings.ToLower(strings.TrimSpace(sc))
+		switch sc {
+		case "upload", "webdav", "all":
+			if _, dup := seenScope[sc]; !dup {
+				seenScope[sc] = struct{}{}
+				validScopes = append(validScopes, sc)
+			}
+		default:
+			jsonError(w, http.StatusBadRequest, "Invalid token scope")
+			return
+		}
+	}
+	if len(validScopes) == 0 {
+		validScopes = []string{"upload"}
+	}
+	scopes := strings.Join(validScopes, ",")
 
 	raw, prefix, hash, err := auth.GenerateAPIToken()
 	if err != nil {

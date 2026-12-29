@@ -42,14 +42,22 @@ func (st *passkeyChallengeStore) Put(token string, ch passkeyChallenge) {
 			delete(st.items, k)
 		}
 	}
-	// Cap in-memory challenge table against DoS on 1 GiB servers.
-	if len(st.items) >= 256 {
-		for k := range st.items {
-			delete(st.items, k)
-			if len(st.items) < 200 {
-				break
+	// Cap in-memory challenge table against DoS on 1 GiB servers by evicting the oldest entries.
+	for len(st.items) >= 256 {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range st.items {
+			if first || v.ExpiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.ExpiresAt
+				first = false
 			}
 		}
+		if oldestKey == "" {
+			break
+		}
+		delete(st.items, oldestKey)
 	}
 	st.items[token] = ch
 }
@@ -69,17 +77,33 @@ func (st *passkeyChallengeStore) Take(token, kind string) (passkeyChallenge, boo
 	return ch, true
 }
 
+func normalizeOriginHost(scheme, host string) string {
+	h := host
+	if scheme == "https" && strings.HasSuffix(h, ":443") {
+		h = strings.TrimSuffix(h, ":443")
+	} else if scheme == "http" && strings.HasSuffix(h, ":80") {
+		h = strings.TrimSuffix(h, ":80")
+	}
+	return h
+}
+
 // webAuthnOriginAndRPID derives the expected WebAuthn origin and RP ID from the configured BaseURL,
 // falling back to the request Origin/Host for localhost development previews.
+// Requires a WebAuthn Secure Context (https:// or loopback http://).
 func (s *Server) webAuthnOriginAndRPID(r *http.Request) (origin, rpID string, ok bool) {
 	base := s.configSnapshot().BaseURL
 	if u, err := url.Parse(base); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
-		origin = u.Scheme + "://" + u.Host
+		scheme := strings.ToLower(u.Scheme)
 		rpID = u.Hostname()
+		if scheme != "https" && !isLoopbackHost(rpID) {
+			return "", "", false
+		}
+		origin = scheme + "://" + normalizeOriginHost(scheme, u.Host)
 		// Allow matching loopback alias (localhost vs 127.0.0.1) during local development.
 		if reqOrigin := strings.TrimSpace(r.Header.Get("Origin")); reqOrigin != "" {
-			if ru, err := url.Parse(reqOrigin); err == nil && isLoopbackHost(ru.Hostname()) && isLoopbackHost(rpID) {
-				origin = ru.Scheme + "://" + ru.Host
+			if ru, err := url.Parse(reqOrigin); err == nil && (ru.Scheme == "https" || ru.Scheme == "http") && isLoopbackHost(ru.Hostname()) && isLoopbackHost(rpID) {
+				rs := strings.ToLower(ru.Scheme)
+				origin = rs + "://" + normalizeOriginHost(rs, ru.Host)
 				rpID = ru.Hostname()
 			}
 		}
@@ -123,9 +147,19 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
+	if !s.authLimit.Allow("pkreg:" + u.ID + ":" + ip) {
+		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
+		return
+	}
 	origin, rpID, okOrigin := s.webAuthnOriginAndRPID(r)
 	if !okOrigin {
 		jsonError(w, http.StatusBadRequest, "Passkeys require a valid server origin")
+		return
+	}
+	existing, _ := s.db.ListPasskeys(r.Context(), u.ID)
+	if len(existing) >= 20 {
+		jsonError(w, http.StatusBadRequest, "Maximum number of passkeys reached (20)")
 		return
 	}
 	challenge, err := auth.GenerateWebAuthnChallenge()
@@ -139,7 +173,6 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	existing, _ := s.db.ListPasskeys(r.Context(), u.ID)
 	exclude := make([]map[string]any, 0, len(existing))
 	for _, pk := range existing {
 		exclude = append(exclude, map[string]any{
@@ -178,8 +211,8 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 			"timeout":     60000,
 			"attestation": "none",
 			"authenticatorSelection": map[string]any{
-				"residentKey":      "preferred",
-				"userVerification": "preferred",
+				"residentKey":      "required",
+				"userVerification": "required",
 			},
 			"excludeCredentials": exclude,
 		},
@@ -222,6 +255,10 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if existing, _ := s.db.ListPasskeys(r.Context(), u.ID); len(existing) >= 20 {
+		jsonError(w, http.StatusBadRequest, "Maximum number of passkeys reached (20)")
+		return
+	}
 	pkID, err := storage.GenerateShortID()
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Failed to generate passkey id")
@@ -231,8 +268,20 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 	if name == "" {
 		name = "Passkey"
 	}
-	if len(name) > 64 {
-		name = name[:64]
+	if runes := []rune(name); len(runes) > 64 {
+		name = string(runes[:64])
+	}
+	allowedTransports := make([]string, 0, len(body.Transports))
+	seenTransports := make(map[string]struct{}, 5)
+	for _, tr := range body.Transports {
+		tr = strings.ToLower(strings.TrimSpace(tr))
+		switch tr {
+		case "usb", "nfc", "ble", "internal", "hybrid":
+			if _, dup := seenTransports[tr]; !dup {
+				seenTransports[tr] = struct{}{}
+				allowedTransports = append(allowedTransports, tr)
+			}
+		}
 	}
 
 	rec := db.PasskeyRecord{
@@ -243,7 +292,7 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		Alg:           verified.Alg,
 		SignCount:     verified.SignCount,
 		Name:          name,
-		Transports:    strings.Join(body.Transports, ","),
+		Transports:    strings.Join(allowedTransports, ","),
 		CreatedAt:     time.Now().UTC(),
 	}
 	if err := s.db.CreatePasskey(r.Context(), rec); err != nil {
@@ -280,7 +329,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
-	if !s.authLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
+	if !s.generalLimit.Allow(ip) || !s.authGlobalLimit.Allow("global") {
 		w.Header().Set("Retry-After", "60")
 		jsonError(w, http.StatusTooManyRequests, "Too many login attempts")
 		return
@@ -290,12 +339,6 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusBadRequest, "Passkeys require a valid server origin")
 		return
 	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 2048)
-	var body struct {
-		Username string `json:"username"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
 
 	challenge, err := auth.GenerateWebAuthnChallenge()
 	if err != nil {
@@ -308,20 +351,6 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	allow := make([]map[string]any, 0)
-	if uname := strings.TrimSpace(body.Username); uname != "" {
-		if u, err := s.db.GetUserByUsername(r.Context(), uname); err == nil && !u.Disabled {
-			if pks, err := s.db.ListPasskeys(r.Context(), u.ID); err == nil {
-				for _, pk := range pks {
-					allow = append(allow, map[string]any{
-						"type": "public-key",
-						"id":   pk.CredentialID,
-					})
-				}
-			}
-		}
-	}
-
 	s.passkeyChallenges.Put(token, passkeyChallenge{
 		Challenge: challenge,
 		Kind:      "login",
@@ -330,14 +359,13 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		ExpiresAt: time.Now().Add(5 * time.Minute),
 	})
 
+	// Discoverable credentials (resident keys): never return allowCredentials on unauthenticated
+	// requests so usernames and credential IDs cannot be enumerated.
 	pkOpts := map[string]any{
 		"challenge":        challenge,
 		"rpId":             rpID,
 		"timeout":          60000,
-		"userVerification": "preferred",
-	}
-	if len(allow) > 0 {
-		pkOpts["allowCredentials"] = allow
+		"userVerification": "required",
 	}
 	jsonReply(w, http.StatusOK, map[string]any{
 		"challenge_token": token,

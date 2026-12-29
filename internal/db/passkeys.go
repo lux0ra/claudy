@@ -64,11 +64,12 @@ func (d *DB) GetPasskeyByCredentialID(ctx context.Context, credID string) (Passk
 }
 
 func (d *DB) HasAnyPasskeys(ctx context.Context) (bool, error) {
-	var count int
-	if err := d.readSQL.QueryRowContext(ctx, `SELECT COUNT(1) FROM passkeys`).Scan(&count); err != nil {
+	var exists int
+	if err := d.readSQL.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM passkeys p JOIN users u ON u.id = p.user_id WHERE u.disabled = 0 LIMIT 1)`).Scan(&exists); err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	return exists == 1, nil
 }
 
 func (d *DB) TouchPasskeyUsage(ctx context.Context, id string, signCount uint32) error {

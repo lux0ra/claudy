@@ -42,10 +42,22 @@
   let previewFile = $state<FileItem | null>(null);
   let folderView = $state<'gallery' | 'grid' | 'list'>('grid');
   let userPickedView = $state(false);
+  let loadSeq = 0;
   let touchStartX = 0;
+  let touchStartY = 0;
+  let touchEligible = false;
 
   const folderFiles = $derived(data?.files || []);
   const previewIndex = $derived(previewFile ? folderFiles.findIndex((x) => x.id === previewFile!.id) : -1);
+
+  $effect(() => {
+    if (previewFile) {
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = '';
+      };
+    }
+  });
 
   function stepPreview(delta: number) {
     if (previewIndex < 0 || folderFiles.length < 2) return;
@@ -53,29 +65,53 @@
     previewFile = folderFiles[next];
   }
 
+  function onLightboxTouchStart(e: TouchEvent) {
+    const tgt = e.target as HTMLElement | null;
+    if (e.touches.length !== 1 || tgt?.closest('video, audio, button, a')) {
+      touchEligible = false;
+      return;
+    }
+    touchEligible = true;
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  }
+
   function onLightboxTouchEnd(e: TouchEvent) {
-    const dx = (e.changedTouches[0]?.clientX ?? 0) - touchStartX;
-    if (Math.abs(dx) > 50) stepPreview(dx < 0 ? 1 : -1);
+    if (!touchEligible || e.changedTouches.length !== 1) return;
+    touchEligible = false;
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    const dy = e.changedTouches[0].clientY - touchStartY;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      stepPreview(dx < 0 ? 1 : -1);
+    }
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
     if (!previewFile) return;
+    const tgt = e.target as HTMLElement | null;
+    const inMedia = tgt?.tagName === 'VIDEO' || tgt?.tagName === 'AUDIO';
     if (e.key === 'Escape') {
       previewFile = null;
-    } else if (e.key === 'ArrowLeft') {
+    } else if (e.key === 'ArrowLeft' && !inMedia) {
       e.preventDefault();
       stepPreview(-1);
-    } else if (e.key === 'ArrowRight') {
+    } else if (e.key === 'ArrowRight' && !inMedia) {
       e.preventDefault();
       stepPreview(1);
     }
   }
 
   async function load(folderId = '') {
+    const seq = ++loadSeq;
     loading = true;
     error = '';
+    previewFile = null;
+    textContent = '';
+    mdRendered = null;
     try {
-      data = await api.getPublicShare(key, folderId);
+      const res = await api.getPublicShare(key, folderId);
+      if (seq !== loadSeq) return;
+      data = res;
       if (data.locked) {
         document.title = `${t('share.protectedTitle')} — Claudy`;
       } else if (data.target_type === 'file' && data.file) {
@@ -84,11 +120,13 @@
         const isOneTime = (data.max_downloads ?? 0) === 1;
         const isMd = f.ext === 'md' || f.ext === 'markdown' || f.language === 'markdown';
         if (!isOneTime && (isMd || f.kind === 'text' || f.kind === 'code' || f.is_note) && data.text_url) {
-          const res = await fetch(data.text_url, { credentials: 'same-origin' });
-          if (res.ok) {
-            textContent = await res.text();
+          const tRes = await fetch(data.text_url, { credentials: 'same-origin' });
+          if (seq !== loadSeq) return;
+          if (tRes.ok) {
+            textContent = await tRes.text();
             if (isMd) {
               const { renderMarkdown } = await import('../lib/markdown');
+              if (seq !== loadSeq) return;
               mdRendered = renderMarkdown(textContent);
             }
           }
@@ -102,9 +140,9 @@
         }
       }
     } catch (e) {
-      error = translateError(e, 'share.linkInvalid');
+      if (seq === loadSeq) error = translateError(e, 'share.linkInvalid');
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -378,9 +416,9 @@
                   class="flex h-full w-full items-center justify-center cursor-pointer overflow-hidden"
                 >
                   {#if f.thumb_url}
-                    <img src={f.thumb_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+                    <img src={f.thumb_url} alt={f.original_name} loading="lazy" decoding="async" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
                   {:else if f.kind === 'image'}
-                    <img src={f.raw_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+                    <img src={f.raw_url} alt={f.original_name} loading="lazy" decoding="async" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
                   {:else if f.kind === 'video'}
                     <Film class="h-8 w-8 text-muted-foreground" />
                   {:else if f.kind === 'audio'}
@@ -395,7 +433,7 @@
                     <FileIcon class="h-8 w-8 text-muted-foreground" />
                   {/if}
                 </button>
-                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-2.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-2.5 opacity-100 sm:opacity-0 transition-opacity duration-200 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                   <div class="flex items-end justify-between gap-2 text-white">
                     <div class="min-w-0">
                       <p class="truncate text-xs font-medium">{f.original_name}</p>
@@ -512,13 +550,14 @@
     role="presentation"
     onclick={() => (previewFile = null)}
     onkeydown={(e) => e.key === 'Escape' && (previewFile = null)}
-    ontouchstart={(e) => { touchStartX = e.touches[0]?.clientX ?? 0; }}
+    ontouchstart={onLightboxTouchStart}
     ontouchend={onLightboxTouchEnd}
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6 backdrop-blur-md"
   >
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby="share-lightbox-title"
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && (previewFile = null)}
@@ -526,7 +565,7 @@
     >
       <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5 text-xs">
         <div class="flex min-w-0 items-center gap-2">
-          <span class="truncate font-medium">{previewFile.original_name}</span>
+          <span id="share-lightbox-title" class="truncate font-medium">{previewFile.original_name}</span>
           {#if folderFiles.length > 1 && previewIndex >= 0}
             <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
               {previewIndex + 1} / {folderFiles.length}
@@ -570,25 +609,27 @@
             <ChevronRight class="h-4 w-4" />
           </button>
         {/if}
-        {#if previewFile.kind === 'image'}
-          <img src={previewFile.raw_url} alt={previewFile.original_name} class="max-h-[76dvh] max-w-full object-contain" />
-        {:else if previewFile.kind === 'video'}
-          <!-- svelte-ignore a11y_media_has_caption -->
-          <video src={previewFile.raw_url} controls playsinline class="max-h-[76dvh] max-w-full"></video>
-        {:else if previewFile.kind === 'audio'}
-          <audio src={previewFile.raw_url} controls class="w-full max-w-md"></audio>
-        {:else}
-          <div class="py-10 text-center space-y-3 text-xs text-muted-foreground">
-            <p>{previewFile.mime_type} &middot; {formatBytes(previewFile.size)}</p>
-            <a
-              href={`${previewFile.raw_url}?download=1`}
-              download={previewFile.original_name}
-              class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background"
-            >
-              <Download class="h-3.5 w-3.5" /> {t('share.downloadFile')}
-            </a>
-          </div>
-        {/if}
+        {#key previewFile.id}
+          {#if previewFile.kind === 'image'}
+            <img src={previewFile.raw_url} alt={previewFile.original_name} class="max-h-[76dvh] max-w-full object-contain" />
+          {:else if previewFile.kind === 'video'}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video src={previewFile.raw_url} controls playsinline class="max-h-[76dvh] max-w-full"></video>
+          {:else if previewFile.kind === 'audio'}
+            <audio src={previewFile.raw_url} controls class="w-full max-w-md"></audio>
+          {:else}
+            <div class="py-10 text-center space-y-3 text-xs text-muted-foreground">
+              <p>{previewFile.mime_type} &middot; {formatBytes(previewFile.size)}</p>
+              <a
+                href={`${previewFile.raw_url}?download=1`}
+                download={previewFile.original_name}
+                class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background"
+              >
+                <Download class="h-3.5 w-3.5" /> {t('share.downloadFile')}
+              </a>
+            </div>
+          {/if}
+        {/key}
       </div>
     </div>
   </div>

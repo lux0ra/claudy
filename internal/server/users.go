@@ -294,6 +294,27 @@ func (s *Server) reserveUserQuota(ctx context.Context, ownerID string, addBytes 
 	}, nil
 }
 
+// remainingUserQuota returns the remaining bytes allowed for ownerID before hitting quota.
+// Returns (0, false, nil) when the user has unlimited quota.
+func (s *Server) remainingUserQuota(ctx context.Context, ownerID string) (remaining int64, limited bool, err error) {
+	u, err := s.db.GetUserByID(ctx, normalizeOwnerID(ownerID))
+	if err != nil || u.QuotaBytes <= 0 {
+		return 0, false, nil
+	}
+	used, err := s.db.GetUserQuotaUsedBytes(ctx, u.ID)
+	if err != nil {
+		return 0, true, err
+	}
+	s.quotaMu.Lock()
+	reserved := s.reservedQuota[u.ID]
+	s.quotaMu.Unlock()
+	rem := u.QuotaBytes - used - reserved
+	if rem < 0 {
+		rem = 0
+	}
+	return rem, true, nil
+}
+
 // --- Public Auth / Registration / Account Handlers ---
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {

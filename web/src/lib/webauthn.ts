@@ -3,6 +3,7 @@ import { api } from './api';
 export function isWebAuthnSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
+    window.isSecureContext === true &&
     typeof window.PublicKeyCredential !== 'undefined' &&
     typeof navigator !== 'undefined' &&
     typeof navigator.credentials !== 'undefined'

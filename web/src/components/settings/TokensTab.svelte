@@ -16,16 +16,22 @@
 
   let tokens = $state<APIToken[]>([]);
   let tokenName = $state('');
+  let tokenScopes = $state('upload');
   let tokenExpireDays = $state('0');
   let newSecret = $state('');
   let copiedSecret = $state(false);
   let copiedEndpoint = $state(false);
   let copiedWebDAV = $state(false);
+  let webdavEnabled = $state<boolean | null>(null);
 
   async function load() {
     try {
-      const tRes = await api.listTokens();
+      const [tRes, pol] = await Promise.all([
+        api.listTokens(),
+        api.getUploadPolicy().catch(() => null),
+      ]);
       tokens = tRes.tokens;
+      if (pol) webdavEnabled = !!pol.webdav_enabled;
     } catch (e) {
       onToast(translateError(e), 'err');
     }
@@ -40,7 +46,7 @@
       const days = Number(tokenExpireDays);
       const res = await api.createToken({
         name: tokenName.trim(),
-        scopes: 'upload',
+        scopes: tokenScopes,
         expire_days: days > 0 ? days : undefined,
       });
       newSecret = res.secret;
@@ -167,6 +173,10 @@
         required
         class="h-8 flex-1 min-w-[180px] rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
       />
+      <select bind:value={tokenScopes} class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground">
+        <option value="upload">{t('tokens.scopeUpload')}</option>
+        <option value="upload,webdav">{t('tokens.scopeUploadWebdav')}</option>
+      </select>
       <select bind:value={tokenExpireDays} class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground">
         <option value="0">{t('time.neverExpires')}</option>
         <option value="30">{t('time.days30')}</option>
@@ -203,6 +213,9 @@
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span class="font-medium break-all">{tok.name}</span>
                 <code class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{tok.prefix}...</code>
+                {#if tok.scopes && tok.scopes.includes('webdav')}
+                  <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground">{'WebDAV'}</span>
+                {/if}
                 {#if tok.revoked}
                   <span class="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">{t('common.revoked')}</span>
                 {/if}
@@ -289,7 +302,14 @@
   <section class="surface-panel p-5 space-y-3 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="space-y-0.5">
-        <h2 class="section-title">{t('tokens.webdavTitle')}</h2>
+        <div class="flex items-center gap-2">
+          <h2 class="section-title">{t('tokens.webdavTitle')}</h2>
+          {#if webdavEnabled !== null}
+            <span class={`rounded px-1.5 py-0.5 text-[10px] font-medium ${webdavEnabled ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground'}`}>
+              {webdavEnabled ? t('common.enabled') : t('tokens.webdavDisabledHint')}
+            </span>
+          {/if}
+        </div>
         <p class="text-[11px] text-muted-foreground">{t('tokens.webdavDesc')}</p>
       </div>
       <button

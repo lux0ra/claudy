@@ -33,7 +33,7 @@ func TestOptimizeJPEGShrinksQuality100(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newPath, newSize, newSHA, optimized, err := optimizeImageFile(src, "jpg", 1024)
+	newPath, newSize, newSHA, optimized, err := optimizeImageFile(src, "jpg", 1024, true)
 	if err != nil {
 		t.Fatalf("optimizeImageFile: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestOptimizePNGRecompressesUncompressed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newPath, newSize, _, optimized, err := optimizeImageFile(src, "png", 1024)
+	newPath, newSize, _, optimized, err := optimizeImageFile(src, "png", 1024, true)
 	if err != nil {
 		t.Fatalf("optimizeImageFile: %v", err)
 	}
@@ -98,5 +98,48 @@ func TestOptimizeSkipsTinyImages(t *testing.T) {
 	}
 	if optimized {
 		t.Fatalf("expected tiny image to be skipped")
+	}
+}
+
+func TestOptimizeSkipsAPNGAnd16BitPNG(t *testing.T) {
+	// 1. 16-bit NRGBA64 PNG must be skipped to prevent 8 Bpp OOM spikes on 1 GiB VPS.
+	img16 := image.NewNRGBA64(image.Rect(0, 0, 128, 128))
+	for y := 0; y < 128; y++ {
+		for x := 0; x < 128; x++ {
+			img16.SetNRGBA64(x, y, color.NRGBA64{R: uint16(x * 500), G: uint16(y * 500), B: 30000, A: 65535})
+		}
+	}
+	var raw16 bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&raw16, img16); err != nil {
+		t.Fatal(err)
+	}
+	src16 := filepath.Join(t.TempDir(), "16bit.png")
+	if err := os.WriteFile(src16, raw16.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, opt, err := optimizeImageFile(src16, "png", 1024, false); err != nil || opt {
+		t.Fatalf("expected 16-bit PNG to be skipped, got opt=%v err=%v", opt, err)
+	}
+
+	// 2. Animated PNG (contains acTL chunk before IDAT) must be skipped so animation is preserved.
+	img8 := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	var base8 bytes.Buffer
+	if err := enc.Encode(&base8, img8); err != nil {
+		t.Fatal(err)
+	}
+	raw := base8.Bytes()
+	afterIHDR := 8 + 4 + 4 + 13 + 4
+	var apng bytes.Buffer
+	apng.Write(raw[:afterIHDR])
+	// Minimal acTL chunk (length=8, type="acTL", num_frames=2, num_plays=0, dummy CRC)
+	apng.Write([]byte{0, 0, 0, 8, 'a', 'c', 'T', 'L', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0})
+	apng.Write(raw[afterIHDR:])
+	srcAPNG := filepath.Join(t.TempDir(), "anim.png")
+	if err := os.WriteFile(srcAPNG, apng.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, opt, err := optimizeImageFile(srcAPNG, "png", 1024, false); err != nil || opt {
+		t.Fatalf("expected APNG to be skipped, got opt=%v err=%v", opt, err)
 	}
 }

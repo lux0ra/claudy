@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 )
 
@@ -25,9 +26,10 @@ const (
 )
 
 type WebAuthnClientData struct {
-	Type      string `json:"type"`
-	Challenge string `json:"challenge"`
-	Origin    string `json:"origin"`
+	Type        string `json:"type"`
+	Challenge   string `json:"challenge"`
+	Origin      string `json:"origin"`
+	CrossOrigin bool   `json:"crossOrigin"`
 }
 
 type VerifiedRegistration struct {
@@ -117,6 +119,10 @@ func VerifyWebAuthnAssertion(clientDataJSON, authData, signature, pubKeySPKI []b
 	if authData[32]&0x01 == 0 {
 		return 0, errors.New("user presence flag not set")
 	}
+	// Passwordless sign-in uses passkey as sole factor, so require User Verification (UV = 0x04).
+	if authData[32]&0x04 == 0 {
+		return 0, errors.New("user verification flag not set")
+	}
 	newCount := binary.BigEndian.Uint32(authData[33:37])
 	if (prevSignCount > 0 || newCount > 0) && newCount <= prevSignCount {
 		return 0, errors.New("authenticator sign count did not advance")
@@ -177,6 +183,9 @@ func verifyClientData(raw []byte, wantType, wantChallenge, wantOrigin string) er
 	if !ConstantTimeEqual(wantChallenge, cd.Challenge) {
 		return errors.New("WebAuthn challenge mismatch")
 	}
+	if cd.CrossOrigin {
+		return errors.New("cross-origin WebAuthn ceremonies are not allowed")
+	}
 	if !ConstantTimeEqual(wantOrigin, cd.Origin) {
 		return fmt.Errorf("WebAuthn origin mismatch: got %q want %q", cd.Origin, wantOrigin)
 	}
@@ -228,14 +237,22 @@ func parseCOSEPublicKey(coseBytes []byte) (crypto.PublicKey, int, error) {
 	case kty == 3 && alg == COSEAlgRS256:
 		nBytes, okN := m[int64(-1)].([]byte)
 		eBytes, okE := m[int64(-2)].([]byte)
-		if !okN || !okE || len(nBytes) < 256 || len(eBytes) == 0 || len(eBytes) > 4 {
+		if !okN || !okE || len(nBytes) < 256 || len(nBytes) > 1024 || len(eBytes) == 0 || len(eBytes) > 4 {
 			return nil, 0, errors.New("invalid RS256 COSE key parameters")
 		}
-		eVal := int(new(big.Int).SetBytes(eBytes).Int64())
-		if eVal < 3 {
+		n := new(big.Int).SetBytes(nBytes)
+		if n.BitLen() < 2048 || n.BitLen() > 8192 {
+			return nil, 0, errors.New("RSA modulus bit length out of range (2048..8192)")
+		}
+		eBig := new(big.Int).SetBytes(eBytes)
+		if !eBig.IsInt64() {
 			return nil, 0, errors.New("invalid RSA exponent")
 		}
-		return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: eVal}, COSEAlgRS256, nil
+		eVal := eBig.Int64()
+		if eVal < 3 || eVal%2 == 0 || eVal > math.MaxInt32 {
+			return nil, 0, errors.New("invalid RSA exponent")
+		}
+		return &rsa.PublicKey{N: n, E: int(eVal)}, COSEAlgRS256, nil
 
 	case kty == 1 && alg == COSEAlgEdDSA:
 		crv, _ := cborInt(m[int64(-1)])
@@ -317,14 +334,14 @@ func decodeCBORDepth(data []byte, depth int) (any, []byte, error) {
 	switch major {
 	case 0: // unsigned int
 		v, err := readArg()
-		if err != nil {
-			return nil, nil, err
+		if err != nil || v > math.MaxInt64 {
+			return nil, nil, errors.New("invalid CBOR unsigned int")
 		}
 		return int64(v), rest, nil
 	case 1: // negative int
 		v, err := readArg()
-		if err != nil {
-			return nil, nil, err
+		if err != nil || v > math.MaxInt64 {
+			return nil, nil, errors.New("invalid CBOR negative int")
 		}
 		return -1 - int64(v), rest, nil
 	case 2: // byte string
@@ -343,7 +360,7 @@ func decodeCBORDepth(data []byte, depth int) (any, []byte, error) {
 		return string(rest[:n]), rest[n:], nil
 	case 4: // array
 		n, err := readArg()
-		if err != nil || n > 1024 {
+		if err != nil || n > 1024 || n > uint64(len(rest)) {
 			return nil, nil, errors.New("invalid CBOR array length")
 		}
 		arr := make([]any, 0, n)
@@ -358,7 +375,7 @@ func decodeCBORDepth(data []byte, depth int) (any, []byte, error) {
 		return arr, rest, nil
 	case 5: // map
 		n, err := readArg()
-		if err != nil || n > 1024 {
+		if err != nil || n > 1024 || n > uint64(len(rest)/2) {
 			return nil, nil, errors.New("invalid CBOR map length")
 		}
 		m := make(map[any]any, n)
@@ -366,6 +383,12 @@ func decodeCBORDepth(data []byte, depth int) (any, []byte, error) {
 			k, r1, err := decodeCBORDepth(rest, depth+1)
 			if err != nil {
 				return nil, nil, err
+			}
+			// Guard against runtime panic on unhashable CBOR map keys ([]byte, []any, map).
+			switch k.(type) {
+			case string, int64, bool:
+			default:
+				return nil, nil, errors.New("unsupported CBOR map key type")
 			}
 			v, r2, err := decodeCBORDepth(r1, depth+1)
 			if err != nil {

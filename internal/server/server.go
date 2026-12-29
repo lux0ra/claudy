@@ -78,7 +78,12 @@ type Server struct {
 	moveJobs          *moveJobManager
 	integrityJobs     *integrityManager
 	passkeyChallenges *passkeyChallengeStore
+	policyCache       atomic.Pointer[uploadPolicy]
 	urlFetchClient    *http.Client
+	urlUploadSem      chan struct{}
+	davFailTracker    *davAuthFailTracker
+	davLocks          *webdavLockStore
+	davPathLocks      *davPathLocker
 }
 
 // SetURLFetchClientForTest overrides the outbound HTTP client used by URL uploads in tests.
@@ -124,7 +129,12 @@ func New(deps Dependencies) *Server {
 		webFS:           deps.WebFS,
 		metaCache:       newMetaCache(512, 30*time.Second),
 		uploadSem:         make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
+		urlUploadSem:      make(chan struct{}, 2),
+		urlFetchClient:    newSafeURLFetchClient(),
 		passkeyChallenges: newPasskeyChallengeStore(),
+		davFailTracker:    newDAVAuthFailTracker(),
+		davLocks:          newWebDAVLockStore(),
+		davPathLocks:      newDAVPathLocker(),
 		uploadLimit:     ratelimit.New(45, 15),
 		authLimit:       ratelimit.New(10, 5),
 		authGlobalLimit: ratelimit.New(20, 10),
@@ -418,7 +428,7 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			start = time.Now()
 		}
 
-		if r.Body != nil && (p == "/api/upload" || p == "/api/admin/upload" || r.Method == "PATCH" && strings.HasPrefix(p, "/api/uploads/")) {
+		if r.Body != nil && (p == "/api/upload" || p == "/api/admin/upload" || (r.Method == "PATCH" && strings.HasPrefix(p, "/api/uploads/")) || (r.Method == http.MethodPut && strings.HasPrefix(p, "/dav/"))) {
 			r.Body = &transferBody{ReadCloser: r.Body, controller: http.NewResponseController(w)}
 		}
 		var outWriter http.ResponseWriter = w
@@ -669,24 +679,51 @@ func (s *Server) generateUniqueID(ctx context.Context) (string, error) {
 }
 
 func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput) (db.FileRecord, error) {
-	if in.TempPath != "" && in.Detected.Kind == "image" {
-		pol := s.getUploadPolicy(ctx)
-		if pol.StripEXIF {
-			if cleanPath, newSize, newSHA, stripped, err := media.StripImageMetadataFile(in.TempPath, in.Detected.Ext); err == nil && stripped {
-				oldTmp := in.TempPath
-				in.TempPath = cleanPath
-				in.Size = newSize
-				in.SHA256 = newSHA
-				s.local.RemoveTempFile(oldTmp)
+	origTempPath := in.TempPath
+	var derivedPaths []string
+	succeeded := false
+	defer func() {
+		// On error, clean up derived temp files while preserving origTempPath so callers
+		// (and resumable upload sessions) can clean up or retry cleanly.
+		if !succeeded {
+			for _, p := range derivedPaths {
+				if p != "" && p != origTempPath {
+					s.local.RemoveTempFile(p)
+				}
+			}
+			return
+		}
+		for _, p := range derivedPaths {
+			if p != "" && p != in.TempPath {
+				s.local.RemoveTempFile(p)
 			}
 		}
+		if origTempPath != "" && origTempPath != in.TempPath {
+			s.local.RemoveTempFile(origTempPath)
+		}
+	}()
+
+	if in.TempPath != "" && in.Detected.Kind == "image" {
+		pol := s.getUploadPolicy(ctx)
+		syncUploads := s.configSnapshot().SyncUploads
+		optimized := false
 		if pol.OptimizeImages {
-			if optPath, newSize, newSHA, optimized, err := media.OptimizeImageFile(in.TempPath, in.Detected.Ext); err == nil && optimized {
-				oldTmp := in.TempPath
+			// Run optimization first: Go jpeg/png re-encoding drops EXIF/GPS/XMP while baking
+			// EXIF Orientation into pixels and preserving ICC_PROFILE, avoiding double I/O.
+			if optPath, newSize, newSHA, didOpt, err := media.OptimizeImageFileSynced(in.TempPath, in.Detected.Ext, syncUploads); err == nil && didOpt {
+				derivedPaths = append(derivedPaths, optPath)
 				in.TempPath = optPath
 				in.Size = newSize
 				in.SHA256 = newSHA
-				s.local.RemoveTempFile(oldTmp)
+				optimized = true
+			}
+		}
+		if pol.StripEXIF && !optimized {
+			if cleanPath, newSize, newSHA, stripped, err := media.StripImageMetadataFileSynced(in.TempPath, in.Detected.Ext, syncUploads); err == nil && stripped {
+				derivedPaths = append(derivedPaths, cleanPath)
+				in.TempPath = cleanPath
+				in.Size = newSize
+				in.SHA256 = newSHA
 			}
 		}
 	}
@@ -856,10 +893,13 @@ func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput)
 	s.spaceMu.Unlock()
 	if err != nil {
 		if !deduped {
-			s.compensate(rec, in)
+			compIn := in
+			compIn.TempPath = origTempPath
+			s.compensate(rec, compIn)
 		}
 		return db.FileRecord{}, err
 	}
+	succeeded = true
 	s.local.RemoveTempFile(in.TempPath)
 	s.metaCache.Set(rec)
 	return rec, nil
@@ -1770,8 +1810,8 @@ func sanitizeFilename(name string) string {
 		}
 		return r
 	}, name)
-	if len(name) > 180 {
-		name = name[:180]
+	if runes := []rune(name); len(runes) > 180 {
+		name = string(runes[:180])
 	}
 	return name
 }

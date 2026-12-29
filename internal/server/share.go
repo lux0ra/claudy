@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -368,8 +369,8 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request, key str
 		return
 	}
 	var og string
-	// Never leak metadata for password-protected or one-time (burn-after-download) share links.
-	if !link.HasPassword && link.MaxDownloads != 1 {
+	// Never leak metadata or burn download limits for password-protected or download-limited share links.
+	if !link.HasPassword && link.MaxDownloads == 0 {
 		base := s.configSnapshot().BaseURL
 		viewURL := base + "/s/" + key
 		if link.TargetType == db.ShareTargetFile {
@@ -391,6 +392,10 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request, key str
 				b.WriteString(fmt.Sprintf(`<meta property="og:url" content="%s" />`+"\n", html.EscapeString(viewURL)))
 				b.WriteString(`<meta property="og:type" content="website" />` + "\n")
 				b.WriteString(`<meta name="twitter:card" content="summary" />` + "\n")
+				if base != "" {
+					oembedURL := base + "/api/oembed?url=" + url.QueryEscape(viewURL)
+					b.WriteString(fmt.Sprintf(`<link rel="alternate" type="application/json+oembed" href="%s" title="%s" />`+"\n", html.EscapeString(oembedURL), title))
+				}
 				og = b.String()
 			}
 		}

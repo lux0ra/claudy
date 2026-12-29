@@ -209,6 +209,95 @@ ORDER BY LOWER(f.name) ASC`, delCond, delCond, strings.Join(where, " AND "))
 	return out, rows.Err()
 }
 
+// FindFolderByName looks up a single active folder owned by ownerID inside parentID
+// without expensive correlated COUNT subqueries (used on WebDAV hot paths).
+func (d *DB) FindFolderByName(ctx context.Context, ownerID, parentID, name string) (FolderRecord, error) {
+	var f FolderRecord
+	var created, updated string
+	err := d.readSQL.QueryRowContext(ctx, `
+SELECT id, name, parent_id, created_at, updated_at, visibility, owner_id
+FROM folders
+WHERE owner_id = ? AND parent_id = ? AND name = ? AND deleted_at IS NULL
+LIMIT 1`, ownerID, strings.TrimSpace(parentID), name).Scan(
+		&f.ID, &f.Name, &f.ParentID, &created, &updated, &f.Visibility, &f.OwnerID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return FolderRecord{}, ErrFolderNotFound
+		}
+		return FolderRecord{}, err
+	}
+	f.Visibility = NormalizeVisibility(f.Visibility)
+	f.CreatedAt, _ = parseRFC3339Fast(created)
+	f.UpdatedAt, _ = parseRFC3339Fast(updated)
+	return f, nil
+}
+
+// ListChildFoldersLite returns active direct child folders for ownerID without COUNT subqueries.
+func (d *DB) ListChildFoldersLite(ctx context.Context, ownerID, parentID string) ([]FolderRecord, error) {
+	rows, err := d.readSQL.QueryContext(ctx, `
+SELECT id, name, parent_id, created_at, updated_at, visibility, owner_id
+FROM folders
+WHERE owner_id = ? AND parent_id = ? AND deleted_at IS NULL
+ORDER BY LOWER(name) ASC`, ownerID, strings.TrimSpace(parentID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]FolderRecord, 0)
+	for rows.Next() {
+		var f FolderRecord
+		var created, updated string
+		if err := rows.Scan(&f.ID, &f.Name, &f.ParentID, &created, &updated, &f.Visibility, &f.OwnerID); err != nil {
+			return nil, err
+		}
+		f.Visibility = NormalizeVisibility(f.Visibility)
+		f.CreatedAt, _ = parseRFC3339Fast(created)
+		f.UpdatedAt, _ = parseRFC3339Fast(updated)
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// FindFileInFolderByName finds an active file owned by ownerID inside folderID matching
+// either original_name or stored filename (avoids ListFiles's 60-item cap for WebDAV).
+func (d *DB) FindFileInFolderByName(ctx context.Context, ownerID, folderID, name string) (FileRecord, error) {
+	row := d.readSQL.QueryRowContext(ctx, `
+SELECT `+fileCols+`
+FROM files
+WHERE owner_id = ? AND folder_id = ? AND deleted_at IS NULL AND (original_name = ? OR filename = ?)
+ORDER BY CASE WHEN original_name = ? THEN 0 ELSE 1 END, uploaded_at DESC
+LIMIT 1`, ownerID, strings.TrimSpace(folderID), name, name, name)
+	return scanFile(row)
+}
+
+// ListFolderFilesAll returns active files owned by ownerID inside folderID up to maxLimit
+// (capped at 5000 for WebDAV directory listings).
+func (d *DB) ListFolderFilesAll(ctx context.Context, ownerID, folderID string, maxLimit int) ([]FileRecord, error) {
+	if maxLimit <= 0 || maxLimit > 5000 {
+		maxLimit = 5000
+	}
+	rows, err := d.readSQL.QueryContext(ctx, `
+SELECT `+fileCols+`
+FROM files
+WHERE owner_id = ? AND folder_id = ? AND deleted_at IS NULL
+ORDER BY LOWER(original_name) ASC, uploaded_at DESC
+LIMIT ?`, ownerID, strings.TrimSpace(folderID), maxLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]FileRecord, 0)
+	for rows.Next() {
+		rec, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) GetFolderBreadcrumbs(ctx context.Context, folderID string) ([]FolderRecord, error) {
 	if strings.TrimSpace(folderID) == "" {
 		return []FolderRecord{}, nil

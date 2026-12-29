@@ -111,7 +111,26 @@
   let urlUploadOpen = $state(false);
   let urlUploadValue = $state('');
   let urlUploading = $state(false);
+  let urlInputEl = $state<HTMLInputElement | null>(null);
+  let sharedPendingFiles = $state<File[]>([]);
   let currentUser = $state<UserProfile | null>(null);
+
+  $effect(() => {
+    if (urlUploadOpen) {
+      requestAnimationFrame(() => urlInputEl?.focus());
+    }
+  });
+
+  function refreshPasskeyStatus() {
+    if (!isWebAuthnSupported()) {
+      passkeyAvailable = false;
+      return;
+    }
+    api
+      .passkeyStatus()
+      .then((r) => (passkeyAvailable = !!(r.available && r.has_passkeys)))
+      .catch(() => (passkeyAvailable = false));
+  }
   let multiUser = $state<MultiUserInfo>({ enabled: false, registration_mode: 'closed' });
   let sharedFolders = $state<FolderShareItem[]>([]);
   let sharedFolderPerm = $state<'view' | 'edit' | ''>('');
@@ -810,8 +829,8 @@
             // Skip background stats polling on Settings where telemetry is not displayed (P-08).
             if (activeTab !== 'settings') loadStats();
           }, 15000);
-        } else if (isWebAuthnSupported()) {
-          api.passkeyStatus().then((r) => (passkeyAvailable = !!r.available)).catch(() => {});
+        } else {
+          refreshPasskeyStatus();
         }
       } finally {
         checkingAuth = false;
@@ -820,6 +839,20 @@
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!authenticated) return;
+      if (urlUploadOpen) {
+        if (e.key === 'Escape' && !urlUploading) {
+          e.preventDefault();
+          urlUploadOpen = false;
+        }
+        return;
+      }
+      if (sharedPendingFiles.length > 0) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          sharedPendingFiles = [];
+        }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         paletteOpen = !paletteOpen;
@@ -917,7 +950,7 @@
       statsInterval = setInterval(loadStats, 15000);
       consumeSharedTargetFiles();
     } catch (err) {
-      loginError = translateError(err, 'error.passkey_invalid');
+      loginError = translateError(err, 'err.passkey_invalid');
     } finally {
       passkeyLoggingIn = false;
     }
@@ -935,22 +968,33 @@
       const keys = await cache.keys();
       const extracted: File[] = [];
       for (const req of keys) {
+        if (req.url.endsWith('/manifest.json')) {
+          await cache.delete(req);
+          continue;
+        }
         const resp = await cache.match(req);
         if (!resp) continue;
         const blob = await resp.blob();
-        const rawName = resp.headers.get('X-Filename') || 'shared-file';
+        const rawName = resp.headers.get('X-File-Name') || resp.headers.get('X-Filename') || 'shared-file';
         let name = rawName;
         try { name = decodeURIComponent(rawName); } catch { /* keep raw */ }
         extracted.push(new File([blob], name, { type: blob.type || 'application/octet-stream' }));
         await cache.delete(req);
       }
+      // Require explicit user confirmation before uploading cached Share Target files (prevents Cross-Site Upload CSRF).
       if (extracted.length > 0) {
         await switchTab('files', false);
-        enqueueFiles(extracted);
+        sharedPendingFiles = extracted;
       }
     } catch {
       // non-critical
     }
+  }
+
+  function confirmSharedUpload() {
+    const batch = sharedPendingFiles;
+    sharedPendingFiles = [];
+    if (batch.length > 0) enqueueFiles(batch);
   }
 
   function toggleQuickTheme() {
@@ -974,10 +1018,10 @@
       });
       urlUploadValue = '';
       urlUploadOpen = false;
-      showToast(t('files.uploadFromUrlDone', { name: res.filename }));
+      showToast(t('files.uploadFromUrlDone', { name: res.original_name || res.filename }));
       await Promise.all([loadFiles(), loadStats(), loadFolders(false)]);
     } catch (err) {
-      showToast(translateError(err, 'error.url_fetch_failed'), 'err');
+      showToast(translateError(err, 'err.url_fetch_failed'), 'err');
     } finally {
       urlUploading = false;
     }
@@ -1000,6 +1044,7 @@
     selectedIds = new Set();
     if (statsInterval) clearInterval(statsInterval);
     window.history.pushState({}, '', '/login');
+    refreshPasskeyStatus();
   }
 
   function onSearchInput() {
@@ -1019,30 +1064,31 @@
     const snapFolderId = folderIdOverride !== undefined
       ? (folderIdOverride || undefined)
       : (section === 'folders' ? currentFolderId : undefined);
-    for (const f of arr) {
-      queue = [
-        ...queue,
-        {
-          uid: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          file: f,
-          status: 'queued',
-          percent: 0,
-          speedBps: 0,
-          etaSeconds: 0,
-          storage: snapStorage,
-          retentionDays: snapRetention,
-          pinned: snapPinned,
-          folderId: snapFolderId,
-        },
-      ];
-    }
+    const now = Date.now();
+    const additions: QueueItem[] = arr.map((f, idx) => ({
+      uid: `${now}-${idx}-${Math.random().toString(36).slice(2)}`,
+      file: f,
+      status: 'queued',
+      percent: 0,
+      speedBps: 0,
+      etaSeconds: 0,
+      storage: snapStorage,
+      retentionDays: snapRetention,
+      pinned: snapPinned,
+      folderId: snapFolderId,
+    }));
+    queue = [...queue, ...additions];
     pumpQueue();
   }
 
   // Recursive folder drag-and-drop via FileSystemEntry API (preserves virtual folder hierarchy)
+  const MAX_FOLDER_DROP_DEPTH = 16;
+  const MAX_FOLDER_DROP_FILES = 1000;
+
   async function handleDropUpload(e: DragEvent) {
     e.preventDefault();
     dragActive = false;
+    if (section === 'trash' || isReadOnlyShared || managedUser) return;
     const dt = e.dataTransfer;
     if (!dt) return;
 
@@ -1069,6 +1115,7 @@
     }
 
     const collected: { relDirs: string[]; file: File }[] = [];
+    let truncated = false;
     const readAllEntries = (dir: EntryLike): Promise<EntryLike[]> =>
       new Promise((resolve) => {
         const reader = dir.createReader?.();
@@ -1088,6 +1135,10 @@
       });
 
     const walk = async (entry: EntryLike, prefix: string[]) => {
+      if (collected.length >= MAX_FOLDER_DROP_FILES) {
+        truncated = true;
+        return;
+      }
       if (entry.isFile && entry.file) {
         const file = await new Promise<File | null>((resolve) =>
           entry.file!((f) => resolve(f), () => resolve(null))
@@ -1096,9 +1147,14 @@
           collected.push({ relDirs: prefix, file });
         }
       } else if (entry.isDirectory) {
+        if (prefix.length >= MAX_FOLDER_DROP_DEPTH) return;
         const children = await readAllEntries(entry);
         const nextPrefix = [...prefix, entry.name];
         for (const child of children) {
+          if (collected.length >= MAX_FOLDER_DROP_FILES) {
+            truncated = true;
+            break;
+          }
           await walk(child, nextPrefix);
         }
       }
@@ -1108,8 +1164,11 @@
       await walk(en, []);
     }
     if (collected.length === 0) return;
-
-    showToast(t('files.folderDropProgress', { count: collected.length }));
+    if (truncated) {
+      showToast(t('files.folderDropLimit', { max: MAX_FOLDER_DROP_FILES }), 'err');
+    } else {
+      showToast(t('files.folderDropProgress', { count: collected.length }));
+    }
     const baseParentId = section === 'folders' ? currentFolderId : '';
     const dirIdCache = new Map<string, string>();
     // Seed existing known folders so dropping into an existing name reuses it cleanly.
@@ -3672,6 +3731,8 @@
 {#if authenticated}
   <CommandPalette
     open={paletteOpen}
+    canUpload={!managedUser && section !== 'trash' && !isReadOnlyShared}
+    managedUserId={managedUser?.id || ''}
     folders={allFolders}
     {tags}
     onClose={() => (paletteOpen = false)}
@@ -3680,8 +3741,11 @@
     onOpenFolder={(id) => openFolder(id)}
     onSelectTag={(id) => selectSidebarTag(id)}
     onUpload={() => {
-      switchTab('files');
-      requestAnimationFrame(() => fileInputEl?.click());
+      if (activeTab === 'files' && fileInputEl) {
+        fileInputEl.click();
+      } else {
+        switchTab('files').then(() => fileInputEl?.click());
+      }
     }}
     onUploadUrl={() => {
       switchTab('files');
@@ -3721,6 +3785,7 @@
       </div>
       <form onsubmit={submitUrlUpload} class="space-y-3">
         <input
+          bind:this={urlInputEl}
           type="url"
           bind:value={urlUploadValue}
           placeholder={t('files.uploadFromUrlPlaceholder')}
@@ -3746,6 +3811,54 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+{/if}
+
+<!-- PWA Share Target Confirmation Modal (defends against Cross-Site Upload CSRF) -->
+{#if sharedPendingFiles.length > 0}
+  <div
+    role="presentation"
+    onclick={() => (sharedPendingFiles = [])}
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="shared-confirm-title"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.key === 'Escape' && (sharedPendingFiles = [])}
+      class="w-full max-w-md surface-panel p-5 space-y-4"
+    >
+      <div class="space-y-1">
+        <h2 id="shared-confirm-title" class="section-title">{t('files.sharedConfirmTitle')}</h2>
+        <p class="text-xs text-muted-foreground">{t('files.sharedConfirmDesc')}</p>
+      </div>
+      <div class="max-h-48 overflow-y-auto divide-y divide-border rounded-md border border-border inset-surface text-xs">
+        {#each sharedPendingFiles as sf, i (`${sf.name}-${i}`)}
+          <div class="flex items-center justify-between gap-2 px-3 py-2">
+            <span class="truncate font-medium text-foreground">{sf.name}</span>
+            <span class="shrink-0 font-mono text-[11px] text-muted-foreground">{formatBytes(sf.size)}</span>
+          </div>
+        {/each}
+      </div>
+      <div class="flex justify-end gap-2 text-xs">
+        <button
+          type="button"
+          onclick={() => (sharedPendingFiles = [])}
+          class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer"
+        >
+          {t('common.cancel')}
+        </button>
+        <button
+          type="button"
+          onclick={confirmSharedUpload}
+          class="h-8 rounded-md bg-foreground px-3.5 font-medium text-background hover:opacity-90 cursor-pointer"
+        >
+          {t('files.sharedConfirmAction', { count: sharedPendingFiles.length })}
+        </button>
+      </div>
     </div>
   </div>
 {/if}

@@ -45,18 +45,17 @@
     if (!uploadPolicy) return;
     savingPolicy = true;
     try {
-      const parsed = patch?.blocked_extensions ?? blockedExtText
-        .split(/[\s,;]+/)
-        .map((s) => s.trim().toLowerCase().replace(/^\.+/, ''))
-        .filter(Boolean);
-      const res = await api.updateUploadPolicy({
-        blocked_extensions: parsed,
-        strip_exif: patch?.strip_exif ?? uploadPolicy.strip_exif,
-        optimize_images: patch?.optimize_images ?? uploadPolicy.optimize_images,
-        webdav_enabled: patch?.webdav_enabled ?? uploadPolicy.webdav_enabled,
-      });
+      const payload = patch ?? {
+        blocked_extensions: blockedExtText
+          .split(/[\s,;]+/)
+          .map((s) => s.trim().toLowerCase().replace(/^\.+/, ''))
+          .filter(Boolean),
+      };
+      const res = await api.updateUploadPolicy(payload);
       uploadPolicy = res;
-      blockedExtText = res.blocked_extensions.join(', ');
+      if (payload.blocked_extensions !== undefined) {
+        blockedExtText = res.blocked_extensions.join(', ');
+      }
       onToast(t('policies.uploadPolicySaved'));
     } catch (err) {
       onToast(translateError(err), 'err');
@@ -169,6 +168,8 @@
         </div>
         <button
           type="button"
+          role="switch"
+          aria-checked={uploadPolicy.strip_exif}
           disabled={savingPolicy}
           onclick={() => saveUploadPolicy({ strip_exif: !uploadPolicy!.strip_exif })}
           class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
@@ -188,6 +189,8 @@
         </div>
         <button
           type="button"
+          role="switch"
+          aria-checked={uploadPolicy.optimize_images}
           disabled={savingPolicy}
           onclick={() => saveUploadPolicy({ optimize_images: !uploadPolicy!.optimize_images })}
           class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
@@ -207,6 +210,8 @@
         </div>
         <button
           type="button"
+          role="switch"
+          aria-checked={uploadPolicy.webdav_enabled}
           disabled={savingPolicy}
           onclick={() => saveUploadPolicy({ webdav_enabled: !uploadPolicy!.webdav_enabled })}
           class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
@@ -226,10 +231,7 @@
             <button
               type="button"
               disabled={savingPolicy}
-              onclick={() => {
-                blockedExtText = uploadPolicy!.dangerous_preset.join(', ');
-                saveUploadPolicy({ blocked_extensions: uploadPolicy!.dangerous_preset });
-              }}
+              onclick={() => saveUploadPolicy({ blocked_extensions: uploadPolicy!.dangerous_preset })}
               class="h-7 rounded-md border border-border bg-background px-2 text-[11px] hover:bg-accent cursor-pointer disabled:opacity-50"
             >
               {t('policies.applyDangerousPreset')}
@@ -238,10 +240,7 @@
               <button
                 type="button"
                 disabled={savingPolicy}
-                onclick={() => {
-                  blockedExtText = '';
-                  saveUploadPolicy({ blocked_extensions: [] });
-                }}
+                onclick={() => saveUploadPolicy({ blocked_extensions: [] })}
                 class="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50"
               >
                 {t('policies.clearBlocked')}
@@ -249,7 +248,7 @@
             {/if}
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <form onsubmit={(e) => { e.preventDefault(); saveUploadPolicy(); }} class="flex flex-wrap items-center gap-2">
           <input
             id="blocked-ext-input"
             type="text"
@@ -258,14 +257,13 @@
             class="h-8 flex-1 min-w-[200px] rounded-md border border-border bg-background px-2.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
           />
           <button
-            type="button"
+            type="submit"
             disabled={savingPolicy}
-            onclick={() => saveUploadPolicy()}
             class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             {savingPolicy ? t('common.saving') : t('common.save')}
           </button>
-        </div>
+        </form>
       </div>
     </section>
   {/if}

@@ -127,3 +127,52 @@ func TestStripPNGMetadataDropsEXIFAndText(t *testing.T) {
 		t.Fatalf("cleaned PNG invalid: %v", err)
 	}
 }
+
+func TestStripJPEGPreservesOrientationAndDropsGPS(t *testing.T) {
+	dir := t.TempDir()
+	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
+	var base bytes.Buffer
+	if err := jpeg.Encode(&base, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	raw := base.Bytes()
+
+	// Build an APP1 EXIF segment containing Orientation=6 plus trailing GPS secret text.
+	var app1Payload bytes.Buffer
+	app1Payload.WriteString("Exif\x00\x00")
+	// Big-endian TIFF header + 1 IFD0 entry (Orientation=6)
+	app1Payload.Write([]byte{'M', 'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08})
+	app1Payload.Write([]byte{0x00, 0x01}) // 1 entry
+	app1Payload.Write([]byte{0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00})
+	app1Payload.Write([]byte{0x00, 0x00, 0x00, 0x00})
+	app1Payload.WriteString("SECRET_GPS_COORDS_55.7558_37.6173")
+
+	var withExif bytes.Buffer
+	withExif.Write(raw[:2]) // SOI
+	withExif.Write([]byte{0xFF, 0xE1})
+	var lb [2]byte
+	binary.BigEndian.PutUint16(lb[:], uint16(app1Payload.Len()+2))
+	withExif.Write(lb[:])
+	withExif.Write(app1Payload.Bytes())
+	withExif.Write(raw[2:])
+
+	src := filepath.Join(dir, "portrait.jpg")
+	if err := os.WriteFile(src, withExif.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, _, stripped, err := StripImageMetadataFileSynced(src, "jpg", true)
+	if err != nil || !stripped {
+		t.Fatalf("expected stripped JPEG, got stripped=%v err=%v", stripped, err)
+	}
+	defer os.Remove(out)
+
+	cleaned, _ := os.ReadFile(out)
+	if bytes.Contains(cleaned, []byte("SECRET_GPS_COORDS")) {
+		t.Fatal("GPS metadata leaked after stripping")
+	}
+	orient, _ := scanJPEGPreserve(bytes.NewReader(cleaned))
+	if orient != 6 {
+		t.Fatalf("expected EXIF Orientation=6 to be preserved, got %d", orient)
+	}
+}

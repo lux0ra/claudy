@@ -63,21 +63,28 @@ func buildRichFileOGTags(baseURL, viewURL, directURL, thumbURL string, rec db.Fi
 	switch rec.Kind {
 	case "image":
 		b.WriteString(`<meta property="og:type" content="website" />` + "\n")
-		b.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", escDirect))
-		if rec.MIMEType != "" {
-			b.WriteString(fmt.Sprintf(`<meta property="og:image:type" content="%s" />`+"\n", html.EscapeString(rec.MIMEType)))
+		// Do not point social unfurlers at dangerous inline image types (e.g. SVG served as attachment).
+		if !storage.IsDangerousInline(rec.MIMEType, rec.Ext) {
+			b.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", escDirect))
+			if rec.MIMEType != "" {
+				b.WriteString(fmt.Sprintf(`<meta property="og:image:type" content="%s" />`+"\n", html.EscapeString(rec.MIMEType)))
+			}
+			if rec.Width > 0 && rec.Height > 0 {
+				b.WriteString(fmt.Sprintf(`<meta property="og:image:width" content="%d" />`+"\n", rec.Width))
+				b.WriteString(fmt.Sprintf(`<meta property="og:image:height" content="%d" />`+"\n", rec.Height))
+			}
+			b.WriteString(`<meta name="twitter:card" content="summary_large_image" />` + "\n")
+			b.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", escDirect))
+		} else {
+			b.WriteString(`<meta name="twitter:card" content="summary" />` + "\n")
 		}
-		if rec.Width > 0 && rec.Height > 0 {
-			b.WriteString(fmt.Sprintf(`<meta property="og:image:width" content="%d" />`+"\n", rec.Width))
-			b.WriteString(fmt.Sprintf(`<meta property="og:image:height" content="%d" />`+"\n", rec.Height))
-		}
-		b.WriteString(`<meta name="twitter:card" content="summary_large_image" />` + "\n")
-		b.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", escDirect))
 
 	case "video":
 		b.WriteString(`<meta property="og:type" content="video.other" />` + "\n")
 		b.WriteString(fmt.Sprintf(`<meta property="og:video" content="%s" />`+"\n", escDirect))
-		b.WriteString(fmt.Sprintf(`<meta property="og:video:secure_url" content="%s" />`+"\n", escDirect))
+		if strings.HasPrefix(directURL, "https://") {
+			b.WriteString(fmt.Sprintf(`<meta property="og:video:secure_url" content="%s" />`+"\n", escDirect))
+		}
 		if rec.MIMEType != "" {
 			b.WriteString(fmt.Sprintf(`<meta property="og:video:type" content="%s" />`+"\n", html.EscapeString(rec.MIMEType)))
 		}
@@ -150,41 +157,38 @@ func (s *Server) handleOEmbed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Case 1: /s/{key} or custom share slug
-	shareKey := ""
-	if strings.HasPrefix(clean, "s/") {
-		shareKey = strings.TrimPrefix(clean, "s/")
-	} else if !strings.Contains(clean, "/") && !storage.IsValidAnyID(clean) {
-		shareKey = clean
-	}
-
-	if shareKey != "" && !strings.Contains(shareKey, "/") {
+	serveShareOEmbed := func(shareKey string) bool {
+		if shareKey == "" || strings.Contains(shareKey, "/") {
+			return false
+		}
 		link, status, _ := s.resolveActiveShare(r.Context(), shareKey)
-		if status != http.StatusOK || link.HasPassword || link.MaxDownloads == 1 {
-			jsonError(w, http.StatusNotFound, "not found")
-			return
+		// Never expose metadata or direct download URLs for password-protected or download-limited shares.
+		if status != http.StatusOK || link.HasPassword || link.MaxDownloads > 0 {
+			return false
 		}
 		if link.TargetType == db.ShareTargetFile {
 			rec, err := s.db.GetByID(r.Context(), link.TargetID)
 			if err != nil || rec.DeletedAt != nil {
-				jsonError(w, http.StatusNotFound, "not found")
-				return
+				return false
+			}
+			if rec.Kind == "image" && (rec.Width <= 0 || rec.Height <= 0) {
+				s.lazyBackfillMeta(r.Context(), &rec)
 			}
 			directURL := base + "/api/shares/" + shareKey + "/download"
 			thumbURL := ""
 			if rec.ThumbPath != "" {
 				thumbURL = base + "/api/shares/" + shareKey + "/thumb"
 			}
-			s.writeOEmbedFile(w, base, directURL, thumbURL, rec)
-			return
+			s.writeOEmbedFile(w, base, directURL, thumbURL, rec, true)
+			return true
 		}
 		if link.TargetType == db.ShareTargetFolder {
 			fl, err := s.db.GetActiveFolder(r.Context(), link.TargetID)
 			if err != nil {
-				jsonError(w, http.StatusNotFound, "not found")
-				return
+				return false
 			}
-			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			jsonReply(w, http.StatusOK, map[string]any{
 				"version":       "1.0",
 				"type":          "link",
@@ -193,42 +197,61 @@ func (s *Server) handleOEmbed(w http.ResponseWriter, r *http.Request) {
 				"title":         fl.Name,
 				"author_name":   "Shared folder on Claudy",
 			})
-			return
+			return true
 		}
-		jsonError(w, http.StatusNotFound, "not found")
+		return false
+	}
+
+	// Case 1: explicit /s/{key}
+	if strings.HasPrefix(clean, "s/") {
+		if !serveShareOEmbed(strings.TrimPrefix(clean, "s/")) {
+			jsonError(w, http.StatusNotFound, "not found")
+		}
 		return
 	}
 
-	// Case 2: /{id} or /v/{id}
+	// Case 2: /{id} or /v/{id} (with fallback to custom share slug if 12-char slug looks like a file ID)
 	id := clean
+	explicitFileRoute := false
 	if strings.HasPrefix(clean, "v/") {
 		id = strings.TrimPrefix(clean, "v/")
+		explicitFileRoute = true
 	}
-	if strings.Contains(id, "/") || !storage.IsValidAnyID(id) {
-		jsonError(w, http.StatusNotFound, "not found")
+	if !strings.Contains(id, "/") && storage.IsValidAnyID(id) {
+		if rec, err := s.lookupFileByID(r.Context(), id); err == nil {
+			// Never expose private or restricted files in oEmbed.
+			priv, err := s.db.IsFileEffectivelyPrivate(r.Context(), rec)
+			if err != nil || priv {
+				jsonError(w, http.StatusNotFound, "not found")
+				return
+			}
+			if rec.Kind == "image" && (rec.Width <= 0 || rec.Height <= 0) {
+				s.lazyBackfillMeta(r.Context(), &rec)
+			}
+			directURL := s.shortDirectURL(rec)
+			thumbURL := ""
+			if rec.ThumbPath != "" {
+				thumbURL = base + "/api/files/" + rec.ID + "/thumb"
+			}
+			s.writeOEmbedFile(w, base, directURL, thumbURL, rec, false)
+			return
+		}
+	}
+
+	// Case 3: custom root share slug (including 12-char alphanumeric slugs not matching any file ID)
+	if !explicitFileRoute && !strings.Contains(clean, "/") && serveShareOEmbed(clean) {
 		return
 	}
-	rec, err := s.lookupFileByID(r.Context(), id)
-	if err != nil {
-		jsonError(w, http.StatusNotFound, "not found")
-		return
-	}
-	// Never expose private or restricted files in oEmbed.
-	priv, err := s.db.IsFileEffectivelyPrivate(r.Context(), rec)
-	if err != nil || priv {
-		jsonError(w, http.StatusNotFound, "not found")
-		return
-	}
-	directURL := s.shortDirectURL(rec)
-	thumbURL := ""
-	if rec.ThumbPath != "" {
-		thumbURL = base + "/api/files/" + rec.ID + "/thumb"
-	}
-	s.writeOEmbedFile(w, base, directURL, thumbURL, rec)
+	jsonError(w, http.StatusNotFound, "not found")
 }
 
-func (s *Server) writeOEmbedFile(w http.ResponseWriter, base, directURL, thumbURL string, rec db.FileRecord) {
-	w.Header().Set("Cache-Control", "public, max-age=300")
+func (s *Server) writeOEmbedFile(w http.ResponseWriter, base, directURL, thumbURL string, rec db.FileRecord, isShare bool) {
+	if isShare {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	}
 	resp := map[string]any{
 		"version":       "1.0",
 		"provider_name": "Claudy",
@@ -236,13 +259,12 @@ func (s *Server) writeOEmbedFile(w http.ResponseWriter, base, directURL, thumbUR
 		"title":         rec.OriginalName,
 		"author_name":   buildFileOGDescription(rec),
 	}
-	if rec.Kind == "image" {
+	// oEmbed 1.0 requires width & height for type="photo"; fall back to "link" when dimensions are unavailable or unsafe inline.
+	if rec.Kind == "image" && !storage.IsDangerousInline(rec.MIMEType, rec.Ext) && rec.Width > 0 && rec.Height > 0 {
 		resp["type"] = "photo"
 		resp["url"] = directURL
-		if rec.Width > 0 && rec.Height > 0 {
-			resp["width"] = rec.Width
-			resp["height"] = rec.Height
-		}
+		resp["width"] = rec.Width
+		resp["height"] = rec.Height
 	} else {
 		resp["type"] = "link"
 	}

@@ -49,6 +49,7 @@
   let passkeys = $state<PasskeyItem[]>([]);
   let passkeyName = $state('');
   let addingPasskey = $state(false);
+  let deletingPasskeyId = $state<string | null>(null);
   const webauthnSupported = isWebAuthnSupported();
 
   // Personal appearance preferences (saved locally in browser)
@@ -107,12 +108,16 @@
   }
 
   async function handleDeletePasskey(id: string) {
+    if (deletingPasskeyId) return;
+    deletingPasskeyId = id;
     try {
       await api.deletePasskey(id);
       passkeys = passkeys.filter((p) => p.id !== id);
       onToast(t('passkey.removed'));
     } catch (err) {
       onToast(translateError(err), 'err');
+    } finally {
+      deletingPasskeyId = null;
     }
   }
 
@@ -418,7 +423,7 @@
           type="text"
           bind:value={passkeyName}
           placeholder={t('passkey.namePlaceholder')}
-          maxlength="80"
+          maxlength="64"
           class="h-8 flex-1 min-w-[180px] rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
         />
         <button
@@ -453,8 +458,9 @@
             </div>
             <button
               type="button"
+              disabled={deletingPasskeyId === pk.id}
               onclick={() => handleDeletePasskey(pk.id)}
-              class="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-[11px] text-destructive hover:bg-destructive/10 cursor-pointer"
+              class="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-50 cursor-pointer"
             >
               <Trash2 class="h-3 w-3" /> {t('common.delete')}
             </button>

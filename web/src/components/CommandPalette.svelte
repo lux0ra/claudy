@@ -15,12 +15,15 @@
     Tag,
     Trash2,
     Upload,
+    X,
   } from 'lucide-svelte';
   import { api, type FileItem, type FolderItem, type TagItem } from '../lib/api';
   import { formatBytes, t } from '../lib/i18n/index.svelte';
 
   let {
     open = false,
+    canUpload = true,
+    managedUserId = '',
     folders = [],
     tags = [],
     onClose,
@@ -35,6 +38,8 @@
     onToggleTheme,
   }: {
     open: boolean;
+    canUpload?: boolean;
+    managedUserId?: string;
     folders: FolderItem[];
     tags: TagItem[];
     onClose: () => void;
@@ -64,15 +69,23 @@
   let fileResults = $state<FileItem[]>([]);
   let searching = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
+  let prevFocused: HTMLElement | null = null;
 
   $effect(() => {
     if (open) {
+      prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       query = '';
       selectedIdx = 0;
       fileResults = [];
+      document.body.style.overflow = 'hidden';
       requestAnimationFrame(() => inputEl?.focus());
+      return () => {
+        document.body.style.overflow = '';
+        prevFocused?.focus?.();
+      };
     }
   });
 
@@ -97,6 +110,10 @@
         if (seq === searchSeq) searching = false;
       }
     }, 150);
+    return () => {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchSeq++;
+    };
   });
 
   onDestroy(() => {
@@ -113,12 +130,16 @@
     const out: PaletteItem[] = [];
 
     const actions: PaletteItem[] = [
-      { id: 'act-upload', group: t('cmd.groupActions'), label: t('cmd.actionUpload'), kind: 'action', icon: Upload, run: () => exec(onUpload) },
-      ...(onUploadUrl
-        ? [{ id: 'act-url', group: t('cmd.groupActions'), label: t('cmd.actionUploadUrl'), kind: 'action' as const, icon: Link2, run: () => exec(onUploadUrl) }]
+      ...(canUpload
+        ? [
+            { id: 'act-upload', group: t('cmd.groupActions'), label: t('cmd.actionUpload'), kind: 'action' as const, icon: Upload, run: () => exec(onUpload) },
+            ...(onUploadUrl
+              ? [{ id: 'act-url', group: t('cmd.groupActions'), label: t('cmd.actionUploadUrl'), kind: 'action' as const, icon: Link2, run: () => exec(onUploadUrl) }]
+              : []),
+            { id: 'act-note', group: t('cmd.groupActions'), label: t('cmd.actionNewNote'), kind: 'action' as const, icon: StickyNote, run: () => exec(onNewNote) },
+            { id: 'act-folder', group: t('cmd.groupActions'), label: t('cmd.actionNewFolder'), kind: 'action' as const, icon: FolderPlus, run: () => exec(onNewFolder) },
+          ]
         : []),
-      { id: 'act-note', group: t('cmd.groupActions'), label: t('cmd.actionNewNote'), kind: 'action', icon: StickyNote, run: () => exec(onNewNote) },
-      { id: 'act-folder', group: t('cmd.groupActions'), label: t('cmd.actionNewFolder'), kind: 'action', icon: FolderPlus, run: () => exec(onNewFolder) },
       { id: 'act-theme', group: t('cmd.groupActions'), label: t('cmd.actionToggleTheme'), kind: 'action', icon: Moon, run: () => exec(onToggleTheme) },
     ];
     for (const a of actions) {
@@ -165,6 +186,7 @@
       });
     }
 
+    const suffix = managedUserId ? `?as_user=${encodeURIComponent(managedUserId)}` : '';
     for (const f of fileResults) {
       out.push({
         id: `file-${f.id}`,
@@ -173,7 +195,7 @@
         meta: formatBytes(f.size),
         kind: 'file',
         icon: FileIcon,
-        run: () => exec(() => { window.location.href = `/${f.id}`; }),
+        run: () => exec(() => { window.location.href = `/${f.id}${suffix}`; }),
       });
     }
 
@@ -186,11 +208,21 @@
     }
   });
 
+  $effect(() => {
+    if (!open || !listEl) return;
+    const active = listEl.querySelector(`[data-idx="${selectedIdx}"]`) as HTMLElement | null;
+    active?.scrollIntoView?.({ block: 'nearest' });
+  });
+
   function onKeydown(e: KeyboardEvent) {
     if (!open) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
+    } else if (e.key === 'Tab') {
+      // Keep keyboard focus trapped inside the command palette while open.
+      e.preventDefault();
+      inputEl?.focus();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedIdx = items.length ? (selectedIdx + 1) % items.length : 0;
@@ -204,11 +236,13 @@
   }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 {#if open}
   <div
     role="presentation"
     onclick={onClose}
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-[12vh] backdrop-blur-[2px]"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-4 sm:pt-[12vh] backdrop-blur-[2px]"
   >
     <div
       role="dialog"
@@ -216,7 +250,7 @@
       aria-label={t('cmd.placeholder')}
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
-      onkeydown={onKeydown}
+      onkeydown={(e) => e.stopPropagation()}
       class="w-full max-w-lg overflow-hidden surface-panel"
     >
       <div class="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
@@ -224,6 +258,10 @@
         <input
           bind:this={inputEl}
           type="text"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="cmd-palette-listbox"
+          aria-activedescendant={items[selectedIdx] ? `cmd-opt-${items[selectedIdx].id}` : undefined}
           bind:value={query}
           placeholder={t('cmd.placeholder')}
           class="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
@@ -232,9 +270,22 @@
           <div class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
         {/if}
         <kbd class="hidden sm:inline-flex rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{'Esc'}</kbd>
+        <button
+          type="button"
+          onclick={onClose}
+          aria-label={t('common.close')}
+          class="sm:hidden inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+        >
+          <X class="h-4 w-4" />
+        </button>
       </div>
 
-      <div class="max-h-[54vh] overflow-y-auto p-1.5">
+      <div
+        bind:this={listEl}
+        id="cmd-palette-listbox"
+        role="listbox"
+        class="max-h-[54vh] overflow-y-auto p-1.5"
+      >
         {#if items.length === 0}
           <p class="px-3 py-8 text-center text-xs text-muted-foreground">{t('cmd.noResults')}</p>
         {:else}
@@ -247,7 +298,11 @@
               </div>
             {/if}
             <button
+              id={`cmd-opt-${item.id}`}
               type="button"
+              role="option"
+              aria-selected={selectedIdx === idx}
+              data-idx={idx}
               onmouseenter={() => (selectedIdx = idx)}
               onclick={item.run}
               class={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
@@ -266,7 +321,7 @@
         {/if}
       </div>
 
-      <div class="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
+      <div class="hidden sm:block border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
         {t('cmd.hint')}
       </div>
     </div>

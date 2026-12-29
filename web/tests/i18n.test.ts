@@ -75,4 +75,19 @@ describe('i18n core', () => {
     assert.ok(hits.some((h) => h.includes('Hardcoded text') && h.includes('Hello world')));
     assert.ok(!hits.some((h) => h.includes('vCPU')));
   });
+
+  it('has EN and RU translations for all new server error codes under err.* prefix', () => {
+    const codes = [
+      'err.extension_blocked',
+      'err.passkey_challenge_expired',
+      'err.passkey_invalid',
+      'err.url_blocked',
+      'err.url_invalid',
+      'err.url_fetch_failed',
+    ] as const;
+    for (const key of codes) {
+      assert.ok(en[key] && en[key].length > 0, `missing en[${key}]`);
+      assert.ok(ru[key] && ru[key].length > 0, `missing ru[${key}]`);
+    }
+  });
 });

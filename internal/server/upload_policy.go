@@ -23,10 +23,11 @@ var DefaultDangerousExtensions = []string{
 }
 
 type uploadPolicy struct {
-	BlockedExtensions []string `json:"blocked_extensions"`
-	StripEXIF         bool     `json:"strip_exif"`
-	OptimizeImages    bool     `json:"optimize_images"`
-	WebDAVEnabled     bool     `json:"webdav_enabled"`
+	BlockedExtensions []string            `json:"blocked_extensions"`
+	StripEXIF         bool                `json:"strip_exif"`
+	OptimizeImages    bool                `json:"optimize_images"`
+	WebDAVEnabled     bool                `json:"webdav_enabled"`
+	blockedSet        map[string]struct{} // precomputed for O(1) hot-path lookups
 }
 
 func normalizeExtensions(raw []string) []string {
@@ -63,6 +64,9 @@ func normalizeExtensions(raw []string) []string {
 }
 
 func (s *Server) getUploadPolicy(ctx context.Context) uploadPolicy {
+	if cached := s.policyCache.Load(); cached != nil {
+		return *cached
+	}
 	p := uploadPolicy{BlockedExtensions: []string{}}
 	if s.db == nil {
 		return p
@@ -84,6 +88,15 @@ func (s *Server) getUploadPolicy(ctx context.Context) uploadPolicy {
 	if raw, ok, err := s.db.GetSetting(ctx, settingWebDAVEnabled); err == nil && ok {
 		p.WebDAVEnabled = raw == "1" || strings.EqualFold(raw, "true")
 	}
+	if len(p.BlockedExtensions) > 0 {
+		set := make(map[string]struct{}, len(p.BlockedExtensions))
+		for _, ext := range p.BlockedExtensions {
+			set[ext] = struct{}{}
+		}
+		p.blockedSet = set
+	}
+	cp := p
+	s.policyCache.Store(&cp)
 	return p
 }
 
@@ -91,24 +104,32 @@ func (s *Server) getUploadPolicy(ctx context.Context) uploadPolicy {
 // user-supplied filename extension or the content-detected extension.
 func (s *Server) blockedExtensionFor(ctx context.Context, filename, detectedExt string) string {
 	pol := s.getUploadPolicy(ctx)
-	if len(pol.BlockedExtensions) == 0 {
+	if len(pol.blockedSet) == 0 {
 		return ""
-	}
-	blocked := make(map[string]struct{}, len(pol.BlockedExtensions))
-	for _, ext := range pol.BlockedExtensions {
-		blocked[ext] = struct{}{}
 	}
 	check := func(ext string) string {
 		e := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ext, ".")))
 		if e == "" {
 			return ""
 		}
-		if _, hit := blocked[e]; hit {
+		if _, hit := pol.blockedSet[e]; hit {
 			return e
+		}
+		// Treat jpg/jpeg as aliases so blocking either covers both.
+		if e == "jpg" {
+			if _, hit := pol.blockedSet["jpeg"]; hit {
+				return "jpeg"
+			}
+		} else if e == "jpeg" {
+			if _, hit := pol.blockedSet["jpg"]; hit {
+				return "jpg"
+			}
 		}
 		return ""
 	}
-	if hit := check(path.Ext(strings.TrimSpace(filename))); hit != "" {
+	// Strip trailing dots/spaces so "payload.exe." cannot bypass path.Ext on Windows clients.
+	trimmed := strings.TrimRight(strings.TrimSpace(filename), ". ")
+	if hit := check(path.Ext(trimmed)); hit != "" {
 		return hit
 	}
 	return check(detectedExt)
@@ -174,5 +195,6 @@ func (s *Server) handleUpdateUploadPolicy(w http.ResponseWriter, r *http.Request
 	if !saveBool(settingWebDAVEnabled, body.WebDAVEnabled) {
 		return
 	}
+	s.policyCache.Store(nil)
 	s.handleGetUploadPolicy(w, r)
 }

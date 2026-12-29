@@ -18,8 +18,10 @@ import (
 	"strings"
 	"time"
 
+	"macshot-go/internal/db"
 	"macshot-go/internal/media"
 	"macshot-go/internal/netpolicy"
+	"macshot-go/internal/ratelimit"
 	"macshot-go/internal/storage"
 )
 
@@ -51,6 +53,9 @@ func validateRemoteURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("URLs with embedded credentials are not allowed")
 	}
+	if port := u.Port(); port != "" && port != "80" && port != "443" {
+		return nil, errSSRFBlocked
+	}
 	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !isPublicRemoteIP(ip) {
 		return nil, errSSRFBlocked
 	}
@@ -60,39 +65,58 @@ func validateRemoteURL(raw string) (*url.URL, error) {
 func newSafeURLFetchClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	tr := &http.Transport{
-		Proxy:               nil, // never bypass IP policy via ambient proxy
-		TLSHandshakeTimeout: 10 * time.Second,
+		Proxy:                 nil, // never bypass IP policy via ambient proxy
+		DisableCompression:    true, // prevent gzip bombs and preserve .tar.gz / Content-Length checks
+		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
-		MaxIdleConns:        8,
-		IdleConnTimeout:     30 * time.Second,
+		MaxIdleConns:          8,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
-			// Resolve and pin to a verified public IP to defeat DNS rebinding.
+			if port != "80" && port != "443" {
+				return nil, errSSRFBlocked
+			}
+			// Resolve and verify EVERY returned IP before dialing to defeat DNS rebinding.
 			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 			if err != nil || len(ips) == 0 {
 				return nil, fmt.Errorf("failed to resolve host: %w", err)
 			}
-			var chosen netip.Addr
+			v4 := make([]netip.Addr, 0, len(ips))
+			v6 := make([]netip.Addr, 0, len(ips))
 			for _, ip := range ips {
 				if !isPublicRemoteIP(ip) {
 					return nil, errSSRFBlocked
 				}
-				if !chosen.IsValid() {
-					chosen = ip.Unmap()
+				u := ip.Unmap()
+				if u.Is4() {
+					v4 = append(v4, u)
+				} else {
+					v6 = append(v6, u)
 				}
 			}
-			if !chosen.IsValid() {
+			// Try IPv4 first then IPv6 so IPv4-only VPS hosts never fail on dual-stack domains.
+			candidates := append(v4, v6...)
+			if len(candidates) == 0 {
 				return nil, errSSRFBlocked
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+			var lastErr error
+			for _, cand := range candidates {
+				conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(cand.String(), port))
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
 		Transport: tr,
-		Timeout:   90 * time.Second,
+		Timeout:   60 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
@@ -114,19 +138,61 @@ func filenameFromURLResponse(resp *http.Response) string {
 		}
 	}
 	if resp.Request != nil && resp.Request.URL != nil {
+		// resp.Request.URL.Path is already unescaped by net/url; do not double-unescape.
 		base := path.Base(resp.Request.URL.Path)
 		if base != "" && base != "/" && base != "." {
-			if unesc, err := url.PathUnescape(base); err == nil && unesc != "" {
-				base = unesc
-			}
 			return sanitizeFilename(base)
 		}
 	}
 	return ""
 }
 
+func extHintFromContentType(ct string) string {
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil || mt == "" || mt == "application/octet-stream" {
+		return ""
+	}
+	switch strings.ToLower(mt) {
+	case "image/jpeg":
+		return "jpg"
+	case "image/png":
+		return "png"
+	case "image/webp":
+		return "webp"
+	case "image/gif":
+		return "gif"
+	case "image/svg+xml":
+		return "svg"
+	case "application/pdf":
+		return "pdf"
+	case "application/json":
+		return "json"
+	case "text/markdown":
+		return "md"
+	case "text/csv":
+		return "csv"
+	case "text/plain":
+		return "txt"
+	case "video/mp4":
+		return "mp4"
+	case "video/webm":
+		return "webm"
+	case "audio/mpeg":
+		return "mp3"
+	}
+	if exts, err := mime.ExtensionsByType(mt); err == nil && len(exts) > 0 {
+		return strings.TrimPrefix(exts[0], ".")
+	}
+	return ""
+}
+
 // POST /api/admin/upload-url (authenticated user + CSRF)
 func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request) {
+	ip := ratelimit.ClientIP(r, s.cfg.TrustProxyHeaders)
+	if !s.uploadLimit.Allow(ip) {
+		jsonError(w, http.StatusTooManyRequests, "Rate limit exceeded")
+		return
+	}
 	_, u, managed, ok := s.resolveFileOwner(w, r)
 	if !ok {
 		return
@@ -160,26 +226,33 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 	folderID := strings.TrimSpace(body.FolderID)
 	fileOwnerID := u.ID
 	if folderID != "" {
-		folder, ferr := s.db.GetFolder(r.Context(), folderID)
-		if ferr != nil || folder.DeletedAt != nil {
-			jsonError(w, http.StatusBadRequest, "Target folder not found")
+		folder, _, canWrite := s.canAccessFolder(r.Context(), u.ID, folderID, true)
+		if !canWrite || folder.DeletedAt != nil {
+			jsonError(w, http.StatusForbidden, "No write access to target folder")
 			return
 		}
-		fOwner := normalizeOwnerID(folder.OwnerID)
-		if fOwner != u.ID {
-			if perm, perr := s.db.GetFolderSharePermission(r.Context(), folderID, u.ID); perr != nil || perm != "edit" {
-				jsonError(w, http.StatusForbidden, "No write access to target folder")
-				return
-			}
-			fileOwnerID = fOwner
-		}
+		fileOwnerID = normalizeOwnerID(folder.OwnerID)
 	}
 
-	release := s.uploadSlot(w)
-	if release == nil {
+	// Early quota check BEFORE fetching remote bytes so quota-exhausted accounts cannot burn bandwidth/SSD.
+	remQuota, quotaLimited, qErr := s.remainingUserQuota(r.Context(), fileOwnerID)
+	if qErr != nil {
+		jsonError(w, http.StatusInternalServerError, "Quota check failed")
 		return
 	}
-	defer release()
+	if quotaLimited && remQuota <= 0 {
+		jsonError(w, http.StatusRequestEntityTooLarge, "Account storage quota exceeded")
+		return
+	}
+
+	// Dedicated 2-slot semaphore prevents slow external hosts from starving local/resumable uploads.
+	select {
+	case s.urlUploadSem <- struct{}{}:
+		defer func() { <-s.urlUploadSem }()
+	default:
+		jsonError(w, http.StatusTooManyRequests, "Too many concurrent URL downloads")
+		return
+	}
 
 	client := s.urlFetchClient
 	if client == nil {
@@ -209,6 +282,9 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 	}
 
 	maxAllowed := s.configSnapshot().MaxUploadBytes()
+	if quotaLimited && remQuota < maxAllowed {
+		maxAllowed = remQuota
+	}
 	if resp.ContentLength > 0 && resp.ContentLength > maxAllowed {
 		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(maxAllowed)))
 		return
@@ -226,6 +302,15 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 	}
 	headBuf := headArr[:hn]
 	origName := filenameFromURLResponse(resp)
+	if path.Ext(origName) == "" {
+		if ctExt := extHintFromContentType(resp.Header.Get("Content-Type")); ctExt != "" {
+			if origName == "" {
+				origName = "download." + ctExt
+			} else {
+				origName += "." + ctExt
+			}
+		}
+	}
 	detected := storage.DetectAnyFormat(headBuf, origName)
 	if origName == "" {
 		ext := detected.Ext
@@ -241,6 +326,9 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 		return
 	}
 	typeLimit := s.typeLimit(detected)
+	if quotaLimited && remQuota < typeLimit {
+		typeLimit = remQuota
+	}
 	if resp.ContentLength > 0 && resp.ContentLength > typeLimit {
 		jsonError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File exceeds maximum allowed size (%s)", formatBytes(typeLimit)))
 		return
@@ -338,6 +426,14 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Re-verify folder write access after potentially long download (prevents TOCTOU revoke).
+	if folderID != "" {
+		if folder, _, canWrite := s.canAccessFolder(r.Context(), u.ID, folderID, true); !canWrite || folder.DeletedAt != nil {
+			jsonError(w, http.StatusConflict, "Target folder is no longer writable")
+			return
+		}
+	}
+
 	releaseQuota, qErr := s.reserveUserQuota(r.Context(), fileOwnerID, written)
 	if qErr != nil {
 		if errors.Is(qErr, errQuotaExceeded) {
@@ -369,6 +465,10 @@ func (s *Server) handleAdminUploadFromURL(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if errors.Is(err, storage.ErrInsufficientSpace) {
 			jsonError(w, http.StatusInsufficientStorage, "Insufficient storage space")
+			return
+		}
+		if errors.Is(err, db.ErrFolderNotFound) {
+			jsonError(w, http.StatusConflict, "Target folder not found")
 			return
 		}
 		jsonError(w, http.StatusInternalServerError, "Failed to store downloaded file")
