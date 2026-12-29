@@ -539,6 +539,10 @@ func (s *Server) handleAdminUpdateFile(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusBadRequest, "Invalid filename")
 			return
 		}
+		if blockedExt := s.blockedExtensionFor(r.Context(), n, ""); blockedExt != "" {
+			jsonErrorCode(w, http.StatusBadRequest, "extension_blocked", fmt.Sprintf("File extension .%s is blocked by server policy", blockedExt))
+			return
+		}
 		cleanName = &n
 	}
 

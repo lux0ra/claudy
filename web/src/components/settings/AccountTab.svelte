@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { Globe, Info, KeyRound, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
-  import { api, type AccountTrashPref, type UserProfile } from '../../lib/api';
+  import { Fingerprint, Globe, Info, KeyRound, LogOut, Monitor, Moon, Palette, Plus, RotateCcw, ShieldAlert, Sun, Trash2 } from 'lucide-svelte';
+  import { api, type AccountTrashPref, type PasskeyItem, type UserProfile } from '../../lib/api';
+  import { isWebAuthnSupported, registerPasskey } from '../../lib/webauthn';
   import {
     APPEARANCE_EVENT,
     ensureSystemThemeSync,
@@ -15,6 +16,7 @@
   } from '../../lib/appearance';
   import {
     formatBytes,
+    formatDate,
     i18n,
     setLocalePreference,
     t,
@@ -43,6 +45,11 @@
 
   let trashPref = $state<AccountTrashPref | null>(null);
   let savingTrash = $state(false);
+
+  let passkeys = $state<PasskeyItem[]>([]);
+  let passkeyName = $state('');
+  let addingPasskey = $state(false);
+  const webauthnSupported = isWebAuthnSupported();
 
   // Personal appearance preferences (saved locally in browser)
   let appearance = $state<AppearanceState>(loadAppearance());
@@ -74,8 +81,44 @@
     }
   }
 
+  async function loadPasskeys() {
+    try {
+      const res = await api.listPasskeys();
+      passkeys = res.passkeys;
+    } catch {
+      // non-critical
+    }
+  }
+
+  async function handleAddPasskey(e: SubmitEvent) {
+    e.preventDefault();
+    if (!webauthnSupported || addingPasskey) return;
+    addingPasskey = true;
+    try {
+      const res = await registerPasskey(passkeyName.trim());
+      passkeys = [res.passkey, ...passkeys];
+      passkeyName = '';
+      onToast(t('passkey.added'));
+    } catch (err) {
+      onToast(translateError(err), 'err');
+    } finally {
+      addingPasskey = false;
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    try {
+      await api.deletePasskey(id);
+      passkeys = passkeys.filter((p) => p.id !== id);
+      onToast(t('passkey.removed'));
+    } catch (err) {
+      onToast(translateError(err), 'err');
+    }
+  }
+
   onMount(() => {
     loadTrashPref();
+    loadPasskeys();
     ensureSystemThemeSync();
     const onSync = () => {
       appearance = loadAppearance();
@@ -358,6 +401,68 @@
       {/if}
     </section>
   {/if}
+
+  <!-- Passkeys (WebAuthn) -->
+  <section class="surface-panel p-5 space-y-3.5 text-xs">
+    <div class="space-y-1">
+      <div class="flex items-center gap-2 section-title">
+        <Fingerprint class="h-4 w-4 text-muted-foreground" />
+        <span>{t('passkey.title')}</span>
+      </div>
+      <p class="text-[11px] text-muted-foreground">{t('passkey.desc')}</p>
+    </div>
+
+    {#if webauthnSupported}
+      <form onsubmit={handleAddPasskey} class="flex flex-wrap items-center gap-2">
+        <input
+          type="text"
+          bind:value={passkeyName}
+          placeholder={t('passkey.namePlaceholder')}
+          maxlength="80"
+          class="h-8 flex-1 min-w-[180px] rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+        />
+        <button
+          type="submit"
+          disabled={addingPasskey}
+          class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          <span>{addingPasskey ? t('passkey.adding') : t('passkey.add')}</span>
+        </button>
+      </form>
+    {:else}
+      <p class="rounded-md border border-border/70 bg-background/60 px-3 py-2 text-[11px] text-muted-foreground">
+        {t('passkey.unsupported')}
+      </p>
+    {/if}
+
+    <div class="divide-y divide-border rounded-md border border-border inset-surface">
+      {#if passkeys.length === 0}
+        <p class="p-3 text-xs text-muted-foreground">{t('passkey.empty')}</p>
+      {:else}
+        {#each passkeys as pk (pk.id)}
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+            <div class="min-w-0 flex-1">
+              <div class="font-medium truncate">{pk.name}</div>
+              <p class="text-[11px] text-muted-foreground">
+                {t('tokens.createdAt', { date: formatDate(pk.created_at) })}
+                {#if pk.last_used_at}
+                  &middot; {t('passkey.lastUsed', { date: formatDate(pk.last_used_at) })}
+                {/if}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => handleDeletePasskey(pk.id)}
+              class="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-[11px] text-destructive hover:bg-destructive/10 cursor-pointer"
+            >
+              <Trash2 class="h-3 w-3" /> {t('common.delete')}
+            </button>
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </section>
 
   {#if onLogoutAll}
     <section class="surface-panel !border-destructive/30 p-5 text-xs">

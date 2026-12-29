@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-svelte';
+  import { Check, Copy, Download, KeyRound, Plus, Trash2 } from 'lucide-svelte';
   import { api, type APIToken } from '../../lib/api';
   import { copyToClipboard } from '../../lib/utils';
   import { formatDate, t, translateError } from '../../lib/i18n/index.svelte';
@@ -80,6 +80,59 @@
     } else {
       onToast(t('common.clipboardUnavailable'), 'err');
     }
+  }
+
+  function activeTokenPlaceholder(): string {
+    return newSecret || '<YOUR_UPLOAD_TOKEN>';
+  }
+
+  function downloadShareX() {
+    const origin = window.location.origin;
+    const host = window.location.host;
+    const cfg = {
+      Version: '16.1.0',
+      Name: `Claudy (${host})`,
+      DestinationType: 'ImageUploader, TextUploader, FileUploader',
+      RequestMethod: 'POST',
+      RequestURL: `${origin}/api/upload`,
+      Headers: { 'X-Upload-Token': activeTokenPlaceholder() },
+      Body: 'MultipartFormData',
+      FileFormName: 'file',
+      URL: '{json:url}',
+    };
+    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `claudy-${host.replace(/[^a-z0-9.-]/gi, '_')}.sxcu`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    onToast(t('tokens.presetDownloaded'));
+  }
+
+  async function copyMacShotConfig() {
+    const text = [
+      `Endpoint: ${window.location.origin}/api/upload`,
+      'Method: POST (multipart/form-data)',
+      `Header: X-Upload-Token: ${activeTokenPlaceholder()}`,
+      'File field: file',
+      'URL path: url',
+    ].join('\n');
+    const ok = await copyToClipboard(text);
+    onToast(ok ? t('tokens.presetCopied') : t('common.clipboardUnavailable'), ok ? 'ok' : 'err');
+  }
+
+  async function copyIOSShortcut() {
+    const text = [
+      'iOS / macOS Shortcut — Upload to Claudy:',
+      '1. Receive Files / Images from Share Sheet',
+      `2. Get Contents of URL: ${window.location.origin}/api/upload`,
+      '   Method: POST · Request Body: Form',
+      `   Header: X-Upload-Token = ${activeTokenPlaceholder()}`,
+      '   Form field: file = Shortcut Input (File)',
+      '3. Get Dictionary Value for "url" -> Copy to Clipboard',
+    ].join('\n');
+    const ok = await copyToClipboard(text);
+    onToast(ok ? t('tokens.presetCopied') : t('common.clipboardUnavailable'), ok ? 'ok' : 'err');
   }
 </script>
 
@@ -187,6 +240,36 @@
       <div class="rounded-md border border-border/60 bg-background/50 p-2.5 inset-surface space-y-1">
         <div class="font-medium text-foreground">OBS / CLI (curl)</div>
         <code class="block break-all font-mono text-[10px] text-foreground">curl -H "X-Upload-Token: &lt;token&gt;" -F "file=@shot.png" {window.location.origin}/api/upload</code>
+      </div>
+    </div>
+
+    <div class="space-y-1.5 pt-1">
+      <div class="text-[11px] font-medium text-muted-foreground">{t('tokens.presetsTitle')}</div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onclick={downloadShareX}
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent cursor-pointer"
+        >
+          <Download class="h-3 w-3 text-muted-foreground" />
+          <span>{t('tokens.downloadShareX')}</span>
+        </button>
+        <button
+          type="button"
+          onclick={copyMacShotConfig}
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent cursor-pointer"
+        >
+          <Copy class="h-3 w-3 text-muted-foreground" />
+          <span>{t('tokens.copyMacShot')}</span>
+        </button>
+        <button
+          type="button"
+          onclick={copyIOSShortcut}
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] hover:bg-accent cursor-pointer"
+        >
+          <Copy class="h-3 w-3 text-muted-foreground" />
+          <span>{t('tokens.copyShortcut')}</span>
+        </button>
       </div>
     </div>
   </section>

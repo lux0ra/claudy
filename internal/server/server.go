@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -76,8 +75,9 @@ type Server struct {
 	ownerQuotaMu  map[string]*sync.Mutex
 	reservedQuota map[string]int64
 
-	moveJobs      *moveJobManager
-	integrityJobs *integrityManager
+	moveJobs          *moveJobManager
+	integrityJobs     *integrityManager
+	passkeyChallenges *passkeyChallengeStore
 }
 
 type Dependencies struct {
@@ -117,7 +117,8 @@ func New(deps Dependencies) *Server {
 		logger:          deps.Logger,
 		webFS:           deps.WebFS,
 		metaCache:       newMetaCache(512, 30*time.Second),
-		uploadSem:       make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
+		uploadSem:         make(chan struct{}, max(1, deps.Config.MaxConcurrentUploads)),
+		passkeyChallenges: newPasskeyChallengeStore(),
 		uploadLimit:     ratelimit.New(45, 15),
 		authLimit:       ratelimit.New(10, 5),
 		authGlobalLimit: ratelimit.New(20, 10),
@@ -192,6 +193,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shares/{key}/files/{fileID}", s.handlePublicShareDownload)
 	mux.HandleFunc("HEAD /api/shares/{key}/files/{fileID}", s.handlePublicShareDownload)
 	mux.HandleFunc("GET /api/shares/{key}/thumb", s.handlePublicShareThumb)
+	// Public share & oEmbed endpoints
+	mux.HandleFunc("GET /api/oembed", s.handleOEmbed)
 	mux.HandleFunc("GET /api/shares/{key}/thumb/{fileID}", s.handlePublicShareThumb)
 	mux.HandleFunc("GET /api/shares/{key}/text", s.handlePublicShareText)
 	mux.HandleFunc("GET /api/shares/{key}/text/{fileID}", s.handlePublicShareText)
@@ -203,7 +206,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/logout", s.requireSameOrigin(s.handleAdminLogout))
 	mux.HandleFunc("GET /api/auth/me", s.handleAdminMe)
+	mux.HandleFunc("GET /api/auth/passkey/status", s.handlePasskeyStatus)
+	mux.HandleFunc("POST /api/auth/passkey/login/begin", s.handlePasskeyLoginBegin)
+	mux.HandleFunc("POST /api/auth/passkey/login/finish", s.handlePasskeyLoginFinish)
 	mux.HandleFunc("POST /api/account/password", s.handleAccountChangePassword)
+	mux.HandleFunc("GET /api/account/passkeys", s.requireUser(s.handleListPasskeys))
+	mux.HandleFunc("POST /api/account/passkeys/register/begin", s.requireUserCSRF(s.handlePasskeyRegisterBegin))
+	mux.HandleFunc("POST /api/account/passkeys/register/finish", s.requireUserCSRF(s.handlePasskeyRegisterFinish))
+	mux.HandleFunc("DELETE /api/account/passkeys/{id}", s.requireUserCSRF(s.handleDeletePasskey))
 
 	// Workspace API (/api/admin/* — personal scope for users & admins; shared folder access where granted)
 	mux.HandleFunc("GET /api/admin/files", s.requireUser(s.handleAdminListFiles))
@@ -233,6 +243,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/shares/{id}", s.requireUserCSRF(s.handleAdminDeleteShare))
 	mux.HandleFunc("GET /api/admin/trash/settings", s.requireUser(s.handleAdminGetTrashSettings))
 	mux.HandleFunc("PATCH /api/admin/trash/settings", s.requireAdminCSRF(s.handleAdminUpdateTrashSettings))
+	mux.HandleFunc("GET /api/admin/policies/upload", s.requireUser(s.handleGetUploadPolicy))
+	mux.HandleFunc("PATCH /api/admin/policies/upload", s.requireAdminCSRF(s.handleUpdateUploadPolicy))
 	mux.HandleFunc("GET /api/account/trash", s.requireUser(s.handleAccountGetTrash))
 	mux.HandleFunc("PATCH /api/account/trash", s.requireUserCSRF(s.handleAccountUpdateTrash))
 	mux.HandleFunc("POST /api/admin/trash/empty", s.requireUserCSRF(s.handleAdminEmptyTrash))
@@ -646,6 +658,15 @@ func (s *Server) generateUniqueID(ctx context.Context) (string, error) {
 }
 
 func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput) (db.FileRecord, error) {
+	if in.TempPath != "" && in.Detected.Kind == "image" && s.getUploadPolicy(ctx).StripEXIF {
+		if cleanPath, newSize, newSHA, stripped, err := media.StripImageMetadataFile(in.TempPath, in.Detected.Ext); err == nil && stripped {
+			oldTmp := in.TempPath
+			in.TempPath = cleanPath
+			in.Size = newSize
+			in.SHA256 = newSHA
+			s.local.RemoveTempFile(oldTmp)
+		}
+	}
 	defer s.db.BeginObject()()
 	defer s.db.LockBlob(in.SHA256)()
 	if err := ctx.Err(); err != nil {
@@ -971,6 +992,10 @@ func (s *Server) processUpload(w http.ResponseWriter, r *http.Request, ownerID s
 	}
 
 	detected := storage.DetectAnyFormat(headBuf, origName)
+	if blockedExt := s.blockedExtensionFor(r.Context(), origName, detected.Ext); blockedExt != "" {
+		jsonErrorCode(w, http.StatusBadRequest, "extension_blocked", fmt.Sprintf("File extension .%s is blocked by server policy", blockedExt))
+		return
+	}
 	typeLimit := s.typeLimit(detected)
 	if int64(hn) > typeLimit {
 		jsonError(w, 413, "File exceeds type limit")
@@ -1159,13 +1184,18 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Serve embedded static assets (e.g. assets/*, favicon.svg)
-	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg" || clean == "theme.js") {
+	// Serve embedded static assets (e.g. assets/*, favicon.svg, PWA manifest & service worker)
+	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg" || clean == "theme.js" || clean == "manifest.webmanifest" || clean == "sw.js" || clean == "icon-192.png" || clean == "icon-512.png") {
 		if f, err := s.webFS.Open(clean); err == nil {
 			defer f.Close()
 			if stat, err := f.Stat(); err == nil && !stat.IsDir() {
 				if strings.HasPrefix(clean, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else if clean == "sw.js" {
+					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("Service-Worker-Allowed", "/")
+				} else if clean == "manifest.webmanifest" {
+					w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 				}
 				http.ServeFileFS(w, r, s.webFS, clean)
 				return
@@ -1534,37 +1564,21 @@ func (s *Server) handleViewerPage(w http.ResponseWriter, r *http.Request, id str
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Add("Vary", "Cookie")
 	}
-	var ogTags strings.Builder
+	var ogTags string
 	if !isPrivate {
 		if s.analytics != nil && r.Method == http.MethodGet {
 			s.analytics.RecordView(rec.ID)
 		}
+		base := s.configSnapshot().BaseURL
 		directURL := s.shortDirectURL(rec)
-		viewURL := s.configSnapshot().BaseURL + "/" + rec.ID
-		title := html.EscapeString(rec.OriginalName)
-		desc := html.EscapeString(fmt.Sprintf("%s • %s", rec.MIMEType, formatBytes(rec.Size)))
-
-		ogTags.WriteString(`<meta property="og:site_name" content="Claudy" />` + "\n")
-		ogTags.WriteString(fmt.Sprintf(`<meta property="og:title" content="%s" />`+"\n", title))
-		ogTags.WriteString(fmt.Sprintf(`<meta property="og:description" content="%s" />`+"\n", desc))
-		ogTags.WriteString(fmt.Sprintf(`<meta property="og:url" content="%s" />`+"\n", html.EscapeString(viewURL)))
-
-		if rec.Kind == "image" {
-			ogTags.WriteString(`<meta property="og:type" content="website" />` + "\n")
-			ogTags.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", html.EscapeString(directURL)))
-			ogTags.WriteString(`<meta name="twitter:card" content="summary_large_image" />` + "\n")
-			ogTags.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", html.EscapeString(directURL)))
-		} else if rec.Kind == "video" {
-			ogTags.WriteString(`<meta property="og:type" content="video.other" />` + "\n")
-			ogTags.WriteString(fmt.Sprintf(`<meta property="og:video" content="%s" />`+"\n", html.EscapeString(directURL)))
-			ogTags.WriteString(fmt.Sprintf(`<meta property="og:video:secure_url" content="%s" />`+"\n", html.EscapeString(directURL)))
-			ogTags.WriteString(fmt.Sprintf(`<meta property="og:video:type" content="%s" />`+"\n", html.EscapeString(rec.MIMEType)))
-			ogTags.WriteString(`<meta name="twitter:card" content="player" />` + "\n")
-		} else {
-			ogTags.WriteString(`<meta property="og:type" content="website" />` + "\n")
+		viewURL := base + "/" + rec.ID
+		thumbURL := ""
+		if rec.ThumbPath != "" {
+			thumbURL = base + "/api/files/" + rec.ID + "/thumb"
 		}
+		ogTags = buildRichFileOGTags(base, viewURL, directURL, thumbURL, rec)
 	}
-	s.serveIndexHTML(w, ogTags.String())
+	s.serveIndexHTML(w, ogTags)
 }
 
 func (s *Server) serveIndexHTML(w http.ResponseWriter, og string) {

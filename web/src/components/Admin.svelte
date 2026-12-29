@@ -22,6 +22,7 @@
     FileCode2,
     FileText,
     Film,
+    Fingerprint,
     Folder,
     FolderInput,
     FolderPlus,
@@ -56,7 +57,10 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
+  import CommandPalette from './CommandPalette.svelte';
   import { contentMotion } from '../lib/content-motion';
+  import { loadAppearance, saveAppearance } from '../lib/appearance';
+  import { isWebAuthnSupported, loginWithPasskey } from '../lib/webauthn';
   import FileSidebar, { type SidebarSection } from './sidebar/FileSidebar.svelte';
   import {
     api,
@@ -100,6 +104,9 @@
   let regInviteCode = $state('');
   let loginError = $state('');
   let loggingIn = $state(false);
+  let passkeyAvailable = $state(false);
+  let passkeyLoggingIn = $state(false);
+  let paletteOpen = $state(false);
   let currentUser = $state<UserProfile | null>(null);
   let multiUser = $state<MultiUserInfo>({ enabled: false, registration_mode: 'closed' });
   let sharedFolders = $state<FolderShareItem[]>([]);
@@ -794,10 +801,13 @@
         if (authenticated) {
           await switchTab(initialTab, false);
           await loadAll();
+          consumeSharedTargetFiles();
           statsInterval = setInterval(() => {
             // Skip background stats polling on Settings where telemetry is not displayed (P-08).
             if (activeTab !== 'settings') loadStats();
           }, 15000);
+        } else if (isWebAuthnSupported()) {
+          api.passkeyStatus().then((r) => (passkeyAvailable = !!r.available)).catch(() => {});
         }
       } finally {
         checkingAuth = false;
@@ -805,7 +815,13 @@
     })();
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!authenticated || activeTab !== 'files') return;
+      if (!authenticated) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        paletteOpen = !paletteOpen;
+        return;
+      }
+      if (paletteOpen || activeTab !== 'files') return;
       const el = document.activeElement;
       const inInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
       if (e.key === 'Escape') {
@@ -867,11 +883,76 @@
       }
       if (statsInterval) clearInterval(statsInterval);
       statsInterval = setInterval(loadStats, 15000);
+      consumeSharedTargetFiles();
     } catch (err) {
       loginError = translateError(err, 'err.auth.invalid_credentials');
     } finally {
       loggingIn = false;
     }
+  }
+
+  async function handlePasskeyLogin() {
+    loginError = '';
+    passkeyLoggingIn = true;
+    try {
+      const res = await loginWithPasskey(multiUser.enabled ? loginUsername.trim() : '');
+      currentUser = res.user ?? null;
+      if (res.multi_user) multiUser = res.multi_user;
+      authenticated = true;
+      if (window.location.pathname === '/login') {
+        window.history.replaceState({}, '', '/');
+      }
+      if (activeTab !== 'files') {
+        await switchTab(activeTab, false);
+      }
+      await loadAll();
+      if (multiUser.enabled) {
+        api.listSharedFolders().then((r) => (sharedFolders = r.folders)).catch(() => {});
+      }
+      if (statsInterval) clearInterval(statsInterval);
+      statsInterval = setInterval(loadStats, 15000);
+      consumeSharedTargetFiles();
+    } catch (err) {
+      loginError = translateError(err, 'error.passkey_invalid');
+    } finally {
+      passkeyLoggingIn = false;
+    }
+  }
+
+  async function consumeSharedTargetFiles() {
+    if (typeof window === 'undefined' || !('caches' in window)) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shared') !== '1') return;
+    params.delete('shared');
+    const cleanSearch = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`);
+    try {
+      const cache = await caches.open('claudy-share-target-v1');
+      const keys = await cache.keys();
+      const extracted: File[] = [];
+      for (const req of keys) {
+        const resp = await cache.match(req);
+        if (!resp) continue;
+        const blob = await resp.blob();
+        const rawName = resp.headers.get('X-Filename') || 'shared-file';
+        let name = rawName;
+        try { name = decodeURIComponent(rawName); } catch { /* keep raw */ }
+        extracted.push(new File([blob], name, { type: blob.type || 'application/octet-stream' }));
+        await cache.delete(req);
+      }
+      if (extracted.length > 0) {
+        await switchTab('files', false);
+        enqueueFiles(extracted);
+      }
+    } catch {
+      // non-critical
+    }
+  }
+
+  function toggleQuickTheme() {
+    const cur = loadAppearance();
+    const isDark = document.documentElement.classList.contains('dark');
+    saveAppearance({ ...cur, mode: isDark ? 'light' : 'dark' });
   }
 
   async function handleLogout(everywhere = false) {
@@ -900,14 +981,16 @@
   }
 
   // Upload queue engine (client-side concurrency limit = 2)
-  function enqueueFiles(list: FileList | File[] | null) {
+  function enqueueFiles(list: FileList | File[] | null, folderIdOverride?: string) {
     if (!list || list.length === 0) return;
     const arr = Array.from(list);
     // Snapshot destination folder and upload options at enqueue time so navigating away never redirects queued items.
     const snapStorage = uploadStorage || undefined;
     const snapRetention = uploadRetention;
     const snapPinned = uploadPinned;
-    const snapFolderId = section === 'folders' ? currentFolderId : undefined;
+    const snapFolderId = folderIdOverride !== undefined
+      ? (folderIdOverride || undefined)
+      : (section === 'folders' ? currentFolderId : undefined);
     for (const f of arr) {
       queue = [
         ...queue,
@@ -926,6 +1009,127 @@
       ];
     }
     pumpQueue();
+  }
+
+  // Recursive folder drag-and-drop via FileSystemEntry API (preserves virtual folder hierarchy)
+  async function handleDropUpload(e: DragEvent) {
+    e.preventDefault();
+    dragActive = false;
+    const dt = e.dataTransfer;
+    if (!dt) return;
+
+    type EntryLike = {
+      isFile: boolean;
+      isDirectory: boolean;
+      name: string;
+      file?: (cb: (f: File) => void, err?: (e: unknown) => void) => void;
+      createReader?: () => { readEntries: (cb: (entries: EntryLike[]) => void, err?: (e: unknown) => void) => void };
+    };
+    const entries: EntryLike[] = [];
+    if (dt.items && dt.items.length > 0) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const item = dt.items[i] as DataTransferItem & { webkitGetAsEntry?: () => EntryLike | null };
+        const entry = item.webkitGetAsEntry?.();
+        if (entry) entries.push(entry);
+      }
+    }
+
+    const hasDir = entries.some((en) => en.isDirectory);
+    if (!hasDir) {
+      enqueueFiles(dt.files ?? null);
+      return;
+    }
+
+    const collected: { relDirs: string[]; file: File }[] = [];
+    const readAllEntries = (dir: EntryLike): Promise<EntryLike[]> =>
+      new Promise((resolve) => {
+        const reader = dir.createReader?.();
+        if (!reader) return resolve([]);
+        const out: EntryLike[] = [];
+        const step = () => {
+          reader.readEntries(
+            (batch) => {
+              if (!batch || batch.length === 0) return resolve(out);
+              out.push(...batch);
+              step();
+            },
+            () => resolve(out)
+          );
+        };
+        step();
+      });
+
+    const walk = async (entry: EntryLike, prefix: string[]) => {
+      if (entry.isFile && entry.file) {
+        const file = await new Promise<File | null>((resolve) =>
+          entry.file!((f) => resolve(f), () => resolve(null))
+        );
+        if (file && !file.name.startsWith('.DS_Store')) {
+          collected.push({ relDirs: prefix, file });
+        }
+      } else if (entry.isDirectory) {
+        const children = await readAllEntries(entry);
+        const nextPrefix = [...prefix, entry.name];
+        for (const child of children) {
+          await walk(child, nextPrefix);
+        }
+      }
+    };
+
+    for (const en of entries) {
+      await walk(en, []);
+    }
+    if (collected.length === 0) return;
+
+    showToast(t('files.folderDropProgress', { count: collected.length }));
+    const baseParentId = section === 'folders' ? currentFolderId : '';
+    const dirIdCache = new Map<string, string>();
+    // Seed existing known folders so dropping into an existing name reuses it cleanly.
+    for (const f of allFolders) {
+      dirIdCache.set(`${f.parent_id || ''}/${f.name.toLowerCase()}`, f.id);
+    }
+
+    const ensureDir = async (segments: string[]): Promise<string> => {
+      let parentId = baseParentId;
+      for (const seg of segments) {
+        const key = `${parentId}/${seg.toLowerCase()}`;
+        const cached = dirIdCache.get(key);
+        if (cached) {
+          parentId = cached;
+          continue;
+        }
+        try {
+          const created = await api.createFolder(seg, parentId);
+          dirIdCache.set(key, created.id);
+          parentId = created.id;
+        } catch {
+          // Folder may already exist on server; refresh cache once.
+          try {
+            const list = await api.listFolders({ parent_id: parentId });
+            const match = list.folders.find((f) => f.name.toLowerCase() === seg.toLowerCase());
+            if (match) {
+              dirIdCache.set(key, match.id);
+              parentId = match.id;
+            }
+          } catch {
+            // Fall back to parentId
+          }
+        }
+      }
+      return parentId;
+    };
+
+    const grouped = new Map<string, File[]>();
+    for (const item of collected) {
+      const targetId = item.relDirs.length > 0 ? await ensureDir(item.relDirs) : baseParentId;
+      const bucket = grouped.get(targetId) || [];
+      bucket.push(item.file);
+      grouped.set(targetId, bucket);
+    }
+    for (const [folderId, batch] of grouped) {
+      enqueueFiles(batch, folderId);
+    }
+    loadFolders(true);
   }
 
   function pumpQueue() {
@@ -1604,13 +1808,25 @@
           {/if}
           <button
             type="submit"
-            disabled={loggingIn}
+            disabled={loggingIn || passkeyLoggingIn}
             class="mt-1 h-9.5 w-full rounded-md bg-foreground text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             {loggingIn
               ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
               : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
           </button>
+
+          {#if authMode === 'login' && passkeyAvailable}
+            <button
+              type="button"
+              disabled={loggingIn || passkeyLoggingIn}
+              onclick={handlePasskeyLogin}
+              class="inline-flex h-9.5 w-full items-center justify-center gap-2 rounded-md border border-border bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+            >
+              <Fingerprint class="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{passkeyLoggingIn ? t('passkey.signingIn') : t('passkey.signIn')}</span>
+            </button>
+          {/if}
         </form>
       </div>
     </div>
@@ -1665,6 +1881,16 @@
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onclick={() => (paletteOpen = true)}
+            title={t('cmd.placeholder')}
+            aria-label={t('cmd.placeholder')}
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border/80 bg-card/60 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <Search class="h-3.5 w-3.5" />
+            <kbd class="hidden sm:inline font-mono text-[10px]">⌘K</kbd>
+          </button>
           {#if activeTab === 'files' && !managedUser && (!currentUser || currentUser.role === 'admin')}
             <button
               type="button"
@@ -1979,11 +2205,7 @@
               dragActive = true;
             }}
             ondragleave={() => (dragActive = false)}
-            ondrop={(e) => {
-              e.preventDefault();
-              dragActive = false;
-              enqueueFiles(e.dataTransfer?.files ?? null);
-            }}
+            ondrop={handleDropUpload}
             class={`flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 transition-all cursor-pointer ${
               dragActive
                 ? 'border-foreground bg-accent py-6'
@@ -3408,6 +3630,33 @@
       </div>
     </div>
   </div>
+{/if}
+
+<!-- Command Palette (Cmd+K / Ctrl+K) -->
+{#if authenticated}
+  <CommandPalette
+    open={paletteOpen}
+    folders={allFolders}
+    {tags}
+    onClose={() => (paletteOpen = false)}
+    onNavigateTab={(tab) => switchTab(tab)}
+    onSelectSection={(sec) => switchSection(sec)}
+    onOpenFolder={(id) => openFolder(id)}
+    onSelectTag={(id) => selectSidebarTag(id)}
+    onUpload={() => {
+      switchTab('files');
+      requestAnimationFrame(() => fileInputEl?.click());
+    }}
+    onNewNote={() => {
+      switchTab('files');
+      noteOpen = true;
+    }}
+    onNewFolder={() => {
+      switchTab('files');
+      openNewFolderModal(section === 'folders' ? currentFolderId : '');
+    }}
+    onToggleTheme={toggleQuickTheme}
+  />
 {/if}
 
 <!-- Toast -->

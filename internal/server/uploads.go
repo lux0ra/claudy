@@ -61,6 +61,10 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hint, _ := storage.FormatFromHint("", req.Filename)
+	if blockedExt := s.blockedExtensionFor(r.Context(), req.Filename, hint.Ext); blockedExt != "" {
+		jsonErrorCode(w, http.StatusBadRequest, "extension_blocked", "File extension ."+blockedExt+" is blocked by server policy")
+		return
+	}
 	if req.Size <= 0 || req.Size > s.typeLimit(hint) {
 		jsonError(w, http.StatusRequestEntityTooLarge, "Invalid or oversized file")
 		return
@@ -357,6 +361,11 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	detected := storage.DetectAnyFormat(headBuf, sess.OriginalName)
+	if blockedExt := s.blockedExtensionFor(r.Context(), sess.OriginalName, detected.Ext); blockedExt != "" {
+		f.Close()
+		jsonErrorCode(w, http.StatusBadRequest, "extension_blocked", "File extension ."+blockedExt+" is blocked by server policy")
+		return
+	}
 	if sess.TotalSize > s.typeLimit(detected) {
 		f.Close()
 		jsonError(w, 413, "File exceeds type limit")

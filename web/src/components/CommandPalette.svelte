@@ -1,0 +1,268 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import {
+    BarChart3,
+    Clock,
+    File as FileIcon,
+    Folder,
+    FolderPlus,
+    Moon,
+    Search,
+    Settings,
+    Star,
+    StickyNote,
+    Tag,
+    Trash2,
+    Upload,
+  } from 'lucide-svelte';
+  import { api, type FileItem, type FolderItem, type TagItem } from '../lib/api';
+  import { formatBytes, t } from '../lib/i18n/index.svelte';
+
+  let {
+    open = false,
+    folders = [],
+    tags = [],
+    onClose,
+    onNavigateTab,
+    onSelectSection,
+    onOpenFolder,
+    onSelectTag,
+    onUpload,
+    onNewNote,
+    onNewFolder,
+    onToggleTheme,
+  }: {
+    open: boolean;
+    folders: FolderItem[];
+    tags: TagItem[];
+    onClose: () => void;
+    onNavigateTab: (tab: 'files' | 'analytics' | 'settings') => void;
+    onSelectSection: (s: 'all' | 'recent' | 'favorites' | 'trash') => void;
+    onOpenFolder: (id: string) => void;
+    onSelectTag: (id: string) => void;
+    onUpload: () => void;
+    onNewNote: () => void;
+    onNewFolder: () => void;
+    onToggleTheme: () => void;
+  } = $props();
+
+  interface PaletteItem {
+    id: string;
+    group: string;
+    label: string;
+    meta?: string;
+    kind: 'action' | 'nav' | 'folder' | 'tag' | 'file';
+    icon: typeof Search;
+    run: () => void;
+  }
+
+  let query = $state('');
+  let selectedIdx = $state(0);
+  let fileResults = $state<FileItem[]>([]);
+  let searching = $state(false);
+  let inputEl = $state<HTMLInputElement | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchSeq = 0;
+
+  $effect(() => {
+    if (open) {
+      query = '';
+      selectedIdx = 0;
+      fileResults = [];
+      requestAnimationFrame(() => inputEl?.focus());
+    }
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const q = query.trim();
+    if (searchTimer) clearTimeout(searchTimer);
+    if (!q) {
+      fileResults = [];
+      searching = false;
+      return;
+    }
+    searching = true;
+    const seq = ++searchSeq;
+    searchTimer = setTimeout(async () => {
+      try {
+        const res = await api.listFiles({ q, limit: 8 });
+        if (seq === searchSeq) fileResults = res.files;
+      } catch {
+        if (seq === searchSeq) fileResults = [];
+      } finally {
+        if (seq === searchSeq) searching = false;
+      }
+    }, 150);
+  });
+
+  onDestroy(() => {
+    if (searchTimer) clearTimeout(searchTimer);
+  });
+
+  function exec(fn: () => void) {
+    onClose();
+    fn();
+  }
+
+  const items = $derived.by((): PaletteItem[] => {
+    const q = query.trim().toLowerCase();
+    const out: PaletteItem[] = [];
+
+    const actions: PaletteItem[] = [
+      { id: 'act-upload', group: t('cmd.groupActions'), label: t('cmd.actionUpload'), kind: 'action', icon: Upload, run: () => exec(onUpload) },
+      { id: 'act-note', group: t('cmd.groupActions'), label: t('cmd.actionNewNote'), kind: 'action', icon: StickyNote, run: () => exec(onNewNote) },
+      { id: 'act-folder', group: t('cmd.groupActions'), label: t('cmd.actionNewFolder'), kind: 'action', icon: FolderPlus, run: () => exec(onNewFolder) },
+      { id: 'act-theme', group: t('cmd.groupActions'), label: t('cmd.actionToggleTheme'), kind: 'action', icon: Moon, run: () => exec(onToggleTheme) },
+    ];
+    for (const a of actions) {
+      if (!q || a.label.toLowerCase().includes(q)) out.push(a);
+    }
+
+    const navs: PaletteItem[] = [
+      { id: 'nav-all', group: t('cmd.groupNavigation'), label: t('nav.allFiles'), kind: 'nav', icon: FileIcon, run: () => exec(() => { onNavigateTab('files'); onSelectSection('all'); }) },
+      { id: 'nav-fav', group: t('cmd.groupNavigation'), label: t('nav.favorites'), kind: 'nav', icon: Star, run: () => exec(() => { onNavigateTab('files'); onSelectSection('favorites'); }) },
+      { id: 'nav-rec', group: t('cmd.groupNavigation'), label: t('nav.recent'), kind: 'nav', icon: Clock, run: () => exec(() => { onNavigateTab('files'); onSelectSection('recent'); }) },
+      { id: 'nav-trash', group: t('cmd.groupNavigation'), label: t('nav.trash'), kind: 'nav', icon: Trash2, run: () => exec(() => { onNavigateTab('files'); onSelectSection('trash'); }) },
+      { id: 'nav-analytics', group: t('cmd.groupNavigation'), label: t('nav.analytics'), kind: 'nav', icon: BarChart3, run: () => exec(() => onNavigateTab('analytics')) },
+      { id: 'nav-settings', group: t('cmd.groupNavigation'), label: t('nav.settings'), kind: 'nav', icon: Settings, run: () => exec(() => onNavigateTab('settings')) },
+    ];
+    for (const n of navs) {
+      if (!q || n.label.toLowerCase().includes(q)) out.push(n);
+    }
+
+    const matchedFolders = folders
+      .filter((f) => !q || f.name.toLowerCase().includes(q))
+      .slice(0, q ? 6 : 4);
+    for (const f of matchedFolders) {
+      out.push({
+        id: `fld-${f.id}`,
+        group: t('cmd.groupFolders'),
+        label: f.name,
+        kind: 'folder',
+        icon: Folder,
+        run: () => exec(() => { onNavigateTab('files'); onOpenFolder(f.id); }),
+      });
+    }
+
+    const matchedTags = tags
+      .filter((tg) => !q || tg.name.toLowerCase().includes(q))
+      .slice(0, q ? 6 : 4);
+    for (const tg of matchedTags) {
+      out.push({
+        id: `tag-${tg.id}`,
+        group: t('cmd.groupTags'),
+        label: `#${tg.name}`,
+        kind: 'tag',
+        icon: Tag,
+        run: () => exec(() => { onNavigateTab('files'); onSelectTag(tg.id); }),
+      });
+    }
+
+    for (const f of fileResults) {
+      out.push({
+        id: `file-${f.id}`,
+        group: t('cmd.groupFiles'),
+        label: f.original_name || f.filename,
+        meta: formatBytes(f.size),
+        kind: 'file',
+        icon: FileIcon,
+        run: () => exec(() => { window.location.href = `/${f.id}`; }),
+      });
+    }
+
+    return out;
+  });
+
+  $effect(() => {
+    if (selectedIdx >= items.length) {
+      selectedIdx = Math.max(0, items.length - 1);
+    }
+  });
+
+  function onKeydown(e: KeyboardEvent) {
+    if (!open) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectedIdx = items.length ? (selectedIdx + 1) % items.length : 0;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectedIdx = items.length ? (selectedIdx - 1 + items.length) % items.length : 0;
+    } else if (e.key === 'Enter' && items[selectedIdx]) {
+      e.preventDefault();
+      items[selectedIdx].run();
+    }
+  }
+</script>
+
+{#if open}
+  <div
+    role="presentation"
+    onclick={onClose}
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-[12vh] backdrop-blur-[2px]"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('cmd.placeholder')}
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={onKeydown}
+      class="w-full max-w-lg overflow-hidden surface-panel"
+    >
+      <div class="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
+        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
+        <input
+          bind:this={inputEl}
+          type="text"
+          bind:value={query}
+          placeholder={t('cmd.placeholder')}
+          class="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+        />
+        {#if searching}
+          <div class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
+        {/if}
+        <kbd class="hidden sm:inline-flex rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{'Esc'}</kbd>
+      </div>
+
+      <div class="max-h-[54vh] overflow-y-auto p-1.5">
+        {#if items.length === 0}
+          <p class="px-3 py-8 text-center text-xs text-muted-foreground">{t('cmd.noResults')}</p>
+        {:else}
+          {#each items as item, idx (item.id)}
+            {@const showGroup = idx === 0 || items[idx - 1].group !== item.group}
+            {@const Icon = item.icon}
+            {#if showGroup}
+              <div class="px-2.5 pt-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+                {item.group}
+              </div>
+            {/if}
+            <button
+              type="button"
+              onmouseenter={() => (selectedIdx = idx)}
+              onclick={item.run}
+              class={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                selectedIdx === idx ? 'bg-accent text-foreground font-medium' : 'text-foreground/85 hover:bg-accent/60'
+              }`}
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <Icon class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span class="truncate">{item.label}</span>
+              </span>
+              {#if item.meta}
+                <span class="shrink-0 font-mono text-[11px] text-muted-foreground">{item.meta}</span>
+              {/if}
+            </button>
+          {/each}
+        {/if}
+      </div>
+
+      <div class="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
+        {t('cmd.hint')}
+      </div>
+    </div>
+  </div>
+{/if}

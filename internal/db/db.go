@@ -662,6 +662,21 @@ var migrations = []migration{
 		`ALTER TABLE files ADD COLUMN archive_entries INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE files ADD COLUMN archive_uncompressed_bytes INTEGER NOT NULL DEFAULT 0`,
 	}},
+	{version: 12, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS passkeys (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			credential_id TEXT NOT NULL UNIQUE,
+			public_key_spki BLOB NOT NULL,
+			alg INTEGER NOT NULL,
+			sign_count INTEGER NOT NULL DEFAULT 0,
+			name TEXT NOT NULL DEFAULT '',
+			transports TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			last_used_at TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id, created_at DESC)`,
+	}},
 }
 
 func (d *DB) migrate() error {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Clock, Shield, Trash2 } from 'lucide-svelte';
-  import { api, type AdminStats, type TrashSettings } from '../../lib/api';
+  import { Clock, Shield, ShieldCheck, Trash2 } from 'lucide-svelte';
+  import { api, type AdminStats, type TrashSettings, type UploadPolicy } from '../../lib/api';
   import { formatBytes, t, translateError } from '../../lib/i18n/index.svelte';
 
   let {
@@ -14,12 +14,45 @@
 
   let trashCfg = $state<TrashSettings | null>(null);
   let savingTrash = $state(false);
+  let uploadPolicy = $state<UploadPolicy | null>(null);
+  let blockedExtText = $state('');
+  let savingPolicy = $state(false);
 
   async function load() {
     try {
-      trashCfg = await api.getTrashSettings();
+      const [tc, up] = await Promise.all([
+        api.getTrashSettings(),
+        api.getUploadPolicy().catch(() => null),
+      ]);
+      trashCfg = tc;
+      if (up) {
+        uploadPolicy = up;
+        blockedExtText = up.blocked_extensions.join(', ');
+      }
     } catch (e) {
       onToast(translateError(e), 'err');
+    }
+  }
+
+  async function saveUploadPolicy(patch?: Partial<{ blocked_extensions: string[]; strip_exif: boolean }>) {
+    if (!uploadPolicy) return;
+    savingPolicy = true;
+    try {
+      const parsed = patch?.blocked_extensions ?? blockedExtText
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toLowerCase().replace(/^\.+/, ''))
+        .filter(Boolean);
+      const res = await api.updateUploadPolicy({
+        blocked_extensions: parsed,
+        strip_exif: patch?.strip_exif ?? uploadPolicy.strip_exif,
+      });
+      uploadPolicy = res;
+      blockedExtText = res.blocked_extensions.join(', ');
+      onToast(t('policies.uploadPolicySaved'));
+    } catch (err) {
+      onToast(translateError(err), 'err');
+    } finally {
+      savingPolicy = false;
     }
   }
 
@@ -106,6 +139,87 @@
           </div>
         </div>
       {/if}
+    </section>
+  {/if}
+
+  <!-- Upload Security & Privacy -->
+  {#if uploadPolicy}
+    <section class="surface-panel p-5 space-y-4 text-xs">
+      <div class="space-y-1">
+        <div class="flex items-center gap-2 section-title">
+          <ShieldCheck class="h-4 w-4 text-muted-foreground" />
+          <span>{t('policies.uploadSecurityTitle')}</span>
+        </div>
+        <p class="text-[11px] text-muted-foreground">{t('policies.uploadSecurityDesc')}</p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-background/50 p-3 inset-surface">
+        <div class="space-y-0.5 min-w-0 flex-1">
+          <div class="font-medium text-foreground">{t('policies.stripExifLabel')}</div>
+          <p class="text-[11px] text-muted-foreground">{t('policies.stripExifDesc')}</p>
+        </div>
+        <button
+          type="button"
+          disabled={savingPolicy}
+          onclick={() => saveUploadPolicy({ strip_exif: !uploadPolicy!.strip_exif })}
+          class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+            uploadPolicy.strip_exif
+              ? 'border-foreground bg-foreground text-background'
+              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {uploadPolicy.strip_exif ? t('common.enabled') : t('common.disabled')}
+        </button>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label for="blocked-ext-input" class="font-medium text-foreground">{t('policies.blockedExtLabel')}</label>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={savingPolicy}
+              onclick={() => {
+                blockedExtText = uploadPolicy!.dangerous_preset.join(', ');
+                saveUploadPolicy({ blocked_extensions: uploadPolicy!.dangerous_preset });
+              }}
+              class="h-7 rounded-md border border-border bg-background px-2 text-[11px] hover:bg-accent cursor-pointer disabled:opacity-50"
+            >
+              {t('policies.applyDangerousPreset')}
+            </button>
+            {#if blockedExtText.trim()}
+              <button
+                type="button"
+                disabled={savingPolicy}
+                onclick={() => {
+                  blockedExtText = '';
+                  saveUploadPolicy({ blocked_extensions: [] });
+                }}
+                class="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50"
+              >
+                {t('policies.clearBlocked')}
+              </button>
+            {/if}
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            id="blocked-ext-input"
+            type="text"
+            bind:value={blockedExtText}
+            placeholder={t('policies.blockedExtPlaceholder')}
+            class="h-8 flex-1 min-w-[200px] rounded-md border border-border bg-background px-2.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-foreground"
+          />
+          <button
+            type="button"
+            disabled={savingPolicy}
+            onclick={() => saveUploadPolicy()}
+            class="h-8 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {savingPolicy ? t('common.saving') : t('common.save')}
+          </button>
+        </div>
+      </div>
     </section>
   {/if}
 

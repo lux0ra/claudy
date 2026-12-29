@@ -367,6 +367,49 @@ export interface BackupInfo {
 
 export type UpdateMode = 'manual' | 'notify' | 'auto_patch' | 'auto_all';
 
+export interface UploadPolicy {
+  blocked_extensions: string[];
+  strip_exif: boolean;
+  dangerous_preset: string[];
+}
+
+export interface PasskeyItem {
+  id: string;
+  user_id: string;
+  credential_id: string;
+  alg: number;
+  sign_count: number;
+  name: string;
+  transports?: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface PasskeyRegisterBeginResponse {
+  challenge_token: string;
+  publicKey: {
+    challenge: string;
+    rp: { name: string; id: string };
+    user: { id: string; name: string; displayName: string };
+    pubKeyCredParams: Array<{ type: 'public-key'; alg: number }>;
+    timeout: number;
+    attestation: string;
+    authenticatorSelection: { residentKey: string; userVerification: string };
+    excludeCredentials?: Array<{ type: 'public-key'; id: string }>;
+  };
+}
+
+export interface PasskeyLoginBeginResponse {
+  challenge_token: string;
+  publicKey: {
+    challenge: string;
+    rpId: string;
+    timeout: number;
+    userVerification: string;
+    allowCredentials?: Array<{ type: 'public-key'; id: string }>;
+  };
+}
+
 export interface UpdateStatus {
   current_version: string;
   available_version?: string;
@@ -1285,6 +1328,70 @@ export const api = {
     return request<UpdateStatus>('/api/admin/update/install', {
       method: 'POST',
     });
+  },
+  getUploadPolicy() {
+    return request<UploadPolicy>('/api/admin/policies/upload');
+  },
+  updateUploadPolicy(body: { blocked_extensions?: string[]; strip_exif?: boolean }) {
+    return request<UploadPolicy>('/api/admin/policies/upload', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  passkeyStatus() {
+    return request<{ available: boolean; has_passkeys: boolean }>('/api/auth/passkey/status');
+  },
+  listPasskeys() {
+    return request<{ passkeys: PasskeyItem[] }>('/api/account/passkeys');
+  },
+  passkeyRegisterBegin() {
+    return request<PasskeyRegisterBeginResponse>('/api/account/passkeys/register/begin', {
+      method: 'POST',
+    });
+  },
+  passkeyRegisterFinish(body: {
+    challenge_token: string;
+    name: string;
+    client_data_json: string;
+    attestation_object: string;
+    transports: string[];
+  }) {
+    return request<{ passkey: PasskeyItem }>('/api/account/passkeys/register/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  deletePasskey(id: string) {
+    return request<{ deleted: boolean }>(`/api/account/passkeys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  passkeyLoginBegin(username?: string) {
+    return request<PasskeyLoginBeginResponse>('/api/auth/passkey/login/begin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: username || '' }),
+    });
+  },
+  async passkeyLoginFinish(body: {
+    challenge_token: string;
+    credential_id: string;
+    client_data_json: string;
+    authenticator_data: string;
+    signature: string;
+  }) {
+    const res = await request<{ authenticated: boolean; csrf_token?: string; user?: UserProfile; multi_user?: MultiUserInfo }>(
+      '/api/auth/passkey/login/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+    if (res.csrf_token) csrfToken = res.csrf_token;
+    return res;
   },
 
   /**

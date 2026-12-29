@@ -367,23 +367,35 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request, key str
 		s.serveIndexHTMLWithStatus(w, "", status)
 		return
 	}
-	var og strings.Builder
-	if !link.HasPassword {
+	var og string
+	// Never leak metadata for password-protected or one-time (burn-after-download) share links.
+	if !link.HasPassword && link.MaxDownloads != 1 {
+		base := s.configSnapshot().BaseURL
+		viewURL := base + "/s/" + key
 		if link.TargetType == db.ShareTargetFile {
 			if rec, err := s.db.GetByID(r.Context(), link.TargetID); err == nil && rec.DeletedAt == nil {
-				og.WriteString(`<meta property="og:site_name" content="Claudy" />` + "\n")
-				og.WriteString(fmt.Sprintf(`<meta property="og:title" content="%s" />`+"\n", html.EscapeString(rec.OriginalName)))
-				og.WriteString(fmt.Sprintf(`<meta property="og:description" content="%s • %s" />`+"\n", html.EscapeString(rec.MIMEType), html.EscapeString(formatBytes(rec.Size))))
+				directURL := base + "/api/shares/" + key + "/download"
+				thumbURL := ""
+				if rec.ThumbPath != "" {
+					thumbURL = base + "/api/shares/" + key + "/thumb"
+				}
+				og = buildRichFileOGTags(base, viewURL, directURL, thumbURL, rec)
 			}
 		} else if link.TargetType == db.ShareTargetFolder {
 			if fl, err := s.db.GetActiveFolder(r.Context(), link.TargetID); err == nil {
-				og.WriteString(`<meta property="og:site_name" content="Claudy" />` + "\n")
-				og.WriteString(fmt.Sprintf(`<meta property="og:title" content="%s" />`+"\n", html.EscapeString(fl.Name)))
-				og.WriteString(`<meta property="og:description" content="Shared folder on Claudy" />` + "\n")
+				var b strings.Builder
+				title := html.EscapeString(fl.Name)
+				b.WriteString(`<meta property="og:site_name" content="Claudy" />` + "\n")
+				b.WriteString(fmt.Sprintf(`<meta property="og:title" content="%s" />`+"\n", title))
+				b.WriteString(`<meta property="og:description" content="Shared folder on Claudy" />` + "\n")
+				b.WriteString(fmt.Sprintf(`<meta property="og:url" content="%s" />`+"\n", html.EscapeString(viewURL)))
+				b.WriteString(`<meta property="og:type" content="website" />` + "\n")
+				b.WriteString(`<meta name="twitter:card" content="summary" />` + "\n")
+				og = b.String()
 			}
 		}
 	}
-	s.serveIndexHTML(w, og.String())
+	s.serveIndexHTML(w, og)
 }
 
 func (s *Server) handlePublicShareMeta(w http.ResponseWriter, r *http.Request) {
