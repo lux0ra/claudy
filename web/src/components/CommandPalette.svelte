@@ -244,7 +244,7 @@
     role="presentation"
     transition:fade={{ duration: 140 }}
     onclick={onClose}
-    class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 px-3 pt-4 sm:p-6 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 px-3 pt-[calc(1rem+env(safe-area-inset-top,0px))] sm:p-6 backdrop-blur-sm"
   >
     <div
       role="dialog"

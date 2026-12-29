@@ -299,7 +299,7 @@
     aria-modal="true"
     aria-labelledby="note-modal-title"
     tabindex="-1"
-    class="flex h-[100dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-5xl flex-col rounded-none sm:rounded-xl border-0 sm:border border-border bg-card shadow-xl overflow-hidden safe-bottom"
+    class="flex h-[100dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-5xl flex-col rounded-none sm:rounded-xl border-0 sm:border border-border bg-card shadow-xl overflow-hidden safe-top sm:pt-0 safe-bottom"
   >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-border px-4 py-3">

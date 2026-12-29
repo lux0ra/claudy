@@ -475,7 +475,7 @@
     <aside
       aria-label={t('nav.toggleSidebar')}
       transition:fly={{ x: -280, duration: 220 }}
-      class="relative z-10 flex h-full w-72 max-w-[86vw] flex-col bg-background px-4 py-5 shadow-xl"
+      class="relative z-10 flex h-full w-72 max-w-[86vw] flex-col bg-background pr-4 mobile-drawer-safe shadow-xl"
     >
       <div class="mb-4 flex items-center justify-between px-1.5">
         <span class="text-sm font-semibold text-foreground">{t('nav.library')}</span>

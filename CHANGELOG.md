@@ -2,6 +2,12 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.3] — 2026-12-29
+
+### Fixed
+- **Mobile PWA Safe-Area (Notch / Dynamic Island):** Added `env(safe-area-inset-top/left/right)` padding to the sticky glass header, mobile sidebar drawer, Command Palette, and fullscreen mobile Note Editor so top controls stay cleanly below the status bar and notch in iOS PWA and Android edge-to-edge/cutout modes.
+- **Mobile Accidental Zoom:** Added `touch-action: manipulation` on `html, body` and `maximum-scale=1.0, user-scalable=no` in viewport meta to prevent double-tap zooming on background taps and input auto-zoom on mobile devices.
+
 ## [2.8.2] — 2026-12-29
 
 ### Fixed
