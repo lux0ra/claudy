@@ -28,6 +28,7 @@
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import LanguageToggle from './LanguageToggle.svelte';
+  import LoadingSkeleton from './LoadingSkeleton.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
@@ -299,7 +300,7 @@
 
   <main class="flex-1 flex flex-col items-center p-4 sm:p-6">
     {#if loading}
-      <div class="my-auto h-7 w-7 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
+      <LoadingSkeleton variant="viewer" />
     {:else if error || !file}
       <div class="my-auto flex max-w-sm flex-col items-center gap-3 px-4 py-12 text-center">
         <FileWarning class="h-8 w-8 text-muted-foreground" />
@@ -636,7 +637,7 @@
             {#if archiveError}
               <div class="p-6 text-center text-xs text-muted-foreground">{t('viewer.archiveUnavailable')}</div>
             {:else if !archiveData}
-              <div class="flex justify-center p-6"><div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
+              <div class="p-4"><LoadingSkeleton variant="list" count={5} /></div>
             {:else if archiveData.entries.length === 0}
               <div class="p-6 text-center text-xs text-muted-foreground">{t('viewer.archiveEmpty')}</div>
             {:else}

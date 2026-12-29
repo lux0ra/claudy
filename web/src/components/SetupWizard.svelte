@@ -285,17 +285,17 @@
     <ThemeToggle />
   </div>
 
-  <div class="w-full max-w-[460px] space-y-6 claudy-section-in">
+  <div class="w-full max-w-[420px] space-y-5 claudy-section-in">
     <!-- Brand & Progress -->
-    <div class="space-y-4">
+    <div class="space-y-3.5">
       <div class="flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3.5">
+        <div class="flex items-center gap-2.5">
           <div class="shrink-0 text-foreground">
-            <Logo size={34} />
+            <Logo size={28} />
           </div>
-          <div class="space-y-0.5">
-            <h1 class="page-title text-xl sm:text-2xl text-foreground">{t('setup.title')}</h1>
-            <p class="text-[13px] text-muted-foreground">{t('setup.subtitle')}</p>
+          <div>
+            <h1 class="page-title text-lg text-foreground leading-tight">{t('setup.title')}</h1>
+            <p class="text-xs text-muted-foreground">{t('setup.subtitle')}</p>
           </div>
         </div>
         {#if step < 5}
@@ -307,7 +307,7 @@
         <div class="grid grid-cols-4 gap-1.5" aria-hidden="true">
           {#each [1, 2, 3, 4] as s}
             <div
-              class={`h-1 rounded-full transition-colors duration-200 ${
+              class={`h-1 rounded-full transition-colors duration-250 ${
                 s <= step ? 'bg-foreground' : 'bg-muted'
               }`}
             ></div>
@@ -325,45 +325,45 @@
     {#key step}
       <div class="claudy-section-in">
         {#if step === 1}
-          <div class="space-y-3.5 text-xs">
-            <div class="space-y-1.5">
+          <div class="space-y-3 text-xs">
+            <div class="space-y-1">
               <label class="block text-muted-foreground" for="setup-token">{t('setup.tokenLabel')}</label>
               <input
                 id="setup-token"
                 type="password"
                 bind:value={setupToken}
                 placeholder={t('setup.tokenPlaceholder')}
-                class="h-10.5 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+                class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
               />
             </div>
-            <div class="space-y-1.5">
+            <div class="space-y-1">
               <label class="block text-muted-foreground" for="admin-pass">{t('setup.adminPassLabel')}</label>
               <input
                 id="admin-pass"
                 type="password"
                 bind:value={adminPassword}
                 placeholder={t('setup.adminPassPlaceholder')}
-                class="h-10.5 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+                class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 text-[13px] text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
               />
             </div>
-            <div class="space-y-1.5">
+            <div class="space-y-1">
               <label class="block text-muted-foreground" for="admin-pass2">{t('setup.confirmPassLabel')}</label>
               <input
                 id="admin-pass2"
                 type="password"
                 bind:value={adminPasswordConfirm}
                 placeholder={t('setup.confirmPassPlaceholder')}
-                class="h-10.5 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+                class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 text-[13px] text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
               />
             </div>
-            <div class="space-y-1.5">
+            <div class="space-y-1">
               <label class="block text-muted-foreground" for="base-url">{t('setup.baseUrlLabel')}</label>
               <input
                 id="base-url"
                 type="url"
                 bind:value={baseURL}
                 placeholder="https://files.example.com"
-                class="h-10.5 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+                class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
               />
             </div>
           </div>
@@ -674,7 +674,7 @@
             <button
               type="button"
               onclick={onComplete}
-              class="h-11 w-full rounded-xl bg-foreground text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
+              class="h-9.5 w-full rounded-lg bg-foreground text-[13px] font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
             >
               {t('setup.goToAdmin')}
             </button>
@@ -684,9 +684,9 @@
     {/key}
 
     {#if step < 5}
-      <div class="flex items-center justify-between pt-2 text-[13px]">
+      <div class="flex items-center justify-between pt-1 text-xs">
         {#if step > 1}
-          <button type="button" onclick={prevStep} class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-muted/75 px-4 font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+          <button type="button" onclick={prevStep} class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-muted/75 px-3.5 font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
             <ArrowLeft class="h-3.5 w-3.5" /> {t('common.back')}
           </button>
         {:else}
@@ -694,7 +694,7 @@
         {/if}
 
         {#if step < 4}
-          <button type="button" onclick={nextStep} class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-foreground px-5 font-medium text-background hover:opacity-90 transition-opacity cursor-pointer">
+          <button type="button" onclick={nextStep} class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-foreground px-4 font-medium text-background hover:opacity-90 transition-opacity cursor-pointer">
             {t('common.next')} <ArrowRight class="h-3.5 w-3.5" />
           </button>
         {:else}
@@ -702,7 +702,7 @@
             type="button"
             onclick={finishSetup}
             disabled={submitting}
-            class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-foreground px-5 font-medium text-background hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-foreground px-4 font-medium text-background hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
           >
             {submitting ? t('setup.finishing') : t('setup.finish')}
           </button>

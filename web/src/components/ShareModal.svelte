@@ -21,6 +21,7 @@
   import { api, type FolderShareItem, type ShareLinkItem } from '../lib/api';
   import { copyToClipboard } from '../lib/utils';
   import { formatDate, t, translateError } from '../lib/i18n/index.svelte';
+  import LoadingSkeleton from './LoadingSkeleton.svelte';
 
   let {
     targetType,
@@ -531,9 +532,7 @@
         </div>
 
         {#if loading}
-          <div class="flex justify-center py-6">
-            <div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-          </div>
+          <LoadingSkeleton variant="list" count={3} />
         {:else if shares.length === 0}
           <p class="rounded-lg border border-border bg-background p-3 text-center text-muted-foreground">
             {t('shareModal.noLinks')}

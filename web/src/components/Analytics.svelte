@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { contentMotion } from '../lib/content-motion';
+  import { createTabTransition, tabIndicator } from '../lib/content-motion';
   import { onMount, untrack } from 'svelte';
   import { api, type AdminStats, type DetailedUserAnalytics, type UserProfile } from '../lib/api';
   import { t, translateError } from '../lib/i18n/index.svelte';
   import ServerAnalyticsTab from './analytics/ServerAnalyticsTab.svelte';
   import UsersAnalyticsTab from './analytics/UsersAnalyticsTab.svelte';
   import PersonalAnalyticsView from './analytics/PersonalAnalyticsView.svelte';
+  import LoadingSkeleton from './LoadingSkeleton.svelte';
 
   type AnalyticsTabId = 'server' | 'users' | 'personal';
 
@@ -37,6 +38,9 @@
   }
 
   let activeTab = $state<AnalyticsTabId>('server');
+  let visibleTab = $state<AnalyticsTabId>('server');
+  let tabPaneEl = $state<HTMLElement | null>(null);
+  const tabTransition = createTabTransition({ exitMs: 90, enterMs: 200 });
   let visited = $state<Set<AnalyticsTabId>>(new Set());
   let inspectUserId = $state('');
 
@@ -57,7 +61,8 @@
     }
   }
 
-  function selectTab(id: AnalyticsTabId, syncURL = true) {
+  function selectTab(id: AnalyticsTabId, syncURL = true, animate = true) {
+    const changed = id !== visibleTab;
     activeTab = id;
     if (!visited.has(id)) {
       const next = new Set(visited);
@@ -73,6 +78,14 @@
       if (id !== 'users') url.searchParams.delete('user');
       window.history.replaceState({}, '', url.pathname + url.search);
     }
+    if (animate && changed) {
+      tabTransition.run(tabPaneEl, () => {
+        visibleTab = id;
+      });
+    } else {
+      tabTransition.cancel();
+      visibleTab = id;
+    }
   }
 
   function syncURL() {
@@ -85,12 +98,15 @@
   onMount(() => {
     const params = new URLSearchParams(window.location.search);
     inspectUserId = params.get('user') || '';
-    selectTab(resolveTab(params), false);
+    selectTab(resolveTab(params), false, false);
     const onPop = () => {
       if (window.location.pathname === '/analytics') syncURL();
     };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    return () => {
+      tabTransition.cancel();
+      window.removeEventListener('popstate', onPop);
+    };
   });
 
   $effect(() => {
@@ -114,14 +130,18 @@
 
   {#if isAdmin}
     <!-- Lightweight borderless horizontal tabs directly on page background -->
-    <nav
+    <div
+      use:tabIndicator={activeTab}
+      role="tablist"
       aria-label={t('analytics.navAria')}
-      class="flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
+      class="relative flex max-w-full items-center gap-5 overflow-x-auto no-scrollbar border-b border-border/70 text-xs"
     >
       {#each tabs as tab (tab.id)}
         {@const active = activeTab === tab.id}
         <button
           type="button"
+          role="tab"
+          aria-selected={active}
           onclick={() => selectTab(tab.id)}
           class={`relative shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer ${
             active
@@ -130,33 +150,29 @@
           }`}
         >
           {tab.label}
-          {#if active}
-            <span class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-foreground"></span>
-          {/if}
         </button>
       {/each}
-    </nav>
+      <span data-tab-indicator aria-hidden="true" class="tab-sliding-indicator"></span>
+    </div>
   {/if}
 
-  <div use:contentMotion={{ key: activeTab, duration: '--dur-content-tab' }}>
+  <div bind:this={tabPaneEl}>
     {#if isAdmin && visited.has('server')}
-      <div class:hidden={activeTab !== 'server'}>
+      <div class:hidden={visibleTab !== 'server'}>
         <ServerAnalyticsTab {stats} />
       </div>
     {/if}
 
     {#if isAdmin && visited.has('users')}
-      <div class:hidden={activeTab !== 'users'}>
+      <div class:hidden={visibleTab !== 'users'}>
         <UsersAnalyticsTab initialUserId={inspectUserId} {onManageUserFiles} />
       </div>
     {/if}
 
     {#if visited.has('personal')}
-      <div class:hidden={activeTab !== 'personal'}>
+      <div class:hidden={visibleTab !== 'personal'}>
         {#if personalLoading && !personalData}
-          <div class="flex justify-center py-12">
-            <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-          </div>
+          <LoadingSkeleton variant="analytics" />
         {:else if personalError && !personalData}
           <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center text-xs space-y-2">
             <p class="text-destructive">{personalError}</p>

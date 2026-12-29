@@ -2,6 +2,17 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.6] — 2026-12-29
+
+### Changed
+- **Shimmer Skeleton Loaders:** Replaced full-screen and section loading spinners across the app (initial load, file grid/list, Analytics, Settings, Viewer, ShareViewer, ShareModal, ZIP preview) with contextual GPU-composited shimmer skeleton blocks (`LoadingSkeleton.svelte`) featuring subtle staggered entrance and `prefers-reduced-motion` support.
+- **Fluid Two-Phase Page & Tab Transitions:** Added interruptible exit → enter transitions (`createTabTransition`) across main pages (Files / Analytics / Settings) and sub-tabs (Settings and Analytics) paired with a smooth sliding active-tab indicator (`tabIndicator`), refined Apple-style ease-out curves (`cubic-bezier(0.23, 1, 0.32, 1)` and iOS drawer curve `cubic-bezier(0.32, 0.72, 0, 1)`), and `scrollbar-gutter: stable` with a sleeker `4px` scrollbar to eliminate horizontal layout shift between short and scrollable pages.
+- **Compact Login & Registration Prompt:** Tightened the Login and SetupWizard sizing (`max-w-[300px]` / `h-9.5` controls) and replaced the top Sign in / Register segmented toggle with a clean bottom prompt ("No account? Sign up" / "Already have an account? Sign in").
+
+### Fixed
+- **Zero-Jump Collapsible Panels (`smoothSlide`):** Fixed the abrupt final-frame jump when closing filters, upload options, upload queue, password form, trash controls, and other collapsible panels inside Tailwind v4 `space-y-*` and flex/grid containers by smoothly compensating parent gap margins during collapse.
+- **Command Palette Keyboard Handling:** Fixed `Escape`, `ArrowUp`, `ArrowDown`, and `Enter` not working while focused inside the `⌘K` search input (`CommandPalette.svelte`).
+
 ## [2.8.5] — 2026-12-29
 
 ### Changed

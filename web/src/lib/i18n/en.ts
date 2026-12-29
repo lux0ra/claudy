@@ -23,6 +23,7 @@ export const en = {
   'common.saving': 'Saving...',
   'common.cancel': 'Cancel',
   'common.close': 'Close',
+  'common.loading': 'Loading',
   'common.search': 'Search',
   'common.delete': 'Delete',
   'common.deleting': 'Deleting...',
@@ -143,7 +144,9 @@ export const en = {
   'auth.password': 'Password',
   'auth.adminPassword': 'Admin password',
   'auth.inviteCode': 'Invite code',
-  'auth.switchToRegister': 'Register',
+  'auth.switchToRegister': 'Sign up',
+  'auth.noAccountPrompt': 'No account?',
+  'auth.hasAccountPrompt': 'Already have an account?',
   'auth.logout': 'Sign out',
   'auth.logoutAll': 'Logout everywhere',
 

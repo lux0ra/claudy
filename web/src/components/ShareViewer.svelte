@@ -26,6 +26,7 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
+  import LoadingSkeleton from './LoadingSkeleton.svelte';
   import { api, type FileItem, type PublicShareResponse } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
   import { formatBytes, formatDate, t, tp, translateError } from '../lib/i18n/index.svelte';
@@ -206,7 +207,7 @@
 
   <main class="flex-1 flex flex-col items-center p-4 sm:p-6">
     {#if loading}
-      <div class="my-auto h-7 w-7 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
+      <LoadingSkeleton variant="viewer" />
     {:else if error || !data}
       <div class="my-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-card p-8 text-center">
         <FileWarning class="h-8 w-8 text-muted-foreground" />

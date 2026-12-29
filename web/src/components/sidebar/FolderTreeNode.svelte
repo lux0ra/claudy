@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { slide } from 'svelte/transition';
+  import { smoothSlide } from '../../lib/content-motion';
   import { ChevronRight, Folder, FolderOpen, MoreHorizontal } from 'lucide-svelte';
   import type { FolderItem } from '../../lib/api';
   import { t } from '../../lib/i18n/index.svelte';
@@ -142,7 +142,7 @@
   </div>
 
   {#if isExpanded && children.length > 0}
-    <div role="group" transition:slide={{ duration: 170 }}>
+    <div role="group" transition:smoothSlide={{ duration: 210 }}>
       {#each children as child (child.id)}
         <Self
           folder={child}

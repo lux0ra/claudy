@@ -2,6 +2,7 @@
   import { onMount, type Component } from 'svelte';
   import Viewer from './components/Viewer.svelte';
   import Admin from './components/Admin.svelte';
+  import LoadingSkeleton from './components/LoadingSkeleton.svelte';
 
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
 
@@ -38,9 +39,7 @@
   {#if ShareViewerComp}
     <ShareViewerComp key={shareKey} />
   {:else}
-    <div class="min-h-screen flex items-center justify-center bg-background">
-      <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-    </div>
+    <LoadingSkeleton variant="app" />
   {/if}
 {:else if shortMatch}
   <Viewer id={shortMatch[1]} />

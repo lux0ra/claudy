@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fade, fly } from 'svelte/transition';
+  import { iosEase } from '../../lib/content-motion';
   import {
     Clock,
     File as FileIcon,
@@ -468,13 +469,13 @@
   <div class="fixed inset-0 z-50 lg:hidden flex">
     <div
       role="presentation"
-      transition:fade={{ duration: 150 }}
+      transition:fade={{ duration: 190 }}
       onclick={onCloseMobile}
       class="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
     ></div>
     <aside
       aria-label={t('nav.toggleSidebar')}
-      transition:fly={{ x: -280, duration: 220 }}
+      transition:fly={{ x: -280, duration: 280, easing: iosEase }}
       class="relative z-10 flex h-full w-72 max-w-[86vw] flex-col bg-background pr-4 mobile-drawer-safe shadow-xl"
     >
       <div class="mb-4 flex items-center justify-between px-1.5">

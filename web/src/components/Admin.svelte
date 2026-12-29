@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Component } from 'svelte';
   import { flip } from 'svelte/animate';
-  import { fade, fly, slide } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { fade, fly } from 'svelte/transition';
   import {
     AlertTriangle,
     ArrowLeftRight,
@@ -60,7 +59,8 @@
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
   import CommandPalette from './CommandPalette.svelte';
-  import { contentMotion } from '../lib/content-motion';
+  import LoadingSkeleton from './LoadingSkeleton.svelte';
+  import { contentMotion, createTabTransition, iosEase, smoothSlide } from '../lib/content-motion';
   import { loadAppearance, saveAppearance } from '../lib/appearance';
   import { isWebAuthnSupported, loginWithPasskey } from '../lib/webauthn';
   import FileSidebar, { type SidebarSection } from './sidebar/FileSidebar.svelte';
@@ -137,6 +137,9 @@
   let sharedFolderPerm = $state<'view' | 'edit' | ''>('');
 
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
+  let visibleTab = $state<'files' | 'analytics' | 'settings'>('files');
+  let mainStageEl = $state<HTMLElement | null>(null);
+  const mainTabTransition = createTabTransition({ exitMs: 95, enterMs: 210 });
   let managedUser = $state<{ id: string; username: string; role: 'admin' | 'user' } | null>(null);
   let managedReturnTo = $state<{ tab: 'settings' | 'analytics'; search: string } | null>(null);
   let analyticsUserRequest = $state<{ id: string }>();
@@ -434,6 +437,14 @@
     resetFileWorkspaceState();
     ++pageRequest;
     activeTab = 'files';
+    if (mainStageEl && visibleTab !== 'files') {
+      mainTabTransition.run(mainStageEl, () => {
+        visibleTab = 'files';
+      });
+    } else {
+      mainTabTransition.cancel();
+      visibleTab = 'files';
+    }
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
@@ -491,7 +502,16 @@
       setManagedUser(null);
       resetFileWorkspaceState();
     }
+    const tabChanged = tab !== visibleTab;
     activeTab = tab;
+    if (mainStageEl && tabChanged) {
+      mainTabTransition.run(mainStageEl, () => {
+        visibleTab = tab;
+      });
+    } else {
+      mainTabTransition.cancel();
+      visibleTab = tab;
+    }
     const path = tab === 'files' ? '/' : `/${tab}`;
     if (push && window.location.pathname !== path) {
       window.history.pushState({}, '', path);
@@ -781,6 +801,7 @@
   onMount(() => {
     document.title = 'Claudy';
     activeTab = initialTab;
+    visibleTab = initialTab;
 
     const onPop = () => {
       const p = window.location.pathname;
@@ -1812,9 +1833,7 @@
 </script>
 
 {#if checkingAuth}
-  <div class="min-h-screen flex items-center justify-center bg-background">
-    <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-  </div>
+  <LoadingSkeleton variant="app" />
 {:else if setupNeeded && SetupWizardComp}
   <SetupWizardComp
     onComplete={async () => {
@@ -1833,111 +1852,106 @@
       <ThemeToggle />
     </div>
 
-    <div class="w-full max-w-[360px] space-y-7 claudy-section-in">
+    <div class="w-full max-w-[300px] space-y-5 claudy-section-in">
       <!-- Brand -->
-      <div class="flex items-center gap-3.5 text-left">
+      <div class="flex items-center gap-2.5 text-left">
         <div class="shrink-0 text-foreground">
-          <Logo size={36} />
+          <Logo size={28} />
         </div>
-        <div class="min-w-0 space-y-0.5">
-          <h1 class="page-title text-xl sm:text-2xl text-foreground">Claudy</h1>
-          <p class="truncate font-mono text-xs text-muted-foreground">{window.location.host}</p>
+        <div class="min-w-0">
+          <h1 class="page-title text-lg text-foreground leading-tight">Claudy</h1>
+          <p class="truncate font-mono text-[11px] text-muted-foreground">{window.location.host}</p>
         </div>
       </div>
 
       <!-- Auth Form -->
-      <div class="space-y-4">
-        {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
-          <div class="grid grid-cols-2 gap-1 rounded-xl bg-muted/80 p-1 text-[13px]">
-            <button
-              type="button"
-              onclick={() => { authMode = 'login'; loginError = ''; }}
-              class={`rounded-lg py-2 font-medium transition-colors cursor-pointer ${
-                authMode === 'login'
-                  ? 'bg-card text-foreground border border-border/60'
-                  : 'border border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t('auth.signIn')}
-            </button>
-            <button
-              type="button"
-              onclick={() => { authMode = 'register'; loginError = ''; }}
-              class={`rounded-lg py-2 font-medium transition-colors cursor-pointer ${
-                authMode === 'register'
-                  ? 'bg-card text-foreground border border-border/60'
-                  : 'border border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t('auth.switchToRegister')}
-            </button>
+      <form onsubmit={handleLogin} class="flex flex-col gap-2.5">
+        {#if multiUser.enabled}
+          <input
+            type="text"
+            bind:value={loginUsername}
+            placeholder={t('auth.username')}
+            autocomplete="username"
+            required
+            class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 text-[13px] text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+          />
+        {/if}
+        <input
+          type="password"
+          bind:value={password}
+          placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
+          autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
+          required
+          class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 text-[13px] text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+        />
+        {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
+          <div transition:smoothSlide={{ duration: 210 }}>
+            <input
+              type="text"
+              bind:value={regInviteCode}
+              placeholder={t('auth.inviteCode')}
+              required
+              class="h-9.5 w-full rounded-lg border border-border/80 bg-card/80 px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
+            />
           </div>
         {/if}
 
-        <form onsubmit={handleLogin} class="flex flex-col gap-3">
-          {#if multiUser.enabled}
-            <input
-              type="text"
-              bind:value={loginUsername}
-              placeholder={t('auth.username')}
-              autocomplete="username"
-              required
-              class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
-            />
-          {/if}
-          <input
-            type="password"
-            bind:value={password}
-            placeholder={multiUser.enabled ? t('auth.password') : t('auth.adminPassword')}
-            autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
-            required
-            class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
-          />
-          {#if multiUser.enabled && authMode === 'register' && multiUser.registration_mode === 'invite'}
-            <div transition:slide={{ duration: 160 }}>
-              <input
-                type="text"
-                bind:value={regInviteCode}
-                placeholder={t('auth.inviteCode')}
-                required
-                class="h-11 w-full rounded-xl border border-border/80 bg-card/80 px-3.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-foreground/50 focus:bg-card focus:outline-none"
-              />
-            </div>
-          {/if}
-
-          {#if loginError}
-            <div
-              transition:slide={{ duration: 150 }}
-              class="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-            >
-              {loginError}
-            </div>
-          {/if}
-
-          <button
-            type="submit"
-            disabled={loggingIn || passkeyLoggingIn}
-            class="mt-1 h-11 w-full rounded-xl bg-foreground text-sm font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+        {#if loginError}
+          <div
+            transition:smoothSlide={{ duration: 200 }}
+            class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
-            {loggingIn
-              ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
-              : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
-          </button>
+            {loginError}
+          </div>
+        {/if}
 
-          {#if authMode === 'login' && passkeyAvailable}
-            <button
-              type="button"
-              transition:slide={{ duration: 160 }}
-              disabled={loggingIn || passkeyLoggingIn}
-              onclick={handlePasskeyLogin}
-              class="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-muted/75 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
-            >
-              <Fingerprint class="h-4 w-4 text-muted-foreground" />
-              <span>{passkeyLoggingIn ? t('passkey.signingIn') : t('passkey.signIn')}</span>
-            </button>
-          {/if}
-        </form>
-      </div>
+        <button
+          type="submit"
+          disabled={loggingIn || passkeyLoggingIn}
+          class="mt-0.5 h-9.5 w-full rounded-lg bg-foreground text-[13px] font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+        >
+          {loggingIn
+            ? (authMode === 'register' ? t('auth.registering') : t('auth.signingIn'))
+            : (authMode === 'register' ? t('auth.register') : t('auth.signIn'))}
+        </button>
+
+        {#if authMode === 'login' && passkeyAvailable}
+          <button
+            type="button"
+            transition:smoothSlide={{ duration: 210 }}
+            disabled={loggingIn || passkeyLoggingIn}
+            onclick={handlePasskeyLogin}
+            class="inline-flex h-9.5 w-full items-center justify-center gap-1.5 rounded-lg bg-muted/75 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
+          >
+            <Fingerprint class="h-3.5 w-3.5 text-muted-foreground" />
+            <span>{passkeyLoggingIn ? t('passkey.signingIn') : t('passkey.signIn')}</span>
+          </button>
+        {/if}
+
+        {#if multiUser.enabled && multiUser.registration_mode !== 'closed'}
+          <p class="pt-1.5 text-center text-xs text-muted-foreground">
+            {#if authMode === 'login'}
+              {t('auth.noAccountPrompt')}
+              <button
+                type="button"
+                onclick={() => { authMode = 'register'; loginError = ''; }}
+                class="ml-1 font-medium text-foreground underline-offset-4 hover:underline cursor-pointer"
+              >
+                {t('auth.switchToRegister')}
+              </button>
+            {:else}
+              {t('auth.hasAccountPrompt')}
+              <button
+                type="button"
+                onclick={() => { authMode = 'login'; loginError = ''; }}
+                class="ml-1 font-medium text-foreground underline-offset-4 hover:underline cursor-pointer"
+              >
+                {t('auth.signIn')}
+              </button>
+            {/if}
+          </p>
+        {/if}
+      </form>
     </div>
   </div>
 {:else}
@@ -2027,8 +2041,8 @@
       </div>
     </header>
 
-    <main class="flex-1 w-full mx-auto max-w-7xl space-y-4 sm:space-y-5 px-3 py-4 sm:px-6 sm:py-5">
-      <div hidden={activeTab !== 'analytics'} use:contentMotion={{ key: activeTab === 'analytics' ? 'analytics' : null }}>
+    <main bind:this={mainStageEl} class="flex-1 w-full mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-5">
+      <div hidden={visibleTab !== 'analytics'}>
         {#if AnalyticsComp}
           <AnalyticsComp
             {stats}
@@ -2037,11 +2051,11 @@
             onManageUserFiles={(u) => enterManagedMode(u, 'analytics')}
           />
         {:else}
-          <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
+          <LoadingSkeleton variant="analytics" />
         {/if}
       </div>
 
-      <div hidden={activeTab !== 'settings'} use:contentMotion={{ key: activeTab === 'settings' ? 'settings' : null }}>
+      <div hidden={visibleTab !== 'settings'}>
         {#if SettingsComp}
           <SettingsComp
             {currentUser}
@@ -2062,11 +2076,11 @@
             onViewUserAnalytics={(u) => openUserAnalytics(u)}
           />
         {:else}
-          <div class="flex justify-center py-12"><div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
+          <LoadingSkeleton variant="settings" />
         {/if}
       </div>
 
-      <div hidden={activeTab !== 'files'} class="space-y-4 sm:space-y-5">
+      <div hidden={visibleTab !== 'files'} class="space-y-4 sm:space-y-5">
         <!-- Storage Alert / OCI Lifecycle Warning -->
         {#if stats?.alert}
           <div
@@ -2300,7 +2314,7 @@
 
         <!-- Compact Drag & Drop Upload Bar + Collapsible Pre-upload Options (hidden in Trash, read-only shared folders, and managed-user mode) -->
         {#if section !== 'trash' && !isReadOnlyShared && !managedUser}
-        <section transition:slide={{ duration: 190, easing: cubicOut }} class="space-y-2">
+        <section transition:smoothSlide={{ duration: 240 }} class="space-y-2">
           <input
             bind:this={fileInputEl}
             type="file"
@@ -2362,7 +2376,7 @@
           </div>
 
           {#if showUploadOptions}
-            <div transition:slide={{ duration: 180, easing: cubicOut }} class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <div transition:smoothSlide={{ duration: 230 }} class="flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
               <label class="inline-flex items-center gap-1.5">
                 <span>{t('files.target')}</span>
                 <select
@@ -2402,7 +2416,7 @@
 
           <!-- Upload Queue -->
           {#if queue.length > 0}
-            <div transition:slide={{ duration: 180, easing: cubicOut }} class="rounded-lg border border-border bg-card divide-y divide-border text-xs">
+            <div transition:smoothSlide={{ duration: 230 }} class="rounded-lg border border-border bg-card divide-y divide-border text-xs">
               <div class="flex items-center justify-between px-3 py-2 text-muted-foreground">
                 <span class="font-medium text-foreground">{t('files.uploadQueue')} ({queue.length})</span>
                 <button type="button" onclick={clearFinishedQueue} class="hover:text-foreground cursor-pointer">
@@ -2470,7 +2484,7 @@
 
         <!-- Folders Grid (Folders view or trashed folders in Trash) -->
         {#if (section === 'folders' || section === 'trash') && folders.length > 0}
-          <section transition:slide={{ duration: 180, easing: cubicOut }} class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          <section transition:smoothSlide={{ duration: 240 }} class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each folders as folder (folder.id)}
               <div
                 role="button"
@@ -2543,7 +2557,7 @@
 
         <!-- Active/Recent Move & Integrity Job Bars -->
         {#if moveJob}
-          <section transition:slide={{ duration: 170, easing: cubicOut }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+          <section transition:smoothSlide={{ duration: 220 }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <ArrowLeftRight class="h-3.5 w-3.5 text-muted-foreground" />
               <span>{t('storage.moveProgress', { target: moveJob.target.toUpperCase(), done: moveJob.completed, total: moveJob.total })}</span>
@@ -2567,7 +2581,7 @@
           </section>
         {/if}
         {#if integrityJob}
-          <section transition:slide={{ duration: 170, easing: cubicOut }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+          <section transition:smoothSlide={{ duration: 220 }} class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-2">
               <CheckSquare class="h-3.5 w-3.5 text-muted-foreground" />
               <span>{t('storage.integrityProgress', { checked: integrityJob.checked, total: integrityJob.total, ok: integrityJob.ok_count, mismatch: integrityJob.mismatch_count, missing: integrityJob.missing_count })}</span>
@@ -2584,7 +2598,7 @@
 
         <!-- Bulk Action Bar -->
         {#if selectedIds.size > 0}
-          <section transition:fly={{ y: 10, duration: 160 }} class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
+          <section transition:fly={{ y: 10, duration: 220, easing: iosEase }} class="fixed mobile-above-nav left-3 right-3 z-30 sm:static flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground/30 bg-card/85 backdrop-blur-md px-3 py-2 text-xs shadow-lg sm:shadow-none">
             <div class="flex items-center gap-2">
               <span class="font-medium font-mono">{tp('plural.selected', selectedIds.size)}</span>
               <button
@@ -2824,7 +2838,7 @@
         </div>
 
         {#if showAdvFilters}
-          <div transition:slide={{ duration: 190, easing: cubicOut }} class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
+          <div transition:smoothSlide={{ duration: 240 }} class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
             <select
               bind:value={kindFilter}
               onchange={() => { pageOffset = 0; loadFiles(); }}
@@ -2904,7 +2918,7 @@
             {/if}
           </div>
         {:else if activeFilterCount > 0}
-          <div transition:slide={{ duration: 150, easing: cubicOut }} class="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div transition:smoothSlide={{ duration: 200 }} class="flex flex-wrap items-center gap-1.5 text-[11px]">
             {#if kindFilter !== 'all'}
               <button type="button" onclick={() => { kindFilter = 'all'; pageOffset = 0; loadFiles(); }} class="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground hover:bg-accent cursor-pointer">
                 {t('files.typeChip', { kind: kindFilter })} <X class="h-3 w-3 text-muted-foreground" />
@@ -2939,9 +2953,10 @@
         >
         <!-- Gallery -->
         {#if loadingFiles && files.length === 0}
-          <div class="flex justify-center py-16">
-            <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-          </div>
+          <LoadingSkeleton
+            variant={viewMode === 'list' ? 'files-list' : 'files-grid'}
+            count={viewMode === 'list' ? 6 : 8}
+          />
         {:else if files.length === 0}
           <div class="flex flex-col items-center gap-2 px-4 py-16 text-center">
             <p class="section-title text-base">
@@ -2987,7 +3002,7 @@
             {#each files as f (f.id)}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <article
-                animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 200 : 0 }}
+                animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 250 : 0, easing: iosEase }}
                 data-context-menu-trigger
                 draggable={section !== 'trash'}
                 ondragstart={() => (dragItem = { kind: 'file', id: f.id })}
@@ -3179,7 +3194,7 @@
               <tbody class="divide-y divide-border">
                 {#each files as f (f.id)}
                   <tr
-                    animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 200 : 0 }}
+                    animate:flip={{ duration: animateFileReorder && files.length <= 60 ? 250 : 0, easing: iosEase }}
                     data-context-menu-trigger
                     oncontextmenu={(e) => openFileMenu(e, f.id)}
                     class={`transition-colors hover:bg-muted/30 ${selectedIds.has(f.id) ? 'bg-accent/50' : ''}`}
@@ -3445,7 +3460,7 @@
 
 <!-- Rename Modal -->
 {#if renameTarget}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.renameFileTitle')}</h2>
       <form onsubmit={saveRename} class="space-y-3">
@@ -3466,7 +3481,7 @@
 
 <!-- Retention Modal -->
 {#if retentionTarget}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.setRetentionTitle')}</h2>
       <form onsubmit={saveRetention} class="space-y-3 text-xs">
@@ -3493,7 +3508,7 @@
 <!-- Delete Confirmation Modal -->
 {#if deleteTarget || bulkDeleteOpen}
   {@const isPerm = deletePermanent || section === 'trash' || stats?.storage.trash_enabled === false}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">
         {#if bulkDeleteOpen}
@@ -3518,7 +3533,7 @@
 
 <!-- New Folder Modal -->
 {#if newFolderOpen}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.newFolderTitle')}</h2>
       <form onsubmit={createNewFolder} class="space-y-3">
@@ -3534,7 +3549,7 @@
 
 <!-- Rename Folder Modal -->
 {#if renameFolderTarget}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.renameFolderTitle')}</h2>
       <form onsubmit={saveFolderRename} class="space-y-3">
@@ -3550,7 +3565,7 @@
 
 <!-- Move Folder Modal (touch-friendly folder reorganization) -->
 {#if moveFolderTarget}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold truncate">{t('dialog.moveFolderTitle')} &middot; {moveFolderTarget.name}</h2>
       <form onsubmit={confirmMoveFolder} class="space-y-3 text-xs">
@@ -3571,7 +3586,7 @@
 
 <!-- Move Files to Folder Modal -->
 {#if moveModalFiles}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg space-y-3">
       <h2 class="text-sm font-semibold">{t('dialog.moveFilesCount', { count: moveModalFiles.length })}</h2>
       <form onsubmit={confirmMoveFiles} class="space-y-3 text-xs">
@@ -3593,7 +3608,7 @@
 <!-- Edit File Tags Modal (with autocomplete & quick create) -->
 {#if tagEditorFile}
   {@const filteredTags = tags.filter((t) => !tagInput.trim() || t.name.toLowerCase().includes(tagInput.trim().toLowerCase()))}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <h2 class="text-sm font-semibold truncate">{t('files.manageTags')} &middot; {tagEditorFile.original_name}</h2>
       <div class="flex gap-1.5">
@@ -3652,7 +3667,7 @@
 
 <!-- Tag Manager Modal -->
 {#if tagManagerOpen}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg space-y-3 text-xs">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">{t('dialog.manageTagsTitle')}</h2>
@@ -3691,7 +3706,7 @@
 
 <!-- Permanent Folder Delete Confirmation Modal (F-01) -->
 {#if deleteFolderTarget}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div
       role="dialog"
       aria-modal="true"
@@ -3735,7 +3750,7 @@
 
 <!-- Empty Trash Confirmation Modal -->
 {#if emptyTrashOpen}
-  <div transition:fade={{ duration: 140 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
+  <div transition:fade={{ duration: 175 }} class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md">
     <div class="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg">
       <h2 class="text-sm font-semibold">{t('dialog.emptyTrashTitle')}</h2>
       <p class="mt-2 text-xs text-muted-foreground">
@@ -3789,7 +3804,7 @@
 {#if urlUploadOpen}
   <div
     role="presentation"
-    transition:fade={{ duration: 140 }}
+    transition:fade={{ duration: 175 }}
     onclick={() => !urlUploading && (urlUploadOpen = false)}
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
   >
@@ -3842,7 +3857,7 @@
 {#if sharedPendingFiles.length > 0}
   <div
     role="presentation"
-    transition:fade={{ duration: 140 }}
+    transition:fade={{ duration: 175 }}
     onclick={() => (sharedPendingFiles = [])}
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
   >
@@ -3891,7 +3906,7 @@
 {#if toast}
   <div
     role="status"
-    transition:fly={{ y: 12, duration: 180, easing: cubicOut }}
+    transition:fly={{ y: 12, duration: 220, easing: iosEase }}
     class="fixed mobile-above-nav right-3 sm:right-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs shadow-md"
   >
     {#if toast.kind === 'ok'}<Check class="h-3.5 w-3.5 text-emerald-500 claudy-icon-pop" />{:else}<X class="h-3.5 w-3.5 text-destructive claudy-icon-pop" />{/if}

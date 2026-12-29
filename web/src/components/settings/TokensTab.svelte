@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { slide } from 'svelte/transition';
+  import { smoothSlide } from '../../lib/content-motion';
   import { Check, Copy, Download, KeyRound, Plus, Trash2 } from 'lucide-svelte';
   import { api, type APIToken } from '../../lib/api';
   import { copyToClipboard } from '../../lib/utils';
@@ -189,7 +189,7 @@
     </form>
 
     {#if newSecret}
-      <div transition:slide={{ duration: 170 }} class="rounded-md border border-foreground/30 bg-muted/40 p-3 space-y-2 text-xs">
+      <div transition:smoothSlide={{ duration: 230 }} class="rounded-md border border-foreground/30 bg-muted/40 p-3 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
           <span class="font-medium">{t('tokens.copyNow')}</span>
           <button type="button" onclick={() => (newSecret = '')} class="text-muted-foreground hover:text-foreground cursor-pointer">{t('common.dismiss')}</button>

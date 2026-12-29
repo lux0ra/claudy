@@ -219,19 +219,24 @@
     if (!open) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
     } else if (e.key === 'Tab') {
       // Keep keyboard focus trapped inside the command palette while open.
       e.preventDefault();
+      e.stopPropagation();
       inputEl?.focus();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
+      e.stopPropagation();
       selectedIdx = items.length ? (selectedIdx + 1) % items.length : 0;
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      e.stopPropagation();
       selectedIdx = items.length ? (selectedIdx - 1 + items.length) % items.length : 0;
     } else if (e.key === 'Enter' && items[selectedIdx]) {
       e.preventDefault();
+      e.stopPropagation();
       items[selectedIdx].run();
     }
   }
@@ -252,7 +257,7 @@
       aria-label={t('cmd.placeholder')}
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
+      onkeydown={onKeydown}
       class="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
     >
       <div class="flex items-center gap-3 border-b border-border/70 px-4 py-3.5">

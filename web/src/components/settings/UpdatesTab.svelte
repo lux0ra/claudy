@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { slide } from 'svelte/transition';
+  import { smoothSlide } from '../../lib/content-motion';
   import { Download, ExternalLink, RefreshCw } from 'lucide-svelte';
   import { api, type UpdateMode, type UpdateStatus } from '../../lib/api';
   import { formatDate, t, translateError } from '../../lib/i18n/index.svelte';
+  import LoadingSkeleton from '../LoadingSkeleton.svelte';
 
   let { onToast }: { onToast: (msg: string, kind?: 'ok' | 'err') => void } = $props();
 
@@ -119,7 +120,7 @@
 </script>
 
 {#if !updateStatus}
-  <div class="flex justify-center py-8"><div class="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground"></div></div>
+  <LoadingSkeleton variant="settings" />
 {:else}
   {@const isChecking = checkingUpdate || !!updateStatus.checking}
   {@const isInstalling = installingUpdate || INSTALL_UPDATE_STATES.has(updateStatus.state)}
@@ -201,7 +202,7 @@
     </div>
 
     {#if isInstalling || reconnecting}
-      <div transition:slide={{ duration: 170 }} class="space-y-1.5 rounded-md border border-border bg-background p-2.5 inset-surface">
+      <div transition:smoothSlide={{ duration: 220 }} class="space-y-1.5 rounded-md border border-border bg-background p-2.5 inset-surface">
         <div class="flex items-center justify-between text-[11px]">
           <span class="text-foreground">{reconnecting ? t('updates.restarting') : (updateStatus.message || updateStatus.state)}</span>
           <span class="font-mono text-muted-foreground">{updateStatus.progress}%</span>
@@ -223,7 +224,7 @@
     {/if}
 
     {#if updateStatus.update_available && updateStatus.release_notes}
-      <div transition:slide={{ duration: 180 }} class="rounded-md border border-border bg-background p-3 inset-surface space-y-1.5">
+      <div transition:smoothSlide={{ duration: 230 }} class="rounded-md border border-border bg-background p-3 inset-surface space-y-1.5">
         <div class="flex items-center justify-between gap-2">
           <span class="font-medium text-foreground">{t('updates.releaseNotes')}</span>
           {#if updateStatus.release_url}

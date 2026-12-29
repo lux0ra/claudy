@@ -14,6 +14,7 @@
     MemoryStick,
   } from 'lucide-svelte';
   import { api, type AdminStats, type AnalyticsResponse, type TrafficBucket } from '../../lib/api';
+  import LoadingSkeleton from '../LoadingSkeleton.svelte';
   import {
     formatBytes,
     formatDateHour,
@@ -162,9 +163,7 @@
   </div>
 
   {#if loading && !data}
-    <div class="flex justify-center py-12">
-      <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-    </div>
+    <LoadingSkeleton variant="analytics" />
   {:else if error && !data}
     <div class="rounded-lg border border-destructive/40 bg-card p-5 text-center space-y-2">
       <p class="text-destructive">{error}</p>

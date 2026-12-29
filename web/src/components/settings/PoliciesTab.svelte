@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { slide } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { smoothSlide } from '../../lib/content-motion';
   import { Clock, Shield, ShieldCheck, Trash2 } from 'lucide-svelte';
   import { api, type AdminStats, type TrashSettings, type UploadPolicy } from '../../lib/api';
   import { formatBytes, t, translateError } from '../../lib/i18n/index.svelte';
@@ -107,7 +106,7 @@
         {t('policies.trashDesc')}
       </p>
       {#if trashCfg.enabled}
-        <div transition:slide={{ duration: 180, easing: cubicOut }} class="flex flex-wrap items-center gap-4 pt-1">
+        <div transition:smoothSlide={{ duration: 230 }} class="flex flex-wrap items-center gap-4 pt-1">
           <div class="flex items-center gap-2">
             <span class="text-muted-foreground">{t('policies.defaultRetention')}</span>
             <div class="inline-flex rounded-md border border-border bg-background p-0.5">

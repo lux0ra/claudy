@@ -43,19 +43,20 @@
   --border: #e4e4e4;
   --accent: #ededed;
   --destructive: #dc2626;
-  /* Shared motion system tokens */
-  --motion-out: cubic-bezier(0.2, 0.72, 0.28, 1);
-  --ease-out: cubic-bezier(0.2, 0.72, 0.28, 1);
+  /* Shared motion system tokens (Apple / Emil Kowalski fluid curves) */
+  --motion-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-press: 110ms;
-  --dur-micro: 150ms;
-  --dur-menu: 160ms;
-  --dur-dialog: 190ms;
-  --dur-page: 170ms;
-  --dur-content: 190ms;
-  --dur-content-tab: 160ms;
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-content: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-sidebar: 220ms;
+  --dur-press: 110ms;
+  --dur-micro: 180ms;
+  --dur-menu: 210ms;
+  --dur-dialog: 260ms;
+  --dur-page: 250ms;
+  --dur-content: 260ms;
+  --dur-content-tab: 230ms;
+  --dur-sidebar: 280ms;
 }
 
 .dark {
@@ -120,6 +121,10 @@
   box-shadow: none !important;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html, body {
   background-color: var(--bg);
   color: var(--fg);
@@ -129,25 +134,22 @@ html, body {
   overflow-x: clip;
   scrollbar-width: thin;
   touch-action: manipulation;
-  scrollbar-color: color-mix(in srgb, var(--fg) 26%, transparent) transparent;
+  scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent;
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--fg) 26%, transparent);
-  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--fg) 20%, transparent);
   border-radius: 999px;
-  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--fg) 44%, transparent);
-  background-clip: padding-box;
+  background: color-mix(in srgb, var(--fg) 38%, transparent);
 }
 
 html.dark, html.dark body {
@@ -159,11 +161,11 @@ html.dark, html.dark body {
   outline-offset: 2px;
 }
 
-/* Motion System: tailored curves per interaction type */
+/* Motion System: tailored curves per interaction type (GPU transform + opacity only) */
 @keyframes claudy-menu-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.975);
+    transform: translateY(-4px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -174,7 +176,7 @@ html.dark, html.dark body {
 @keyframes claudy-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.975);
+    transform: translateY(8px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -185,7 +187,7 @@ html.dark, html.dark body {
 @keyframes claudy-toast-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    transform: translateY(10px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -207,7 +209,7 @@ html.dark, html.dark body {
 @keyframes claudy-section-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -215,27 +217,88 @@ html.dark, html.dark body {
   }
 }
 
-[role="menu"] {
-  animation: claudy-menu-in var(--dur-menu) var(--ease-spring) both;
+@keyframes claudy-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
 }
 
-[role="dialog"] {
-  animation: claudy-dialog-in var(--dur-dialog) var(--ease-spring) both;
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--muted);
+  border-radius: var(--radius-md);
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--fg) 5%, transparent) 44%,
+    color-mix(in srgb, var(--fg) 10%, transparent) 50%,
+    color-mix(in srgb, var(--fg) 5%, transparent) 56%,
+    transparent 100%
+  );
+  animation: claudy-shimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.dark .skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--fg) 4%, transparent) 44%,
+    color-mix(in srgb, var(--fg) 9%, transparent) 50%,
+    color-mix(in srgb, var(--fg) 4%, transparent) 56%,
+    transparent 100%
+  );
 }
 
-[role="status"] {
-  animation: claudy-toast-in var(--dur-dialog) var(--ease-spring) both;
-}
-
-.claudy-icon-pop {
-  animation: claudy-icon-pop var(--dur-menu) var(--ease-spring) both;
-}
-
-.claudy-section-in {
+.claudy-skeleton-in {
   animation: claudy-section-in var(--dur-page) var(--ease-out) both;
 }
 
-/* Tactile pressed feel on interactive buttons (no bouncy hover) */
+[role="menu"] {
+  transform-origin: top center;
+  animation: claudy-menu-in var(--dur-menu) var(--ease-out) both;
+}
+
+[role="dialog"] {
+  animation: claudy-dialog-in var(--dur-dialog) var(--ease-out) both;
+}
+
+[role="status"] {
+  animation: claudy-toast-in var(--dur-dialog) var(--ease-out) both;
+}
+
+.claudy-icon-pop {
+  animation: claudy-icon-pop var(--dur-menu) var(--ease-out) both;
+}
+
+.claudy-section-in {
+  animation: claudy-section-in var(--dur-page) var(--ease-content) both;
+}
+
+.tab-sliding-indicator {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 999px;
+  background-color: var(--fg);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+}
+.tab-sliding-indicator[data-ready="1"] {
+  opacity: 1;
+  transition:
+    transform 240ms var(--ease-drawer),
+    width 240ms var(--ease-drawer);
+}
+
+/* Tactile pressed feel on interactive buttons (instant on pointer-down) */
 @media (prefers-reduced-motion: no-preference) {
   button:not(:disabled) {
     transition-property: color, background-color, border-color, opacity, transform;
@@ -243,7 +306,8 @@ html.dark, html.dark body {
     transition-timing-function: var(--ease-out);
   }
   button:not(:disabled):active {
-    transform: scale(0.975);
+    transform: scale(0.97);
+    transition-duration: var(--dur-press);
   }
   input,
   select,
@@ -262,9 +326,9 @@ html.dark, html.dark body {
   html.theme-switching .surface-panel,
   html.theme-switching .inset-surface {
     transition:
-      background-color 180ms var(--ease-out),
-      color 180ms var(--ease-out),
-      border-color 180ms var(--ease-out);
+      background-color 220ms var(--ease-out),
+      color 220ms var(--ease-out),
+      border-color 220ms var(--ease-out);
   }
 }
 
@@ -274,9 +338,9 @@ html.dark, html.dark body {
   opacity: 1;
   overflow: hidden;
   transition:
-    width var(--dur-sidebar) var(--ease-spring),
-    opacity 160ms var(--ease-out),
-    margin-right var(--dur-sidebar) var(--ease-spring);
+    width var(--dur-sidebar) var(--ease-drawer),
+    opacity 200ms var(--ease-out),
+    margin-right var(--dur-sidebar) var(--ease-drawer);
 }
 .sidebar-shell[data-collapsed="1"] {
   width: 0;
@@ -302,6 +366,9 @@ html.dark, html.dark body {
   }
   button:not(:disabled):active {
     transform: none !important;
+  }
+  .skeleton::after {
+    display: none;
   }
 }
 

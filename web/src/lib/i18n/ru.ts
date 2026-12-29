@@ -25,6 +25,7 @@ export const ru: TranslationDict = {
   'common.saving': 'Сохранение...',
   'common.cancel': 'Отмена',
   'common.close': 'Закрыть',
+  'common.loading': 'Загрузка',
   'common.search': 'Поиск',
   'common.delete': 'Удалить',
   'common.deleting': 'Удаление...',
@@ -163,7 +164,9 @@ export const ru: TranslationDict = {
   'auth.password': 'Пароль',
   'auth.adminPassword': 'Пароль администратора',
   'auth.inviteCode': 'Код приглашения',
-  'auth.switchToRegister': 'Регистрация',
+  'auth.switchToRegister': 'Зарегистрируйтесь',
+  'auth.noAccountPrompt': 'Нет аккаунта?',
+  'auth.hasAccountPrompt': 'Уже есть аккаунт?',
   'auth.logout': 'Выйти',
   'auth.logoutAll': 'Выйти везде',
 

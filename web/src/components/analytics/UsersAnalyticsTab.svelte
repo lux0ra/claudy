@@ -9,6 +9,7 @@
   } from '../../lib/api';
   import { formatBytes, t, translateError } from '../../lib/i18n/index.svelte';
   import PersonalAnalyticsView from './PersonalAnalyticsView.svelte';
+  import LoadingSkeleton from '../LoadingSkeleton.svelte';
 
   let {
     initialUserId = '',
@@ -93,9 +94,7 @@
 </script>
 
 {#if loadingDetail}
-  <div class="flex justify-center py-12">
-    <div class="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-foreground"></div>
-  </div>
+  <LoadingSkeleton variant="analytics" />
 {:else if selectedUser}
   <PersonalAnalyticsView
     data={selectedUser}
