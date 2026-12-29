@@ -6,6 +6,7 @@
     File as FileIcon,
     Folder,
     FolderPlus,
+    Link2,
     Moon,
     Search,
     Settings,
@@ -28,6 +29,7 @@
     onOpenFolder,
     onSelectTag,
     onUpload,
+    onUploadUrl,
     onNewNote,
     onNewFolder,
     onToggleTheme,
@@ -41,6 +43,7 @@
     onOpenFolder: (id: string) => void;
     onSelectTag: (id: string) => void;
     onUpload: () => void;
+    onUploadUrl?: () => void;
     onNewNote: () => void;
     onNewFolder: () => void;
     onToggleTheme: () => void;
@@ -111,6 +114,9 @@
 
     const actions: PaletteItem[] = [
       { id: 'act-upload', group: t('cmd.groupActions'), label: t('cmd.actionUpload'), kind: 'action', icon: Upload, run: () => exec(onUpload) },
+      ...(onUploadUrl
+        ? [{ id: 'act-url', group: t('cmd.groupActions'), label: t('cmd.actionUploadUrl'), kind: 'action' as const, icon: Link2, run: () => exec(onUploadUrl) }]
+        : []),
       { id: 'act-note', group: t('cmd.groupActions'), label: t('cmd.actionNewNote'), kind: 'action', icon: StickyNote, run: () => exec(onNewNote) },
       { id: 'act-folder', group: t('cmd.groupActions'), label: t('cmd.actionNewFolder'), kind: 'action', icon: FolderPlus, run: () => exec(onNewFolder) },
       { id: 'act-theme', group: t('cmd.groupActions'), label: t('cmd.actionToggleTheme'), kind: 'action', icon: Moon, run: () => exec(onToggleTheme) },

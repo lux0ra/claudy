@@ -12,6 +12,8 @@ import (
 const (
 	settingBlockedExtensions = "policy_blocked_extensions"
 	settingStripEXIF         = "policy_strip_exif"
+	settingOptimizeImages    = "policy_optimize_images"
+	settingWebDAVEnabled     = "policy_webdav_enabled"
 )
 
 // DefaultDangerousExtensions is offered as a one-click preset in Settings -> Policies.
@@ -23,6 +25,8 @@ var DefaultDangerousExtensions = []string{
 type uploadPolicy struct {
 	BlockedExtensions []string `json:"blocked_extensions"`
 	StripEXIF         bool     `json:"strip_exif"`
+	OptimizeImages    bool     `json:"optimize_images"`
+	WebDAVEnabled     bool     `json:"webdav_enabled"`
 }
 
 func normalizeExtensions(raw []string) []string {
@@ -74,6 +78,12 @@ func (s *Server) getUploadPolicy(ctx context.Context) uploadPolicy {
 	if raw, ok, err := s.db.GetSetting(ctx, settingStripEXIF); err == nil && ok {
 		p.StripEXIF = raw == "1" || strings.EqualFold(raw, "true")
 	}
+	if raw, ok, err := s.db.GetSetting(ctx, settingOptimizeImages); err == nil && ok {
+		p.OptimizeImages = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	if raw, ok, err := s.db.GetSetting(ctx, settingWebDAVEnabled); err == nil && ok {
+		p.WebDAVEnabled = raw == "1" || strings.EqualFold(raw, "true")
+	}
 	return p
 }
 
@@ -110,6 +120,8 @@ func (s *Server) handleGetUploadPolicy(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, http.StatusOK, map[string]any{
 		"blocked_extensions": pol.BlockedExtensions,
 		"strip_exif":         pol.StripEXIF,
+		"optimize_images":    pol.OptimizeImages,
+		"webdav_enabled":     pol.WebDAVEnabled,
 		"dangerous_preset":   DefaultDangerousExtensions,
 	})
 }
@@ -120,6 +132,8 @@ func (s *Server) handleUpdateUploadPolicy(w http.ResponseWriter, r *http.Request
 	var body struct {
 		BlockedExtensions *[]string `json:"blocked_extensions"`
 		StripEXIF         *bool     `json:"strip_exif"`
+		OptimizeImages    *bool     `json:"optimize_images"`
+		WebDAVEnabled     *bool     `json:"webdav_enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "Invalid request body")
@@ -137,15 +151,28 @@ func (s *Server) handleUpdateUploadPolicy(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if body.StripEXIF != nil {
+	saveBool := func(key string, v *bool) bool {
+		if v == nil {
+			return true
+		}
 		val := "0"
-		if *body.StripEXIF {
+		if *v {
 			val = "1"
 		}
-		if err := s.db.SetSetting(r.Context(), settingStripEXIF, val); err != nil {
+		if err := s.db.SetSetting(r.Context(), key, val); err != nil {
 			jsonError(w, http.StatusInternalServerError, "Failed to save upload policy")
-			return
+			return false
 		}
+		return true
+	}
+	if !saveBool(settingStripEXIF, body.StripEXIF) {
+		return
+	}
+	if !saveBool(settingOptimizeImages, body.OptimizeImages) {
+		return
+	}
+	if !saveBool(settingWebDAVEnabled, body.WebDAVEnabled) {
+		return
 	}
 	s.handleGetUploadPolicy(w, r)
 }

@@ -78,6 +78,12 @@ type Server struct {
 	moveJobs          *moveJobManager
 	integrityJobs     *integrityManager
 	passkeyChallenges *passkeyChallengeStore
+	urlFetchClient    *http.Client
+}
+
+// SetURLFetchClientForTest overrides the outbound HTTP client used by URL uploads in tests.
+func (s *Server) SetURLFetchClientForTest(c *http.Client) {
+	s.urlFetchClient = c
 }
 
 type Dependencies struct {
@@ -249,6 +255,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/account/trash", s.requireUserCSRF(s.handleAccountUpdateTrash))
 	mux.HandleFunc("POST /api/admin/trash/empty", s.requireUserCSRF(s.handleAdminEmptyTrash))
 	mux.HandleFunc("POST /api/admin/upload", s.requireUserCSRF(s.handleAdminUpload))
+	mux.HandleFunc("POST /api/admin/upload-url", s.requireUserCSRF(s.handleAdminUploadFromURL))
 	mux.HandleFunc("POST /api/admin/notes", s.requireUserCSRF(s.handleAdminCreateNote))
 	mux.HandleFunc("GET /api/admin/stats", s.requireUser(s.handleAdminStats))
 	mux.HandleFunc("GET /api/admin/analytics", s.requireUser(s.handleAdminAnalytics))
@@ -295,6 +302,10 @@ func (s *Server) Handler() http.Handler {
 	// Catch-all for unknown /api/* routes: ALWAYS JSON 404, never HTML
 	mux.HandleFunc("/api/", s.handleAPINotFound)
 	mux.HandleFunc("/api", s.handleAPINotFound)
+
+	// Optional WebDAV endpoint (/dav/*) — opt-in via Settings -> Policies
+	mux.HandleFunc("/dav/", s.handleWebDAV)
+	mux.HandleFunc("/dav", s.handleWebDAV)
 
 	// Preserved legacy public links ONLY for previously published files
 	mux.HandleFunc("GET /screenshots/{name}", s.handleLegacyBucketDownload("screenshots"))
@@ -658,13 +669,25 @@ func (s *Server) generateUniqueID(ctx context.Context) (string, error) {
 }
 
 func (s *Server) finalizeUploadedTempFile(ctx context.Context, in finalizeInput) (db.FileRecord, error) {
-	if in.TempPath != "" && in.Detected.Kind == "image" && s.getUploadPolicy(ctx).StripEXIF {
-		if cleanPath, newSize, newSHA, stripped, err := media.StripImageMetadataFile(in.TempPath, in.Detected.Ext); err == nil && stripped {
-			oldTmp := in.TempPath
-			in.TempPath = cleanPath
-			in.Size = newSize
-			in.SHA256 = newSHA
-			s.local.RemoveTempFile(oldTmp)
+	if in.TempPath != "" && in.Detected.Kind == "image" {
+		pol := s.getUploadPolicy(ctx)
+		if pol.StripEXIF {
+			if cleanPath, newSize, newSHA, stripped, err := media.StripImageMetadataFile(in.TempPath, in.Detected.Ext); err == nil && stripped {
+				oldTmp := in.TempPath
+				in.TempPath = cleanPath
+				in.Size = newSize
+				in.SHA256 = newSHA
+				s.local.RemoveTempFile(oldTmp)
+			}
+		}
+		if pol.OptimizeImages {
+			if optPath, newSize, newSHA, optimized, err := media.OptimizeImageFile(in.TempPath, in.Detected.Ext); err == nil && optimized {
+				oldTmp := in.TempPath
+				in.TempPath = optPath
+				in.Size = newSize
+				in.SHA256 = newSHA
+				s.local.RemoveTempFile(oldTmp)
+			}
 		}
 	}
 	defer s.db.BeginObject()()

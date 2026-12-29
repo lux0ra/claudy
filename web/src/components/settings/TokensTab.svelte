@@ -20,6 +20,7 @@
   let newSecret = $state('');
   let copiedSecret = $state(false);
   let copiedEndpoint = $state(false);
+  let copiedWebDAV = $state(false);
 
   async function load() {
     try {
@@ -77,6 +78,16 @@
     if (ok) {
       copiedEndpoint = true;
       setTimeout(() => (copiedEndpoint = false), 1500);
+    } else {
+      onToast(t('common.clipboardUnavailable'), 'err');
+    }
+  }
+
+  async function copyWebDAVUrl() {
+    const ok = await copyToClipboard(`${window.location.origin}/dav/`);
+    if (ok) {
+      copiedWebDAV = true;
+      setTimeout(() => (copiedWebDAV = false), 1500);
     } else {
       onToast(t('common.clipboardUnavailable'), 'err');
     }
@@ -272,5 +283,28 @@
         </button>
       </div>
     </div>
+  </section>
+
+  <!-- WebDAV Network Drive -->
+  <section class="surface-panel p-5 space-y-3 text-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="space-y-0.5">
+        <h2 class="section-title">{t('tokens.webdavTitle')}</h2>
+        <p class="text-[11px] text-muted-foreground">{t('tokens.webdavDesc')}</p>
+      </div>
+      <button
+        type="button"
+        onclick={copyWebDAVUrl}
+        class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] hover:bg-accent cursor-pointer"
+      >
+        {#if copiedWebDAV}<Check class="h-3 w-3 text-emerald-500 claudy-icon-pop" /> {t('common.copiedUrl')}{:else}<Copy class="h-3 w-3 text-muted-foreground" /> {t('common.copyUrl')}{/if}
+      </button>
+    </div>
+    <div class="rounded-md border border-border bg-background px-3 py-2 font-mono inset-surface text-[11px] break-all text-foreground">
+      {window.location.origin}/dav/
+    </div>
+    <p class="text-[11px] text-muted-foreground">
+      {t('tokens.webdavAuthHint', { username: currentUser?.username || 'admin' })}
+    </p>
   </section>
 </div>

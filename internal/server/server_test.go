@@ -48,6 +48,7 @@ var sampleMP4 = append([]byte{
 
 type testEnv struct {
 	ts      *httptest.Server
+	srv     *server.Server
 	cfg     config.Config
 	db      *db.DB
 	local   *storage.LocalStorage
@@ -120,7 +121,7 @@ func newTestEnv(t testing.TB, maxConcurrent int, localLimit int64) *testEnv {
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &testEnv{ts: ts, cfg: cfg, db: database, local: localStore, backups: bkp}
+	return &testEnv{ts: ts, srv: s, cfg: cfg, db: database, local: localStore, backups: bkp}
 }
 
 func multipartUpload(t testing.TB, url, token, filename string, data []byte) *http.Response {

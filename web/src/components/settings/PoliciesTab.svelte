@@ -34,7 +34,14 @@
     }
   }
 
-  async function saveUploadPolicy(patch?: Partial<{ blocked_extensions: string[]; strip_exif: boolean }>) {
+  async function saveUploadPolicy(
+    patch?: Partial<{
+      blocked_extensions: string[];
+      strip_exif: boolean;
+      optimize_images: boolean;
+      webdav_enabled: boolean;
+    }>
+  ) {
     if (!uploadPolicy) return;
     savingPolicy = true;
     try {
@@ -45,6 +52,8 @@
       const res = await api.updateUploadPolicy({
         blocked_extensions: parsed,
         strip_exif: patch?.strip_exif ?? uploadPolicy.strip_exif,
+        optimize_images: patch?.optimize_images ?? uploadPolicy.optimize_images,
+        webdav_enabled: patch?.webdav_enabled ?? uploadPolicy.webdav_enabled,
       });
       uploadPolicy = res;
       blockedExtText = res.blocked_extensions.join(', ');
@@ -169,6 +178,44 @@
           }`}
         >
           {uploadPolicy.strip_exif ? t('common.enabled') : t('common.disabled')}
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-background/50 p-3 inset-surface">
+        <div class="space-y-0.5 min-w-0 flex-1">
+          <div class="font-medium text-foreground">{t('policies.optimizeImagesLabel')}</div>
+          <p class="text-[11px] text-muted-foreground">{t('policies.optimizeImagesDesc')}</p>
+        </div>
+        <button
+          type="button"
+          disabled={savingPolicy}
+          onclick={() => saveUploadPolicy({ optimize_images: !uploadPolicy!.optimize_images })}
+          class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+            uploadPolicy.optimize_images
+              ? 'border-foreground bg-foreground text-background'
+              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {uploadPolicy.optimize_images ? t('common.enabled') : t('common.disabled')}
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-background/50 p-3 inset-surface">
+        <div class="space-y-0.5 min-w-0 flex-1">
+          <div class="font-medium text-foreground">{t('policies.webdavLabel')}</div>
+          <p class="text-[11px] text-muted-foreground">{t('policies.webdavDesc')}</p>
+        </div>
+        <button
+          type="button"
+          disabled={savingPolicy}
+          onclick={() => saveUploadPolicy({ webdav_enabled: !uploadPolicy!.webdav_enabled })}
+          class={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+            uploadPolicy.webdav_enabled
+              ? 'border-foreground bg-foreground text-background'
+              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {uploadPolicy.webdav_enabled ? t('common.enabled') : t('common.disabled')}
         </button>
       </div>
 

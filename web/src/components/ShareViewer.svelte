@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ChevronLeft,
     ChevronRight,
     Clock,
     Download,
@@ -11,8 +12,12 @@
     FileWarning,
     Film,
     Folder,
+    Images,
+    LayoutGrid,
+    List,
     Lock,
     Music,
+    X,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
   import LanguageToggle from './LanguageToggle.svelte';
@@ -35,6 +40,36 @@
   let textContent = $state('');
   let mdRendered = $state<RenderedMarkdown | null>(null);
   let previewFile = $state<FileItem | null>(null);
+  let folderView = $state<'gallery' | 'grid' | 'list'>('grid');
+  let userPickedView = $state(false);
+  let touchStartX = 0;
+
+  const folderFiles = $derived(data?.files || []);
+  const previewIndex = $derived(previewFile ? folderFiles.findIndex((x) => x.id === previewFile!.id) : -1);
+
+  function stepPreview(delta: number) {
+    if (previewIndex < 0 || folderFiles.length < 2) return;
+    const next = (previewIndex + delta + folderFiles.length) % folderFiles.length;
+    previewFile = folderFiles[next];
+  }
+
+  function onLightboxTouchEnd(e: TouchEvent) {
+    const dx = (e.changedTouches[0]?.clientX ?? 0) - touchStartX;
+    if (Math.abs(dx) > 50) stepPreview(dx < 0 ? 1 : -1);
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (!previewFile) return;
+    if (e.key === 'Escape') {
+      previewFile = null;
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepPreview(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepPreview(1);
+    }
+  }
 
   async function load(folderId = '') {
     loading = true;
@@ -60,6 +95,11 @@
         }
       } else if (data.target_type === 'folder' && data.folder) {
         document.title = `${data.folder.name} — Claudy`;
+        if (!userPickedView) {
+          const files = data.files || [];
+          const mediaCount = files.filter((x) => x.kind === 'image' || x.kind === 'video').length;
+          folderView = files.length > 0 && mediaCount * 2 >= files.length ? 'gallery' : 'grid';
+        }
       }
     } catch (e) {
       error = translateError(e, 'share.linkInvalid');
@@ -84,7 +124,11 @@
     }
   }
 
-  onMount(() => load());
+  onMount(() => {
+    load();
+    window.addEventListener('keydown', onWindowKeydown);
+    return () => window.removeEventListener('keydown', onWindowKeydown);
+  });
 </script>
 
 <div class="min-h-screen flex flex-col bg-background text-foreground">
@@ -265,10 +309,35 @@
               </button>
             {/each}
           </nav>
-          <div class="flex items-center gap-3 text-[11px] font-mono text-muted-foreground">
+          <div class="flex items-center gap-2.5 text-[11px] font-mono text-muted-foreground">
             <span>{tp('plural.file', data.total ?? 0)}</span>
             {#if data.expires_at}
               <span class="inline-flex items-center gap-1"><Clock class="h-3 w-3" /> {formatDate(data.expires_at)}</span>
+            {/if}
+            {#if (data.files || []).length > 0}
+              <div class="inline-flex rounded-md border border-border bg-background p-0.5 font-sans">
+                {#each [
+                  { id: 'gallery', label: t('share.viewGallery'), icon: Images },
+                  { id: 'grid', label: t('share.viewGrid'), icon: LayoutGrid },
+                  { id: 'list', label: t('share.viewList'), icon: List },
+                ] as mode (mode.id)}
+                  {@const Icon = mode.icon}
+                  <button
+                    type="button"
+                    title={mode.label}
+                    aria-label={mode.label}
+                    onclick={() => { folderView = mode.id as 'gallery' | 'grid' | 'list'; userPickedView = true; }}
+                    class={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                      folderView === mode.id
+                        ? 'bg-foreground text-background font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Icon class="h-3 w-3" />
+                    <span class="hidden sm:inline">{mode.label}</span>
+                  </button>
+                {/each}
+              </div>
             {/if}
           </div>
         </div>
@@ -299,6 +368,94 @@
           <div class="rounded-lg border border-border bg-card py-12 text-center text-xs text-muted-foreground">
             {t('share.emptyFolder')}
           </div>
+        {:else if folderView === 'gallery'}
+          <section class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+            {#each data.files || [] as f (f.id)}
+              <article class="group relative aspect-square overflow-hidden rounded-lg border border-border/70 bg-muted">
+                <button
+                  type="button"
+                  onclick={() => (previewFile = f)}
+                  class="flex h-full w-full items-center justify-center cursor-pointer overflow-hidden"
+                >
+                  {#if f.thumb_url}
+                    <img src={f.thumb_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+                  {:else if f.kind === 'image'}
+                    <img src={f.raw_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+                  {:else if f.kind === 'video'}
+                    <Film class="h-8 w-8 text-muted-foreground" />
+                  {:else if f.kind === 'audio'}
+                    <Music class="h-8 w-8 text-muted-foreground" />
+                  {:else if f.kind === 'code' || f.kind === 'text' || f.is_note}
+                    <FileCode2 class="h-8 w-8 text-muted-foreground" />
+                  {:else if f.kind === 'archive'}
+                    <FileArchive class="h-8 w-8 text-muted-foreground" />
+                  {:else if f.kind === 'pdf'}
+                    <FileText class="h-8 w-8 text-muted-foreground" />
+                  {:else}
+                    <FileIcon class="h-8 w-8 text-muted-foreground" />
+                  {/if}
+                </button>
+                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-2.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                  <div class="flex items-end justify-between gap-2 text-white">
+                    <div class="min-w-0">
+                      <p class="truncate text-xs font-medium">{f.original_name}</p>
+                      <p class="font-mono text-[10px] text-white/75">{formatBytes(f.size)}</p>
+                    </div>
+                    <a
+                      href={`${f.raw_url}?download=1`}
+                      download={f.original_name}
+                      title={t('common.download')}
+                      class="pointer-events-auto rounded bg-white/15 p-1.5 text-white hover:bg-white/30 shrink-0"
+                    >
+                      <Download class="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </div>
+              </article>
+            {/each}
+          </section>
+        {:else if folderView === 'list'}
+          <section class="divide-y divide-border surface-panel overflow-hidden">
+            {#each data.files || [] as f (f.id)}
+              <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-accent/50 transition-colors">
+                <button
+                  type="button"
+                  onclick={() => (previewFile = f)}
+                  class="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                >
+                  <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-border bg-muted">
+                    {#if f.thumb_url}
+                      <img src={f.thumb_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
+                    {:else if f.kind === 'image'}
+                      <img src={f.raw_url} alt={f.original_name} loading="lazy" class="h-full w-full object-cover" />
+                    {:else if f.kind === 'video'}
+                      <Film class="h-4 w-4 text-muted-foreground" />
+                    {:else if f.kind === 'audio'}
+                      <Music class="h-4 w-4 text-muted-foreground" />
+                    {:else if f.kind === 'archive'}
+                      <FileArchive class="h-4 w-4 text-muted-foreground" />
+                    {:else if f.kind === 'pdf'}
+                      <FileText class="h-4 w-4 text-muted-foreground" />
+                    {:else}
+                      <FileIcon class="h-4 w-4 text-muted-foreground" />
+                    {/if}
+                  </div>
+                  <div class="min-w-0">
+                    <p class="truncate font-medium text-foreground">{f.original_name}</p>
+                    <p class="font-mono text-[10px] text-muted-foreground">{formatBytes(f.size)} &middot; {formatDate(f.uploaded_at)}</p>
+                  </div>
+                </button>
+                <a
+                  href={`${f.raw_url}?download=1`}
+                  download={f.original_name}
+                  title={t('common.download')}
+                  class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
+                >
+                  <Download class="h-3.5 w-3.5" />
+                </a>
+              </div>
+            {/each}
+          </section>
         {:else}
           <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {#each data.files || [] as f (f.id)}
@@ -355,18 +512,28 @@
     role="presentation"
     onclick={() => (previewFile = null)}
     onkeydown={(e) => e.key === 'Escape' && (previewFile = null)}
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+    ontouchstart={(e) => { touchStartX = e.touches[0]?.clientX ?? 0; }}
+    ontouchend={onLightboxTouchEnd}
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6 backdrop-blur-md"
   >
     <div
       role="dialog"
+      aria-modal="true"
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && (previewFile = null)}
-      class="w-full max-w-4xl max-h-[90dvh] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xl"
+      class="relative w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl"
     >
       <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5 text-xs">
-        <span class="truncate font-mono font-medium">{previewFile.original_name}</span>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="truncate font-medium">{previewFile.original_name}</span>
+          {#if folderFiles.length > 1 && previewIndex >= 0}
+            <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {previewIndex + 1} / {folderFiles.length}
+            </span>
+          {/if}
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
           <a
             href={`${previewFile.raw_url}?download=1`}
             download={previewFile.original_name}
@@ -374,17 +541,40 @@
           >
             <Download class="h-3 w-3" /> {t('common.download')}
           </a>
-          <button type="button" onclick={() => (previewFile = null)} class="rounded px-2 py-1 text-muted-foreground hover:bg-accent cursor-pointer">
-            {t('common.close')}
+          <button
+            type="button"
+            onclick={() => (previewFile = null)}
+            aria-label={t('common.close')}
+            class="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <X class="h-4 w-4" />
           </button>
         </div>
       </div>
-      <div class="flex-1 overflow-auto flex items-center justify-center bg-background p-4">
+      <div class="relative flex-1 overflow-auto flex items-center justify-center bg-background p-4 min-h-[260px]">
+        {#if folderFiles.length > 1}
+          <button
+            type="button"
+            onclick={() => stepPreview(-1)}
+            aria-label={t('share.prevItem')}
+            class="absolute left-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/85 text-foreground backdrop-blur hover:bg-accent cursor-pointer"
+          >
+            <ChevronLeft class="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onclick={() => stepPreview(1)}
+            aria-label={t('share.nextItem')}
+            class="absolute right-3 top-1/2 z-10 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/85 text-foreground backdrop-blur hover:bg-accent cursor-pointer"
+          >
+            <ChevronRight class="h-4 w-4" />
+          </button>
+        {/if}
         {#if previewFile.kind === 'image'}
-          <img src={previewFile.raw_url} alt={previewFile.original_name} class="max-h-[75dvh] max-w-full object-contain" />
+          <img src={previewFile.raw_url} alt={previewFile.original_name} class="max-h-[76dvh] max-w-full object-contain" />
         {:else if previewFile.kind === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video src={previewFile.raw_url} controls playsinline class="max-h-[75dvh] max-w-full"></video>
+          <video src={previewFile.raw_url} controls playsinline class="max-h-[76dvh] max-w-full"></video>
         {:else if previewFile.kind === 'audio'}
           <audio src={previewFile.raw_url} controls class="w-full max-w-md"></audio>
         {:else}

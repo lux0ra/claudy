@@ -28,6 +28,7 @@
     FolderPlus,
     HardDrive,
     LayoutGrid,
+    Link2,
     List,
     Lock,
     LogOut,
@@ -107,6 +108,9 @@
   let passkeyAvailable = $state(false);
   let passkeyLoggingIn = $state(false);
   let paletteOpen = $state(false);
+  let urlUploadOpen = $state(false);
+  let urlUploadValue = $state('');
+  let urlUploading = $state(false);
   let currentUser = $state<UserProfile | null>(null);
   let multiUser = $state<MultiUserInfo>({ enabled: false, registration_mode: 'closed' });
   let sharedFolders = $state<FolderShareItem[]>([]);
@@ -953,6 +957,30 @@
     const cur = loadAppearance();
     const isDark = document.documentElement.classList.contains('dark');
     saveAppearance({ ...cur, mode: isDark ? 'light' : 'dark' });
+  }
+
+  async function submitUrlUpload(e: SubmitEvent) {
+    e.preventDefault();
+    const raw = urlUploadValue.trim();
+    if (!raw || urlUploading) return;
+    urlUploading = true;
+    try {
+      const res = await api.uploadFromURL({
+        url: raw,
+        folder_id: section === 'folders' ? currentFolderId : undefined,
+        storage: uploadStorage || undefined,
+        retention_days: uploadRetention,
+        pinned: uploadPinned,
+      });
+      urlUploadValue = '';
+      urlUploadOpen = false;
+      showToast(t('files.uploadFromUrlDone', { name: res.filename }));
+      await Promise.all([loadFiles(), loadStats(), loadFolders(false)]);
+    } catch (err) {
+      showToast(translateError(err, 'error.url_fetch_failed'), 'err');
+    } finally {
+      urlUploading = false;
+    }
   }
 
   async function handleLogout(everywhere = false) {
@@ -2149,6 +2177,14 @@
 
               <div class="flex items-center gap-1.5 text-xs">
                 {#if !managedUser && section !== 'trash' && !isReadOnlyShared}
+                  <button
+                    type="button"
+                    onclick={() => (urlUploadOpen = true)}
+                    class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
+                  >
+                    <Link2 class="h-3.5 w-3.5 text-muted-foreground" />
+                    <span class="hidden sm:inline">{t('files.uploadFromUrl')}</span>
+                  </button>
                   <button
                     type="button"
                     onclick={() => (noteOpen = true)}
@@ -3647,6 +3683,10 @@
       switchTab('files');
       requestAnimationFrame(() => fileInputEl?.click());
     }}
+    onUploadUrl={() => {
+      switchTab('files');
+      urlUploadOpen = true;
+    }}
     onNewNote={() => {
       switchTab('files');
       noteOpen = true;
@@ -3657,6 +3697,57 @@
     }}
     onToggleTheme={toggleQuickTheme}
   />
+{/if}
+
+<!-- Upload from URL Modal -->
+{#if urlUploadOpen}
+  <div
+    role="presentation"
+    onclick={() => !urlUploading && (urlUploadOpen = false)}
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="url-upload-modal-title"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.key === 'Escape' && !urlUploading && (urlUploadOpen = false)}
+      class="w-full max-w-md surface-panel p-5 space-y-4"
+    >
+      <div class="space-y-1">
+        <h2 id="url-upload-modal-title" class="section-title">{t('files.uploadFromUrlTitle')}</h2>
+        <p class="text-xs text-muted-foreground">{t('files.uploadFromUrlDesc')}</p>
+      </div>
+      <form onsubmit={submitUrlUpload} class="space-y-3">
+        <input
+          type="url"
+          bind:value={urlUploadValue}
+          placeholder={t('files.uploadFromUrlPlaceholder')}
+          required
+          disabled={urlUploading}
+          class="h-9 w-full rounded-md border border-border bg-background px-3 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-foreground"
+        />
+        <div class="flex justify-end gap-2 text-xs">
+          <button
+            type="button"
+            disabled={urlUploading}
+            onclick={() => (urlUploadOpen = false)}
+            class="h-8 rounded-md border border-border px-3 hover:bg-accent cursor-pointer disabled:opacity-50"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={urlUploading || !urlUploadValue.trim()}
+            class="h-8 rounded-md bg-foreground px-3.5 font-medium text-background hover:opacity-90 cursor-pointer disabled:opacity-50"
+          >
+            {urlUploading ? t('files.uploadingFromUrl') : t('files.uploadFromUrlAction')}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
 {/if}
 
 <!-- Toast -->

@@ -36,6 +36,7 @@ var reservedSlugs = map[string]struct{}{
 	"ready": {}, "upload": {}, "uploads": {}, "share": {}, "shares": {}, "trash": {},
 	"folders": {}, "favorites": {}, "tags": {}, "profile": {}, "account": {}, "accounts": {},
 	"auth": {}, "oauth": {}, "users": {}, "user": {}, "files": {}, "notes": {},
+	"dav": {}, "webdav": {},
 }
 
 func NormalizeVisibility(v string) string {

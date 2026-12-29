@@ -370,6 +370,8 @@ export type UpdateMode = 'manual' | 'notify' | 'auto_patch' | 'auto_all';
 export interface UploadPolicy {
   blocked_extensions: string[];
   strip_exif: boolean;
+  optimize_images: boolean;
+  webdav_enabled: boolean;
   dangerous_preset: string[];
 }
 
@@ -1332,9 +1334,37 @@ export const api = {
   getUploadPolicy() {
     return request<UploadPolicy>('/api/admin/policies/upload');
   },
-  updateUploadPolicy(body: { blocked_extensions?: string[]; strip_exif?: boolean }) {
+  updateUploadPolicy(body: {
+    blocked_extensions?: string[];
+    strip_exif?: boolean;
+    optimize_images?: boolean;
+    webdav_enabled?: boolean;
+  }) {
     return request<UploadPolicy>('/api/admin/policies/upload', {
       method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  uploadFromURL(body: {
+    url: string;
+    folder_id?: string;
+    storage?: string;
+    retention_days?: number;
+    pinned?: boolean;
+  }) {
+    return request<{
+      id: string;
+      url: string;
+      raw_url: string;
+      filename: string;
+      original_name?: string;
+      size: number;
+      mime_type: string;
+      kind: string;
+      storage_type: string;
+    }>('/api/admin/upload-url', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
