@@ -40,7 +40,7 @@
   let activeTab = $state<AnalyticsTabId>('server');
   let visibleTab = $state<AnalyticsTabId>('server');
   let tabPaneEl = $state<HTMLElement | null>(null);
-  const tabTransition = createTabTransition({ exitMs: 90, enterMs: 200 });
+  const tabTransition = createTabTransition({ exitMs: 75, enterMs: 175 });
   let visited = $state<Set<AnalyticsTabId>>(new Set());
   let inspectUserId = $state('');
 

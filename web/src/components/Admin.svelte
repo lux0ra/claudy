@@ -139,7 +139,7 @@
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let visibleTab = $state<'files' | 'analytics' | 'settings'>('files');
   let mainStageEl = $state<HTMLElement | null>(null);
-  const mainTabTransition = createTabTransition({ exitMs: 95, enterMs: 210 });
+  const mainTabTransition = createTabTransition({ exitMs: 80, enterMs: 185 });
   let managedUser = $state<{ id: string; username: string; role: 'admin' | 'user' } | null>(null);
   let managedReturnTo = $state<{ tab: 'settings' | 'analytics'; search: string } | null>(null);
   let analyticsUserRequest = $state<{ id: string }>();
@@ -2179,6 +2179,10 @@
                     <PanelLeft class="h-3.5 w-3.5" />
                   </button>
 
+                  <div
+                    use:contentMotion={{ key: `${section}:${currentFolderId}`, duration: '--dur-content-tab' }}
+                    class="inline-flex min-w-0 max-w-full items-center gap-2"
+                  >
                   {#if section === 'folders'}
                     <!-- Mobile folder header with back navigation and truncated current folder name -->
                     <div class="flex sm:hidden min-w-0 items-center gap-1.5">
@@ -2220,21 +2224,23 @@
                         {t('nav.folders')}
                       </button>
                       {#each breadcrumbs as bc (bc.id)}
-                        <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
-                        <button
-                          type="button"
-                          onclick={() => openFolder(bc.id)}
-                          ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
-                          ondragleave={() => (dropTargetFolderId = null)}
-                          ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
-                          class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
-                            currentFolderId === bc.id
-                              ? 'text-xl page-title text-foreground'
-                              : 'text-sm text-muted-foreground hover:text-foreground'
-                          } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
-                        >
-                          {bc.name}
-                        </button>
+                        <span in:fly={{ x: -6, duration: 170, easing: iosEase }} class="inline-flex shrink-0 items-center gap-1">
+                          <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
+                          <button
+                            type="button"
+                            onclick={() => openFolder(bc.id)}
+                            ondragover={(e) => { if (dragItem && dragItem.id !== bc.id) { e.preventDefault(); dropTargetFolderId = bc.id; } }}
+                            ondragleave={() => (dropTargetFolderId = null)}
+                            ondrop={(e) => { e.preventDefault(); handleDropOnFolder(bc.id); }}
+                            class={`shrink-0 rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
+                              currentFolderId === bc.id
+                                ? 'text-xl page-title text-foreground'
+                                : 'text-sm text-muted-foreground hover:text-foreground'
+                            } ${dropTargetFolderId === bc.id ? 'ring-1 ring-foreground/40' : ''}`}
+                          >
+                            {bc.name}
+                          </button>
+                        </span>
                       {/each}
                     </nav>
                   {:else}
@@ -2246,6 +2252,7 @@
                   <span class="shrink-0 rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                     {total}
                   </span>
+                  </div>
                 </div>
 
                 {#if sharedFolderPerm === 'view'}
@@ -2292,6 +2299,8 @@
                 {#if section === 'folders' && !isReadOnlyShared}
                   <button
                     type="button"
+                    in:fly={{ x: 6, duration: 160, easing: iosEase }}
+                    out:fade={{ duration: 90 }}
                     onclick={() => openNewFolderModal(currentFolderId)}
                     class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 cursor-pointer"
                   >
@@ -2302,6 +2311,8 @@
                 {#if section === 'trash' && ((stats?.personal?.trash_count ?? stats?.storage.trash_count ?? 0) > 0 || folders.length > 0)}
                   <button
                     type="button"
+                    in:fly={{ x: 6, duration: 160, easing: iosEase }}
+                    out:fade={{ duration: 90 }}
                     onclick={() => (emptyTrashOpen = true)}
                     class="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-white hover:opacity-90 cursor-pointer"
                   >
@@ -2351,7 +2362,11 @@
                   <span class="sm:hidden">{t('files.dropPromptMobile')}</span>
                 </p>
                 {#if section === 'folders' && breadcrumbs.length > 0}
-                  <p class="truncate text-[11px] text-muted-foreground">
+                  <p
+                    transition:smoothSlide={{ duration: 180 }}
+                    use:contentMotion={{ key: currentFolderId, duration: '--dur-content-tab' }}
+                    class="truncate text-[11px] text-muted-foreground"
+                  >
                     {t('files.uploadInto')} <span class="font-medium text-foreground">{breadcrumbs[breadcrumbs.length - 1].name}</span>
                   </p>
                 {/if}

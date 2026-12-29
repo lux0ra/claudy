@@ -54,8 +54,8 @@
   --dur-menu: 210ms;
   --dur-dialog: 260ms;
   --dur-page: 250ms;
-  --dur-content: 260ms;
-  --dur-content-tab: 230ms;
+  --dur-content: 230ms;
+  --dur-content-tab: 205ms;
   --dur-sidebar: 280ms;
 }
 
@@ -294,8 +294,8 @@ html.dark, html.dark body {
 .tab-sliding-indicator[data-ready="1"] {
   opacity: 1;
   transition:
-    transform 240ms var(--ease-drawer),
-    width 240ms var(--ease-drawer);
+    transform 215ms var(--ease-drawer),
+    width 215ms var(--ease-drawer);
 }
 
 /* Tactile pressed feel on interactive buttons (instant on pointer-down) */

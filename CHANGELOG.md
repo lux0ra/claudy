@@ -2,6 +2,12 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.7] — 2026-12-29
+
+### Changed
+- **Animated Workspace Header & Breadcrumbs:** Added smooth transitions for the File Manager section heading, folder breadcrumbs (`in:fly`), file count badge, contextual action buttons (New Folder / Empty Trash), and the dropzone target folder subtitle (`smoothSlide` + `contentMotion`).
+- **Balanced Page & Tab Transition Timings:** Tuned two-phase page transitions (`80ms → 185ms`), Settings/Analytics sub-tab transitions (`75ms → 175ms`), and sliding tab indicator (`215ms`) for a snappier, balanced feel.
+
 ## [2.8.6] — 2026-12-29
 
 ### Changed
