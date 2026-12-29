@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.4] — 2026-12-29
+
+### Fixed
+- **PWA & iOS Home Screen Icons:** Replaced the rough aliased placeholder `icon-192.png` and `icon-512.png` with the official anti-aliased Claudy cloud-outline icons, added native 180×180 `apple-touch-icon.png`, and served `/apple-touch-icon.png` from embedded static assets.
+
 ## [2.8.3] — 2026-12-29
 
 ### Fixed

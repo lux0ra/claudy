@@ -1248,7 +1248,7 @@ func (s *Server) handleRootAndShortLinks(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Serve embedded static assets (e.g. assets/*, favicon.svg, PWA manifest & service worker)
-	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg" || clean == "theme.js" || clean == "manifest.webmanifest" || clean == "sw.js" || clean == "icon-192.png" || clean == "icon-512.png") {
+	if s.webFS != nil && (strings.HasPrefix(clean, "assets/") || clean == "favicon.svg" || clean == "theme.js" || clean == "manifest.webmanifest" || clean == "sw.js" || clean == "icon-192.png" || clean == "icon-512.png" || clean == "apple-touch-icon.png") {
 		if f, err := s.webFS.Open(clean); err == nil {
 			defer f.Close()
 			if stat, err := f.Stat(); err == nil && !stat.IsDir() {
