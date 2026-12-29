@@ -2,6 +2,11 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.8.2] — 2026-12-29
+
+### Fixed
+- **Context Menu Text Wrapping:** Expanded file, bulk-actions, sidebar folder, and user context menus to fit their labels cleanly on a single left-aligned line (`w-max min-w-48` + `whitespace-nowrap`) so longer localized actions (e.g. Russian copy-link items) never wrap into two lines.
+
 ## [2.8.1] — 2026-12-29
 
 ### Changed

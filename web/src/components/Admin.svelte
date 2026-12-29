@@ -2634,7 +2634,7 @@
                       tabindex="-1"
                       onclick={(e) => e.stopPropagation()}
                       onkeydown={(e) => e.key === 'Escape' && (showBulkMore = false)}
-                      class="absolute right-0 bottom-9 sm:bottom-auto sm:top-8 z-40 w-48 rounded-lg border border-border bg-card p-1.5 shadow-lg space-y-1 text-xs"
+                      class="absolute right-0 bottom-9 sm:bottom-auto sm:top-8 z-40 w-max min-w-48 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card p-1.5 shadow-lg space-y-1 text-xs [&>button]:whitespace-nowrap [&>button]:text-left [&>button>svg]:shrink-0"
                     >
                       <button type="button" onclick={() => { runBulkZip(); showBulkMore = false; }} class="flex sm:hidden w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-accent cursor-pointer">
                         <Download class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.downloadZip')}
@@ -3322,7 +3322,7 @@
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => e.key === 'Escape' && (menuFileId = null)}
         class={`overflow-y-auto border-border text-xs text-foreground ${anchoredFileMenu
-          ? 'fixed w-44 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] rounded-lg border bg-card/95 backdrop-blur-md p-1 shadow-lg [&>button]:gap-2 [&>button]:px-2 [&>button]:py-1.5'
+          ? 'fixed w-max min-w-48 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] rounded-lg border bg-card/95 backdrop-blur-md p-1 shadow-lg [&>button]:gap-2 [&>button]:px-2.5 [&>button]:py-1.5 [&>button]:whitespace-nowrap [&>button]:text-left [&>button>svg]:shrink-0'
           : 'w-full sm:max-w-xs max-h-[85dvh] rounded-t-xl sm:rounded-xl border-t sm:border bg-card p-2 safe-bottom'}`}
       >
         {#if !anchoredFileMenu}

@@ -504,7 +504,7 @@
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.key === 'Escape' && closeCtx()}
     style={`left: ${m.x}px; top: ${m.y}px`}
-    class="fixed z-50 w-44 rounded-lg border border-border bg-card/95 backdrop-blur-md p-1 text-xs shadow-lg"
+    class="fixed z-50 w-max min-w-44 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card/95 backdrop-blur-md p-1 text-xs shadow-lg [&>button]:whitespace-nowrap [&>button]:text-left [&>button>svg]:shrink-0"
   >
     <button
       type="button"
