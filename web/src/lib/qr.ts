@@ -74,16 +74,20 @@ function pushBits(buf: number[], val: number, len: number) {
 }
 
 function encodeVersionInfo(version: number): number {
-  let rem = version;
-  for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+  let rem = version << 12;
+  for (let i = 5; i >= 0; i--) {
+    if (rem & (1 << (i + 12))) rem ^= 0x1f25 << i;
+  }
   return (version << 12) | rem;
 }
 
 function encodeFormatInfo(mask: number): number {
   // ECC level M = 00
   const data = (0b00 << 3) | mask;
-  let rem = data;
-  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+  let rem = data << 10;
+  for (let i = 4; i >= 0; i--) {
+    if (rem & (1 << (i + 10))) rem ^= 0x537 << i;
+  }
   return ((data << 10) | rem) ^ 0x5412;
 }
 
@@ -204,11 +208,12 @@ export function generateQR(text: string): QRMatrix {
     setFunc(i, 6, i % 2 === 0);
   }
 
-  // Alignment patterns
+  // Alignment patterns (skip only the 3 finder corners; do not skip timing-pattern intersections on V7+)
   const pos = ALIGN_POS[version];
+  const lastPos = pos[pos.length - 1];
   for (const ar of pos) {
     for (const ac of pos) {
-      if (isFunc[ar * size + ac]) continue;
+      if ((ar === 6 && ac === 6) || (ar === 6 && ac === lastPos) || (ar === lastPos && ac === 6)) continue;
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           const d = Math.max(Math.abs(dr), Math.abs(dc));
@@ -289,14 +294,16 @@ export function generateQR(text: string): QRMatrix {
 
 function applyFormatBits(mods: Uint8Array, size: number, mask: number) {
   const fmt = encodeFormatInfo(mask);
-  for (let i = 0; i <= 5; i++) mods[8 * size + i] = (fmt >>> i) & 1;
-  mods[8 * size + 7] = (fmt >>> 6) & 1;
+  // ISO/IEC 18004 Fig. 25 — Copy 1 around top-left finder: bit 14 at (8,0) .. bit 0 at (0,8)
+  for (let i = 0; i <= 5; i++) mods[8 * size + i] = (fmt >>> (14 - i)) & 1;
+  mods[8 * size + 7] = (fmt >>> 8) & 1;
   mods[8 * size + 8] = (fmt >>> 7) & 1;
-  mods[7 * size + 8] = (fmt >>> 8) & 1;
-  for (let i = 9; i < 15; i++) mods[(14 - i) * size + 8] = (fmt >>> i) & 1;
+  mods[7 * size + 8] = (fmt >>> 6) & 1;
+  for (let i = 0; i <= 5; i++) mods[(5 - i) * size + 8] = (fmt >>> (5 - i)) & 1;
 
-  for (let i = 0; i < 8; i++) mods[8 * size + (size - 1 - i)] = (fmt >>> i) & 1;
-  for (let i = 8; i < 15; i++) mods[(size - 15 + i) * size + 8] = (fmt >>> i) & 1;
+  // Copy 2: bit 14 at (size-1,8) .. bit 8 at (size-7,8); bit 7 at (8,size-8) .. bit 0 at (8,size-1)
+  for (let i = 0; i < 7; i++) mods[(size - 1 - i) * size + 8] = (fmt >>> (14 - i)) & 1;
+  for (let i = 0; i < 8; i++) mods[8 * size + (size - 8 + i)] = (fmt >>> (7 - i)) & 1;
 }
 
 function penaltyScore(mods: Uint8Array, size: number): number {

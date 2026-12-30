@@ -91,8 +91,8 @@
     </div>
 
     {#if qrSvg}
-      <div class="mx-auto aspect-square w-full max-w-[220px] overflow-hidden rounded-xl bg-white p-2 border border-border/40">
-        <svg viewBox={qrSvg.viewBox} class="h-full w-full" shape-rendering="crispEdges" role="img" aria-label={t('qr.title')}>
+      <div class="overflow-hidden rounded-xl bg-white border border-border/40">
+        <svg viewBox={qrSvg.viewBox} class="block h-auto w-full" shape-rendering="crispEdges" role="img" aria-label={t('qr.title')}>
           <rect width="100%" height="100%" fill="#ffffff" />
           <path d={qrSvg.path} fill="#000000" />
         </svg>

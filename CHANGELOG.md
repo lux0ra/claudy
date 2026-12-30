@@ -2,6 +2,12 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.9.3] — 2026-12-31
+
+### Fixed
+- **QR Code Generator ISO/IEC 18004 Compliance (`qr.ts`):** Fixed reversed bit order in the top-left format-information strip (`applyFormatBits`), fixed V7–V10 alignment pattern placement over row/col 6 timing intersections, and cleaned up BCH polynomial division in `encodeFormatInfo`/`encodeVersionInfo` — verified 100% decode across Versions 1–10 with Apple Vision `BarcodeDetector`.
+- **QR Modal Alignment (`QrCodeModal.svelte`):** Replaced the nested `aspect-square` + `p-2` wrapper with a full-width rounded container and `block h-auto w-full` SVG so the QR code aligns flush with the modal grid and maintains an exact symmetric 4-module quiet zone on all four sides.
+
 ## [2.9.2] — 2026-12-30
 
 ### Added

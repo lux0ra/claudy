@@ -23,4 +23,20 @@ test('generateQR builds valid Version 1..10 matrices with finder patterns', () =
 
   const svg = qrToSvgString('https://cdn.luxora.lol/test');
   assert.ok(svg.includes('<svg') && svg.includes('#ffffff') && svg.includes('#000000'));
+
+  // ISO/IEC 18004 Fig. 25: both format-information copies must match bit-for-bit
+  for (const sample of [short, longer]) {
+    const s = sample.size;
+    const m = sample.modules;
+    const copy1: number[] = [];
+    for (let c = 0; c <= 5; c++) copy1.push(m[8 * s + c]);
+    copy1.push(m[8 * s + 7], m[8 * s + 8], m[7 * s + 8]);
+    for (let r = 5; r >= 0; r--) copy1.push(m[r * s + 8]);
+
+    const copy2: number[] = [];
+    for (let r = s - 1; r >= s - 7; r--) copy2.push(m[r * s + 8]);
+    for (let c = s - 8; c < s; c++) copy2.push(m[8 * s + c]);
+
+    assert.deepEqual(copy1, copy2, `format info copies mismatch for v${sample.version}`);
+  }
 });
