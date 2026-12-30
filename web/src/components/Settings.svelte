@@ -78,7 +78,7 @@
   let activeTab = $state<SettingsTabId>('account');
   let visibleTab = $state<SettingsTabId>('account');
   let tabPaneEl = $state<HTMLElement | null>(null);
-  const tabTransition = createTabTransition({ exitMs: 75, enterMs: 175 });
+  const tabTransition = createTabTransition({ exitMs: 90, enterMs: 200 });
   // Lazy-mount each tab on first visit and keep mounted so unsaved edits survive tab switches.
   let visited = $state<Set<SettingsTabId>>(new Set());
   let tabNavEl = $state<HTMLElement | null>(null);

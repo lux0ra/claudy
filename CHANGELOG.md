@@ -2,6 +2,20 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.9.0] — 2026-12-30
+
+### Added
+- **Streaming Folder & Public Share ZIP Downloads:** Added recursive folder ZIP streaming (`POST /api/admin/files/zip` with `folder_id`) preserving nested subfolder paths with safe filename deduplication and zero-CPU `zip.Store` streaming, plus public shared folder ZIP downloads (`GET /api/shares/{key}/zip`) that strictly skip private files/subfolders and enforce download limits. Accessible from the sidebar folder menu, folder cards, and public ShareViewer header.
+- **Zero-Dependency QR Codes for Links:** Added an offline ISO/IEC 18004 QR code generator (`web/src/lib/qr.ts`) and `QrCodeModal` with high-contrast SVG rendering and one-click SVG download in `ShareModal`, `Viewer`, and `ShareViewer`.
+- **Smart `⌘V` URL Paste:** Pasting a standalone `http://` or `https://` URL on the File Manager page automatically opens the "Upload from URL" dialog prefilled with the URL (regular text/code pastes still open the Note Editor).
+- **Copy Image & Copy Markdown:** Added one-click "Copy image" (converting to PNG via canvas for full clipboard compatibility) in the Viewer header and file context menu, plus "Copy Markdown" (`![name](url)` / `[name](url)`) in the file context menu.
+
+### Fixed
+- **Discord Video Embeds (`preview.go`):** For `mp4`/`webm` videos ≤ 50 MiB, omitted the conflicting `oEmbed` `type="link"` tag and incomplete `twitter:card="player"` tag and added fallback `1280×720` dimensions so Discord renders the native video player cleanly; for videos > 50 MiB or `.mov`/`.mkv`, fall back to a `summary_large_image` thumbnail card so Discord still shows a rich preview.
+- **Route-Aware Initial Skeleton Loader:** Matched the initial loading skeleton (`LoadingSkeleton`) to the active route (`Files`, `Analytics`, or `Settings`) instead of always flashing the File Manager layout on page refresh.
+- **Sticky Sidebar Scroll Alignment:** Aligned the desktop sidebar's `sticky top-[72px]` offset with the `52px` header + `20px` main padding so it no longer shifts by 4px when scrolling begins.
+- **Tab Transition Timing:** Restored the smoother `95ms → 210ms` (main pages) and `90ms → 200ms` (Settings/Analytics sub-tabs) transition timings.
+
 ## [2.8.7] — 2026-12-29
 
 ### Changed

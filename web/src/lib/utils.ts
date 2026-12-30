@@ -83,3 +83,60 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     return ok;
   }
 }
+
+export function formatMarkdownLink(name: string, url: string, isImage: boolean): string {
+  const safeName = (name || 'file').replace(/[\[\]\\]/g, '\\$&');
+  return isImage ? `![${safeName}](${url})` : `[${safeName}](${url})`;
+}
+
+// Returns the URL if the pasted clipboard text is a single standalone http(s) URL.
+export function extractSingleHttpUrl(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function copyImageToClipboard(imageUrl: string): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    return false;
+  }
+  try {
+    const res = await fetch(imageUrl, { credentials: 'same-origin' });
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    let pngBlob = blob;
+    if (blob.type !== 'image/png') {
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = objUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return false;
+        ctx.drawImage(img, 0, 0);
+        const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (!converted) return false;
+        pngBlob = converted;
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}

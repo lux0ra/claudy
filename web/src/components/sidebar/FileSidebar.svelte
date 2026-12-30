@@ -3,6 +3,7 @@
   import { iosEase } from '../../lib/content-motion';
   import {
     Clock,
+    Download,
     File as FileIcon,
     FolderInput,
     FolderPlus,
@@ -53,6 +54,7 @@
     onShareFolder,
     onMoveFolder,
     onDeleteFolder,
+    onDownloadFolderZip,
     onDragStartFolder,
     onDragOverFolder,
     onDragLeaveFolder,
@@ -88,6 +90,7 @@
     onShareFolder: (folder: FolderItem) => void;
     onMoveFolder: (folder: FolderItem) => void;
     onDeleteFolder: (folder: FolderItem) => void;
+    onDownloadFolderZip?: (folder: FolderItem) => void;
     onDragStartFolder: (id: string) => void;
     onDragOverFolder: (id: string) => void;
     onDragLeaveFolder: () => void;
@@ -457,7 +460,7 @@
   aria-hidden={collapsed || undefined}
   inert={collapsed || undefined}
   data-collapsed={collapsed ? '1' : undefined}
-  class="hidden lg:block shrink-0 sticky top-[68px] h-[calc(100vh-5.5rem)] sidebar-shell"
+  class="hidden lg:block shrink-0 sticky top-[72px] h-[calc(100vh-5.75rem)] sidebar-shell"
 >
   <div class="w-52 h-full">
     {@render navBody()}
@@ -527,6 +530,18 @@
     >
       <Pencil class="h-3.5 w-3.5 text-muted-foreground" /> {t('common.rename')}
     </button>
+    {#if onDownloadFolderZip}
+      <button
+        type="button"
+        onclick={() => {
+          onDownloadFolderZip(m.folder);
+          closeCtx();
+        }}
+        class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer"
+      >
+        <Download class="h-3.5 w-3.5 text-muted-foreground" /> {t('files.downloadZip')}
+      </button>
+    {/if}
     {#if !m.sharedPerm}
       <button
         type="button"

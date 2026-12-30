@@ -14,6 +14,7 @@
     Lock,
     Pencil,
     Plus,
+    QrCode,
     Trash2,
     Users,
     X,
@@ -22,6 +23,7 @@
   import { copyToClipboard } from '../lib/utils';
   import { formatDate, t, translateError } from '../lib/i18n/index.svelte';
   import LoadingSkeleton from './LoadingSkeleton.svelte';
+  import QrCodeModal from './QrCodeModal.svelte';
 
   let {
     targetType,
@@ -51,6 +53,7 @@
   let savingVis = $state(false);
   let shares = $state<ShareLinkItem[]>([]);
   let loading = $state(true);
+  let qrUrl = $state('');
 
   // User-to-user folder shares (multi-user mode only)
   let userShares = $state<FolderShareItem[]>([]);
@@ -590,6 +593,15 @@
                     </button>
                     <button
                       type="button"
+                      onclick={() => (qrUrl = primaryUrl)}
+                      title={t('qr.show')}
+                      aria-label={t('qr.show')}
+                      class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                    >
+                      <QrCode class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onclick={() => (editingId === s.id ? (editingId = null) : startEdit(s))}
                       title={t('common.edit')}
                       aria-label={t('common.edit')}
@@ -678,3 +690,7 @@
     </div>
   </div>
 </div>
+
+{#if qrUrl}
+  <QrCodeModal url={qrUrl} title={targetName} onClose={() => (qrUrl = '')} />
+{/if}

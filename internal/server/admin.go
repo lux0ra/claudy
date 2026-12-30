@@ -1042,12 +1042,18 @@ func (s *Server) handleAdminZipFiles(w http.ResponseWriter, r *http.Request) {
 	s.logManagedAction(r.Context(), actor, u, managed, "download_zip", "file", u.ID, "ok")
 	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
 	var body struct {
-		IDs []string `json:"ids"`
+		IDs      []string `json:"ids"`
+		FolderID string   `json:"folder_id"`
 	}
 	if r.PostForm != nil {
 		body.IDs = r.PostForm["id"]
+		body.FolderID = strings.TrimSpace(r.PostForm.Get("folder_id"))
 	} else if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, 400, "Invalid ZIP request")
+		return
+	}
+	if body.FolderID != "" {
+		s.handleAdminFolderZIP(w, r, u, body.FolderID)
 		return
 	}
 	if len(body.IDs) == 0 {

@@ -27,6 +27,7 @@
     FolderInput,
     FolderPlus,
     HardDrive,
+    Image as ImageIcon,
     LayoutGrid,
     Link2,
     List,
@@ -80,8 +81,11 @@
     type UserProfile,
   } from '../lib/api';
   import {
+    copyImageToClipboard,
     copyToClipboard,
+    extractSingleHttpUrl,
     formatDuration,
+    formatMarkdownLink,
   } from '../lib/utils';
   import {
     formatBytes,
@@ -139,7 +143,7 @@
   let activeTab = $state<'files' | 'analytics' | 'settings'>('files');
   let visibleTab = $state<'files' | 'analytics' | 'settings'>('files');
   let mainStageEl = $state<HTMLElement | null>(null);
-  const mainTabTransition = createTabTransition({ exitMs: 80, enterMs: 185 });
+  const mainTabTransition = createTabTransition({ exitMs: 95, enterMs: 210 });
   let managedUser = $state<{ id: string; username: string; role: 'admin' | 'user' } | null>(null);
   let managedReturnTo = $state<{ tab: 'settings' | 'analytics'; search: string } | null>(null);
   let analyticsUserRequest = $state<{ id: string }>();
@@ -788,6 +792,12 @@
     const pastedText = cd.getData('text/plain');
     if (pastedText && pastedText.trim().length > 0) {
       e.preventDefault();
+      const singleUrl = extractSingleHttpUrl(pastedText);
+      if (singleUrl && !managedUser && section !== 'trash' && !isReadOnlyShared) {
+        urlUploadValue = singleUrl;
+        urlUploadOpen = true;
+        return;
+      }
       noteInitContent = pastedText;
       noteInitTitle = '';
       import('../lib/highlight').then(({ detectLanguageFromContent }) => {
@@ -1825,6 +1835,19 @@
     if (await copyToClipboard(url)) showToast(label);
   }
 
+  async function copyImageFile(f: FileItem) {
+    const ok = await copyImageToClipboard(f.url);
+    showToast(ok ? t('files.imageCopied') : t('files.imageCopyFailed'), ok ? 'ok' : 'err');
+  }
+
+  async function handleDownloadFolderZip(folder: FolderItem) {
+    try {
+      await api.downloadFolderZip(folder.id, folder.name);
+    } catch (e) {
+      showToast(translateError(e), 'err');
+    }
+  }
+
   const localPct = $derived(
     stats && stats.storage.local_limit_bytes > 0
       ? Math.min(100, Math.round((stats.storage.local_physical_bytes / stats.storage.local_limit_bytes) * 100))
@@ -1833,7 +1856,7 @@
 </script>
 
 {#if checkingAuth}
-  <LoadingSkeleton variant="app" />
+  <LoadingSkeleton variant="app" tab={initialTab} />
 {:else if setupNeeded && SetupWizardComp}
   <SetupWizardComp
     onComplete={async () => {
@@ -2158,6 +2181,7 @@
             onShareFolder={(f) => openShareModal({ type: 'folder', id: f.id, name: f.name, visibility: f.visibility })}
             onMoveFolder={(f) => { moveFolderTarget = f; moveTargetFolderId = f.parent_id || ''; }}
             onDeleteFolder={(f) => removeFolder(f, false)}
+            onDownloadFolderZip={handleDownloadFolderZip}
             onDragStartFolder={(id) => (dragItem = { kind: 'folder', id })}
             onDragOverFolder={(id) => (dropTargetFolderId = id)}
             onDragLeaveFolder={() => (dropTargetFolderId = null)}
@@ -2547,6 +2571,9 @@
                       <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   {:else if !sharedFolderPerm}
+                    <button type="button" onclick={() => handleDownloadFolderZip(folder)} title={t('files.downloadZip')} aria-label={t('files.downloadZip')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
+                      <Download class="h-3.5 w-3.5" />
+                    </button>
                     <button type="button" onclick={() => openShareModal({ type: 'folder', id: folder.id, name: folder.name, visibility: folder.visibility })} title={t('files.shareAccess')} aria-label={t('files.shareAccess')} class="rounded p-1.5 sm:p-1 text-muted-foreground sm:opacity-0 sm:group-hover:opacity-100 hover:bg-accent hover:text-foreground cursor-pointer">
                       <Share2 class="h-3.5 w-3.5" />
                     </button>
@@ -3398,6 +3425,14 @@
         </button>
         <button type="button" onclick={() => { copy(mf.view_url, t('files.viewerLinkCopied')); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
           <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyViewerLink')}
+        </button>
+        {#if mf.kind === 'image' && mf.mime_type !== 'image/svg+xml'}
+          <button type="button" onclick={() => { copyImageFile(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+            <ImageIcon class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyImage')}
+          </button>
+        {/if}
+        <button type="button" onclick={() => { copy(formatMarkdownLink(mf.original_name, mf.kind === 'image' ? mf.url : mf.view_url, mf.kind === 'image'), t('files.markdownCopied')); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <FileCode2 class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyMarkdown')}
         </button>
         {#if !isReadOnlyShared}
           <button type="button" onclick={() => { renameTarget = mf; renameValue = mf.original_name; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">

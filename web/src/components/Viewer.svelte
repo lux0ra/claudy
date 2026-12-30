@@ -7,8 +7,10 @@
     Copy,
     Download,
     ExternalLink,
+    Image as ImageIcon,
     Maximize2,
     PictureInPicture2,
+    QrCode,
     ZoomIn,
     ZoomOut,
     Clock,
@@ -29,12 +31,13 @@
   import Logo from './Logo.svelte';
   import LanguageToggle from './LanguageToggle.svelte';
   import LoadingSkeleton from './LoadingSkeleton.svelte';
+  import QrCodeModal from './QrCodeModal.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { api, type ArchiveListing, type FileItem, type FileNeighbors } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
-  import { copyToClipboard, formatDuration } from '../lib/utils';
+  import { copyImageToClipboard, copyToClipboard, formatDuration } from '../lib/utils';
   import { formatBytes, formatDate, formatRetention, t, tp, translateError } from '../lib/i18n/index.svelte';
 
   let { id }: { id: string } = $props();
@@ -51,6 +54,8 @@
   let copiedView = $state(false);
   let copiedRaw = $state(false);
   let copiedText = $state(false);
+  let copiedImage = $state(false);
+  let qrOpen = $state(false);
   let wrapLines = $state(false);
   let mediaEl = $state<HTMLElement | null>(null);
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -218,6 +223,14 @@
     return `${(hz / 1000).toFixed(hz % 1000 === 0 ? 0 : 1)} kHz`;
   }
 
+  async function copyImage() {
+    if (!file) return;
+    if (await copyImageToClipboard(file.raw_url)) {
+      copiedImage = true;
+      setTimeout(() => (copiedImage = false), 1800);
+    }
+  }
+
   function handleViewerKeydown(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -269,6 +282,34 @@
               <Copy class="h-3.5 w-3.5 text-muted-foreground" />
               <span class="hidden sm:inline">{t('common.copyLink')}</span>
             {/if}
+          </button>
+
+          {#if file.kind === 'image' && file.mime_type !== 'image/svg+xml'}
+            <button
+              type="button"
+              onclick={copyImage}
+              title={t('files.copyImage')}
+              aria-label={t('files.copyImage')}
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent cursor-pointer"
+            >
+              {#if copiedImage}
+                <Check class="h-3.5 w-3.5 text-emerald-500 claudy-icon-pop" />
+                <span class="hidden sm:inline">{t('common.copied')}</span>
+              {:else}
+                <ImageIcon class="h-3.5 w-3.5 text-muted-foreground" />
+                <span class="hidden md:inline">{t('files.copyImage')}</span>
+              {/if}
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            onclick={() => (qrOpen = true)}
+            title={t('qr.show')}
+            aria-label={t('qr.show')}
+            class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <QrCode class="h-3.5 w-3.5" />
           </button>
 
           {#if file.kind === 'image' || file.kind === 'video'}
@@ -762,3 +803,7 @@
   </main>
   <Footer />
 </div>
+
+{#if qrOpen && file}
+  <QrCodeModal url={window.location.href} title={file.original_name} onClose={() => (qrOpen = false)} />
+{/if}

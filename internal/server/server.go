@@ -216,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shares/{key}/text/{fileID}", s.handlePublicShareText)
 	mux.HandleFunc("GET /api/shares/{key}/archive", s.handlePublicShareArchive)
 	mux.HandleFunc("GET /api/shares/{key}/archive/{fileID}", s.handlePublicShareArchive)
+	mux.HandleFunc("GET /api/shares/{key}/zip", s.handlePublicShareZIP)
 
 	// Auth & Account API (/api/auth/*, /api/account/*)
 	mux.HandleFunc("POST /api/auth/login", s.handleAdminLogin)
@@ -436,6 +437,7 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		if r.Method == http.MethodGet &&
 			r.Header.Get("Range") == "" &&
 			!strings.HasSuffix(p, "/thumb") &&
+			!strings.HasSuffix(p, "/zip") &&
 			!isBinaryPath(p) &&
 			strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			gz = &gzipResponseWriter{ResponseWriter: w}

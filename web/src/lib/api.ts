@@ -1010,14 +1010,21 @@ export const api = {
   emptyTrash() {
     return request<{ purged: number }>('/api/admin/trash/empty', { method: 'POST' });
   },
-  async downloadZip(ids: string[]) {
+  downloadZip(ids: string[]) {
+    return api._streamZip({ ids }, 'claudy.zip');
+  },
+  downloadFolderZip(folderId: string, folderName?: string) {
+    const safe = (folderName || 'folder').replace(/[^a-zA-Z0-9._-]+/g, '_') || 'folder';
+    return api._streamZip({ folder_id: folderId }, `${safe}.zip`);
+  },
+  async _streamZip(payload: { ids?: string[]; folder_id?: string }, suggestedName: string) {
     const picker = (window as Window & {
       showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
     }).showSaveFilePicker;
     if (picker) {
       let handle: FileSystemFileHandle;
       try {
-        handle = await picker.call(window, { suggestedName: 'claudy.zip' });
+        handle = await picker.call(window, { suggestedName });
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') return;
         throw error;
@@ -1027,7 +1034,7 @@ export const api = {
       const res = await fetch('/api/admin/files/zip', {
         method: 'POST',
         headers: zipHeaders,
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok || !res.body || !res.headers.get('Content-Type')?.startsWith('application/zip')) {
         const data = res.headers.get('Content-Type')?.includes('application/json')
@@ -1062,7 +1069,11 @@ export const api = {
       form.append(field);
     };
     add('csrf', getCSRFToken());
-    for (const id of ids) add('id', id);
+    if (payload.folder_id) {
+      add('folder_id', payload.folder_id);
+    } else if (payload.ids) {
+      for (const id of payload.ids) add('id', id);
+    }
     add('download', token);
     document.body.append(frame, form);
     await new Promise<void>((resolve, reject) => {

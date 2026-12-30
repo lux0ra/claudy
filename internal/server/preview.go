@@ -44,6 +44,16 @@ func buildFileOGDescription(rec db.FileRecord) string {
 	return strings.Join(parts, " · ")
 }
 
+// Discord Media Proxy refuses to proxy external videos larger than ~50 MiB and only embeds mp4/webm.
+const discordMaxDirectVideoBytes = 50 << 20
+
+func isEmbeddableDirectVideo(rec db.FileRecord) bool {
+	if rec.MIMEType != "video/mp4" && rec.MIMEType != "video/webm" {
+		return false
+	}
+	return rec.Size <= 0 || rec.Size <= discordMaxDirectVideoBytes
+}
+
 // buildRichFileOGTags builds Open Graph, Twitter Card, and oEmbed discovery tags for
 // Telegram, Discord, and iMessage. Callers MUST verify the file is public and unlocked.
 func buildRichFileOGTags(baseURL, viewURL, directURL, thumbURL string, rec db.FileRecord) string {
@@ -52,6 +62,7 @@ func buildRichFileOGTags(baseURL, viewURL, directURL, thumbURL string, rec db.Fi
 	desc := html.EscapeString(buildFileOGDescription(rec))
 	escView := html.EscapeString(viewURL)
 	escDirect := html.EscapeString(directURL)
+	emitOEmbed := true
 
 	b.WriteString(`<meta property="og:site_name" content="Claudy" />` + "\n")
 	b.WriteString(fmt.Sprintf(`<meta property="og:title" content="%s" />`+"\n", title))
@@ -80,25 +91,38 @@ func buildRichFileOGTags(baseURL, viewURL, directURL, thumbURL string, rec db.Fi
 		}
 
 	case "video":
-		b.WriteString(`<meta property="og:type" content="video.other" />` + "\n")
-		b.WriteString(fmt.Sprintf(`<meta property="og:video" content="%s" />`+"\n", escDirect))
-		if strings.HasPrefix(directURL, "https://") {
-			b.WriteString(fmt.Sprintf(`<meta property="og:video:secure_url" content="%s" />`+"\n", escDirect))
-		}
-		if rec.MIMEType != "" {
+		if isEmbeddableDirectVideo(rec) {
+			// Skip oEmbed type="link" so Discord renders the native og:video player instead of downgrading to a link card.
+			emitOEmbed = false
+			b.WriteString(`<meta property="og:type" content="video.other" />` + "\n")
+			b.WriteString(fmt.Sprintf(`<meta property="og:video" content="%s" />`+"\n", escDirect))
+			if strings.HasPrefix(directURL, "https://") {
+				b.WriteString(fmt.Sprintf(`<meta property="og:video:secure_url" content="%s" />`+"\n", escDirect))
+			}
 			b.WriteString(fmt.Sprintf(`<meta property="og:video:type" content="%s" />`+"\n", html.EscapeString(rec.MIMEType)))
+			w, h := rec.Width, rec.Height
+			if w <= 0 || h <= 0 {
+				w, h = 1280, 720
+			}
+			b.WriteString(fmt.Sprintf(`<meta property="og:video:width" content="%d" />`+"\n", w))
+			b.WriteString(fmt.Sprintf(`<meta property="og:video:height" content="%d" />`+"\n", h))
+			if thumbURL != "" {
+				escThumb := html.EscapeString(thumbURL)
+				b.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", escThumb))
+				b.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", escThumb))
+			}
+		} else {
+			// Large (>50 MiB) or non-mp4/webm videos fall back to a large thumbnail card so Discord still shows a rich preview.
+			b.WriteString(`<meta property="og:type" content="website" />` + "\n")
+			if thumbURL != "" {
+				escThumb := html.EscapeString(thumbURL)
+				b.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", escThumb))
+				b.WriteString(`<meta name="twitter:card" content="summary_large_image" />` + "\n")
+				b.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", escThumb))
+			} else {
+				b.WriteString(`<meta name="twitter:card" content="summary" />` + "\n")
+			}
 		}
-		if rec.Width > 0 && rec.Height > 0 {
-			b.WriteString(fmt.Sprintf(`<meta property="og:video:width" content="%d" />`+"\n", rec.Width))
-			b.WriteString(fmt.Sprintf(`<meta property="og:video:height" content="%d" />`+"\n", rec.Height))
-		}
-		if thumbURL != "" {
-			escThumb := html.EscapeString(thumbURL)
-			b.WriteString(fmt.Sprintf(`<meta property="og:image" content="%s" />`+"\n", escThumb))
-			b.WriteString(fmt.Sprintf(`<meta name="twitter:image" content="%s" />`+"\n", escThumb))
-		}
-		b.WriteString(`<meta name="twitter:card" content="player" />` + "\n")
-		b.WriteString(fmt.Sprintf(`<meta name="twitter:player:stream" content="%s" />`+"\n", escDirect))
 
 	case "audio":
 		b.WriteString(`<meta property="og:type" content="music.song" />` + "\n")
@@ -120,7 +144,7 @@ func buildRichFileOGTags(baseURL, viewURL, directURL, thumbURL string, rec db.Fi
 		}
 	}
 
-	if baseURL != "" {
+	if baseURL != "" && emitOEmbed {
 		oembedURL := baseURL + "/api/oembed?url=" + url.QueryEscape(viewURL)
 		b.WriteString(fmt.Sprintf(`<link rel="alternate" type="application/json+oembed" href="%s" title="%s" />`+"\n", html.EscapeString(oembedURL), title))
 	}

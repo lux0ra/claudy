@@ -96,10 +96,10 @@ export function createTabTransition(opts: { exitMs?: number; enterMs?: number } 
     const exitAnim = node.animate(
       [
         { opacity: curOpacity, transform: curTransform },
-        { opacity: 0, transform: 'translateY(-5px)' },
+        { opacity: 0, transform: 'translateY(-6px)' },
       ],
       {
-        duration: Math.max(35, Math.round(exitMs * Math.max(0.25, curOpacity))),
+        duration: Math.max(45, Math.round(exitMs * Math.max(0.25, curOpacity))),
         easing: 'cubic-bezier(0.32, 0, 0.67, 0)',
         fill: 'forwards',
       },
@@ -114,7 +114,7 @@ export function createTabTransition(opts: { exitMs?: number; enterMs?: number } 
         exitAnim.cancel();
         const enterAnim = node.animate(
           [
-            { opacity: 0, transform: 'translateY(7px)' },
+            { opacity: 0, transform: 'translateY(8px)' },
             { opacity: 1, transform: 'none' },
           ],
           {

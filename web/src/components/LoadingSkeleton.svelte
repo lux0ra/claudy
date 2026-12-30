@@ -4,9 +4,11 @@
   let {
     variant = 'files-grid',
     count = 8,
+    tab = 'files',
   }: {
     variant?: 'app' | 'files-grid' | 'files-list' | 'analytics' | 'settings' | 'viewer' | 'list';
     count?: number;
+    tab?: 'files' | 'analytics' | 'settings';
   } = $props();
 
   const items = $derived(Array.from({ length: count }, (_, i) => i));
@@ -31,49 +33,107 @@
       </div>
     </div>
 
-    <!-- Main shell skeleton -->
-    <div class="mx-auto flex w-full max-w-7xl flex-1 gap-8 px-3 py-5 sm:px-6">
-      <!-- Desktop sidebar skeleton -->
-      <div class="hidden lg:flex w-52 shrink-0 flex-col gap-2 pt-1">
-        {#each [0, 1, 2, 3, 4] as i}
-          <div class="skeleton h-8 rounded-lg claudy-skeleton-in" style={`animation-delay: ${i * 35}ms`}></div>
-        {/each}
-        <div class="mt-4 space-y-2">
-          <div class="skeleton h-3 w-16 rounded"></div>
-          <div class="skeleton h-7 w-full rounded-lg"></div>
-          <div class="skeleton h-7 w-4/5 rounded-lg"></div>
+    <!-- Main shell skeleton matching the active top-level route -->
+    {#if tab === 'analytics'}
+      <div class="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:px-6">
+        <div class="space-y-2">
+          <div class="skeleton h-7 w-36 rounded-lg"></div>
+          <div class="skeleton h-3.5 w-64 rounded"></div>
+        </div>
+        <div class="flex items-center gap-5 border-b border-border/70 pb-2.5">
+          <div class="skeleton h-3.5 w-16 rounded"></div>
+          <div class="skeleton h-3.5 w-20 rounded"></div>
+          <div class="skeleton h-3.5 w-16 rounded"></div>
+        </div>
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {#each [0, 1, 2, 3] as i}
+            <div class="surface-panel p-4 space-y-3 claudy-skeleton-in" style={`animation-delay: ${i * 35}ms`}>
+              <div class="skeleton h-3 w-20 rounded"></div>
+              <div class="skeleton h-7 w-24 rounded-md"></div>
+              <div class="skeleton h-2.5 w-28 rounded"></div>
+            </div>
+          {/each}
+        </div>
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {#each [0, 1] as i}
+            <div class="surface-panel p-5 space-y-4 claudy-skeleton-in" style={`animation-delay: ${(i + 4) * 35}ms`}>
+              <div class="skeleton h-4 w-32 rounded"></div>
+              <div class="skeleton h-40 w-full rounded-lg"></div>
+            </div>
+          {/each}
         </div>
       </div>
-
-      <!-- Content area skeleton -->
-      <div class="min-w-0 flex-1 space-y-5">
-        <div class="flex items-center justify-between gap-3">
-          <div class="skeleton h-7 w-36 rounded-lg"></div>
-          <div class="flex items-center gap-2">
-            <div class="skeleton h-8 w-24 rounded-lg"></div>
-            <div class="skeleton h-8 w-24 rounded-lg"></div>
-          </div>
+    {:else if tab === 'settings'}
+      <div class="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3 py-5 sm:px-6">
+        <div class="space-y-2">
+          <div class="skeleton h-7 w-32 rounded-lg"></div>
+          <div class="skeleton h-3.5 w-72 rounded"></div>
         </div>
-        <div class="skeleton h-16 w-full rounded-xl"></div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-          {#each [0, 1, 2, 3, 4, 5, 6, 7] as i}
-            <div
-              class="overflow-hidden rounded-xl border border-border/60 bg-card claudy-skeleton-in"
-              style={`animation-delay: ${i * 35}ms`}
-            >
-              <div class="skeleton aspect-[16/10] w-full rounded-none"></div>
-              <div class="space-y-2 p-3">
-                <div class="skeleton h-3.5 w-3/4 rounded"></div>
-                <div class="flex items-center justify-between">
-                  <div class="skeleton h-3 w-16 rounded"></div>
-                  <div class="skeleton h-3 w-10 rounded"></div>
-                </div>
+        <div class="flex items-center gap-5 border-b border-border/70 pb-2.5">
+          {#each [0, 1, 2, 3, 4] as i}
+            <div class="skeleton h-3.5 w-16 rounded"></div>
+          {/each}
+        </div>
+        <div class="space-y-4">
+          {#each [0, 1] as i}
+            <div class="surface-panel p-5 space-y-4 claudy-skeleton-in" style={`animation-delay: ${i * 45}ms`}>
+              <div class="flex items-center justify-between">
+                <div class="skeleton h-4 w-36 rounded"></div>
+                <div class="skeleton h-7 w-24 rounded-md"></div>
+              </div>
+              <div class="space-y-2.5">
+                <div class="skeleton h-10 w-full rounded-lg"></div>
+                <div class="skeleton h-10 w-full rounded-lg"></div>
+                <div class="skeleton h-3.5 w-2/3 rounded"></div>
               </div>
             </div>
           {/each}
         </div>
       </div>
-    </div>
+    {:else}
+      <div class="mx-auto flex w-full max-w-7xl flex-1 gap-8 px-3 py-5 sm:px-6">
+        <!-- Desktop sidebar skeleton -->
+        <div class="hidden lg:flex w-52 shrink-0 flex-col gap-2 pt-1">
+          {#each [0, 1, 2, 3, 4] as i}
+            <div class="skeleton h-8 rounded-lg claudy-skeleton-in" style={`animation-delay: ${i * 35}ms`}></div>
+          {/each}
+          <div class="mt-4 space-y-2">
+            <div class="skeleton h-3 w-16 rounded"></div>
+            <div class="skeleton h-7 w-full rounded-lg"></div>
+            <div class="skeleton h-7 w-4/5 rounded-lg"></div>
+          </div>
+        </div>
+
+        <!-- Content area skeleton -->
+        <div class="min-w-0 flex-1 space-y-5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="skeleton h-7 w-36 rounded-lg"></div>
+            <div class="flex items-center gap-2">
+              <div class="skeleton h-8 w-24 rounded-lg"></div>
+              <div class="skeleton h-8 w-24 rounded-lg"></div>
+            </div>
+          </div>
+          <div class="skeleton h-16 w-full rounded-xl"></div>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {#each [0, 1, 2, 3, 4, 5, 6, 7] as i}
+              <div
+                class="overflow-hidden rounded-xl border border-border/60 bg-card claudy-skeleton-in"
+                style={`animation-delay: ${i * 35}ms`}
+              >
+                <div class="skeleton aspect-[16/10] w-full rounded-none"></div>
+                <div class="space-y-2 p-3">
+                  <div class="skeleton h-3.5 w-3/4 rounded"></div>
+                  <div class="flex items-center justify-between">
+                    <div class="skeleton h-3 w-16 rounded"></div>
+                    <div class="skeleton h-3 w-10 rounded"></div>
+                  </div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
   </div>
 {:else if variant === 'files-grid'}
   <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4" aria-busy="true">

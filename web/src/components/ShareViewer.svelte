@@ -19,6 +19,7 @@
     List,
     Lock,
     Music,
+    QrCode,
     X,
   } from 'lucide-svelte';
   import Logo from './Logo.svelte';
@@ -27,6 +28,7 @@
   import Footer from './Footer.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import LoadingSkeleton from './LoadingSkeleton.svelte';
+  import QrCodeModal from './QrCodeModal.svelte';
   import { api, type FileItem, type PublicShareResponse } from '../lib/api';
   import type { RenderedMarkdown } from '../lib/markdown';
   import { formatBytes, formatDate, t, tp, translateError } from '../lib/i18n/index.svelte';
@@ -43,6 +45,7 @@
   let textContent = $state('');
   let mdRendered = $state<RenderedMarkdown | null>(null);
   let previewFile = $state<FileItem | null>(null);
+  let qrOpen = $state(false);
   let folderView = $state<'gallery' | 'grid' | 'list'>('grid');
   let userPickedView = $state(false);
   let loadSeq = 0;
@@ -189,6 +192,17 @@
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        {#if data && !data.locked}
+          <button
+            type="button"
+            onclick={() => (qrOpen = true)}
+            title={t('qr.show')}
+            aria-label={t('qr.show')}
+            class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <QrCode class="h-3.5 w-3.5" />
+          </button>
+        {/if}
         {#if data && !data.locked && data.target_type === 'file' && data.download_url && data.file}
           <a
             href={`${data.download_url}?download=1`}
@@ -197,6 +211,15 @@
           >
             <Download class="h-3.5 w-3.5" />
             <span>{t('common.download')}</span>
+          </a>
+        {:else if data && !data.locked && data.target_type === 'folder' && data.root_folder}
+          <a
+            href={`/api/shares/${encodeURIComponent(key)}/zip`}
+            download={`${data.root_folder.name}.zip`}
+            class="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90"
+          >
+            <Download class="h-3.5 w-3.5" />
+            <span>{t('files.downloadZip')}</span>
           </a>
         {/if}
         <LanguageToggle />
@@ -639,4 +662,12 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if qrOpen && data && !data.locked}
+  <QrCodeModal
+    url={window.location.href}
+    title={data.target_type === 'file' ? (data.file?.original_name || '') : (data.root_folder?.name || '')}
+    onClose={() => (qrOpen = false)}
+  />
 {/if}
