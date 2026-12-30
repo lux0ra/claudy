@@ -70,6 +70,9 @@ sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 ```
 
+> [!NOTE]
+> HTTPS is also required by browsers for **Passkeys (WebAuthn)**, **PWA installation**, and secure session cookies.
+
 ## 4. Complete Initial Setup
 
 ### Option A: Web Setup Wizard
@@ -92,8 +95,10 @@ sudo systemctl restart claudy
 
 ## 5. Client Integrations
 
-- **MacShot**: Endpoint `POST https://your-domain/api/upload`, header `X-Upload-Token: <token>`, multipart field `file`, URL template `{json:url}`.
+- **ShareX / MacShot / iOS Shortcuts**: Open **Settings → API Tokens**, create an upload token, and use the built-in one-click `.sxcu` export or client preset. Manual endpoint: `POST https://your-domain/api/upload`, header `X-Upload-Token: <token>`, multipart field `file`, URL template `{json:url}`.
 - **OBS Studio (macOS)**: Load `scripts/obs-luxora-cdn.lua` in **Tools → Scripts**, set URL to `https://your-domain/api/upload` and your token.
+- **WebDAV Network Drive (macOS Finder / Windows / mobile)**: Enable WebDAV in **Settings → Policies**, create an API token with the `webdav` scope in **Settings → API Tokens**, then mount `https://your-domain/dav/` (in Finder: `⌘K` → Connect to Server; use any username, e.g. `claudy`, and paste the token as the password).
+- **PWA (Desktop & Mobile)**: Install Claudy directly from your browser's address bar or mobile Share menu ("Add to Home Screen") for a standalone app window and Share Target uploads.
 
 ## Building from Source
 
