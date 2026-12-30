@@ -2,6 +2,17 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.9.2] — 2026-12-30
+
+### Added
+- **QR Code Action in File Menu (`Admin.svelte`):** Added a "Show QR code" action directly inside the file context menu and mobile bottom sheet, opening `QrCodeModal` for the file's viewer link.
+
+### Fixed
+- **iOS Safari / PWA Image Clipboard Copy (`utils.ts`):** Updated `copyImageToClipboard` to pass a `Promise<Blob>` directly into `ClipboardItem` (with a resolved-blob fallback for older browsers) so WebKit/Safari retains user-gesture activation during async image fetch and PNG canvas conversion.
+
+### Documentation
+- Updated the README comparison table (EN & RU) to reflect built-in Multi-user and Passkeys (WebAuthn) support alongside the existing note on OAuth/OIDC.
+
 ## [2.9.1] — 2026-12-30
 
 ### Changed

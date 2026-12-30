@@ -107,36 +107,45 @@ export async function copyImageToClipboard(imageUrl: string): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
     return false;
   }
-  try {
+  const pngPromise: Promise<Blob> = (async () => {
     const res = await fetch(imageUrl, { credentials: 'same-origin' });
-    if (!res.ok) return false;
+    if (!res.ok) throw new Error('fetch failed');
     const blob = await res.blob();
-    let pngBlob = blob;
-    if (blob.type !== 'image/png') {
-      const objUrl = URL.createObjectURL(blob);
-      try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = reject;
-          el.src = objUrl;
-        });
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || img.width;
-        canvas.height = img.naturalHeight || img.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return false;
-        ctx.drawImage(img, 0, 0);
-        const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-        if (!converted) return false;
-        pngBlob = converted;
-      } finally {
-        URL.revokeObjectURL(objUrl);
-      }
+    if (blob.type === 'image/png') return blob;
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = objUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no canvas context');
+      ctx.drawImage(img, 0, 0);
+      const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!converted) throw new Error('canvas toBlob failed');
+      return converted;
+    } finally {
+      URL.revokeObjectURL(objUrl);
     }
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+  })();
+  pngPromise.catch(() => {});
+
+  try {
+    // Pass Promise<Blob> directly so Safari/iOS keeps user-gesture activation across fetch/canvas decode.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })]);
     return true;
   } catch {
-    return false;
+    try {
+      const pngBlob = await pngPromise;
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

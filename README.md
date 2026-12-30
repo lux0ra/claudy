@@ -140,7 +140,7 @@ Key architectural differences compared with other self-hosted file hosts ([Zipli
 | **File deduplication** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
 | **Markdown + Mermaid & KaTeX** | **✅** | ❌ | ❌ | ❌ | ❌ |
 | **Built-in SQLite backups** | **✅ (`VACUUM INTO`)** | ❌ | ❌ | ❌ | ❌ |
-| **Multi-user / OAuth / OIDC** | **Optional Multi-user (no OAuth/OIDC)** | ✅ | ✅ | ✅ | ❌ |
+| **Multi-user / Passkeys / OAuth** | **✅ Multi-user + Passkeys (WebAuthn; no OAuth/OIDC)** | ✅ | ✅ | ✅ | ❌ |
 
 Claudy targets personal and small-team self-hosting in one static binary with minimal maintenance. If you need OAuth2/OIDC or enterprise SSO, Zipline, Chibisafe, or Gokapi are better suited.
 

@@ -40,6 +40,7 @@
     Pencil,
     Pin,
     PinOff,
+    QrCode,
     RefreshCw,
     RotateCcw,
     Search,
@@ -59,6 +60,7 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import Footer from './Footer.svelte';
   import NoteEditorModal from './NoteEditorModal.svelte';
+  import QrCodeModal from './QrCodeModal.svelte';
   import CommandPalette from './CommandPalette.svelte';
   import LoadingSkeleton from './LoadingSkeleton.svelte';
   import { contentMotion, createTabTransition, iosEase, smoothSlide } from '../lib/content-motion';
@@ -295,6 +297,7 @@
     onClose: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err') => void;
   }> | null>(null);
+  let qrFileTarget = $state<{ url: string; title: string } | null>(null);
   let shareTarget = $state<{
     type: 'file' | 'folder';
     id: string;
@@ -3428,6 +3431,9 @@
         <button type="button" onclick={() => { copy(mf.view_url, t('files.viewerLinkCopied')); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
           <ExternalLink class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyViewerLink')}
         </button>
+        <button type="button" onclick={() => { qrFileTarget = { url: mf.view_url || mf.url, title: mf.original_name }; menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
+          <QrCode class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('qr.show')}
+        </button>
         {#if mf.kind === 'image' && mf.mime_type !== 'image/svg+xml'}
           <button type="button" onclick={() => { copyImageFile(mf); menuFileId = null; }} class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2.5 sm:py-2 hover:bg-accent cursor-pointer">
             <ImageIcon class="h-4 w-4 sm:h-3.5 sm:w-3.5 text-muted-foreground" /> {t('files.copyImage')}
@@ -3952,6 +3958,10 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if qrFileTarget}
+  <QrCodeModal url={qrFileTarget.url} title={qrFileTarget.title} onClose={() => (qrFileTarget = null)} />
 {/if}
 
 <!-- Toast -->

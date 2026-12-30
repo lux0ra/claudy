@@ -140,7 +140,7 @@ sudo journalctl -u claudy -n 20 --no-pager
 | **Дедупликация файлов** | **✅ (SHA-256)** | ❌ | ❌ | ✅ | ❌ |
 | **Markdown + Mermaid и KaTeX** | **✅** | ❌ | ❌ | ❌ | ❌ |
 | **Встроенные бэкапы SQLite** | **✅ (`VACUUM INTO`)** | ❌ | ❌ | ❌ | ❌ |
-| **Мультипользователь / OAuth / OIDC** | **Опциональный Multi-user (без OAuth/OIDC)** | ✅ | ✅ | ✅ | ❌ |
+| **Multi-user / Passkeys / OAuth** | **✅ Multi-user + Passkeys (WebAuthn; без OAuth/OIDC)** | ✅ | ✅ | ✅ | ❌ |
 
 Claudy ориентирован на персональный и небольшой командный self-hosting в одном статическом бинарнике с минимальным обслуживанием. Если нужны OAuth2/OIDC или корпоративный SSO, лучше подойдут Zipline, Chibisafe или Gokapi.
 
