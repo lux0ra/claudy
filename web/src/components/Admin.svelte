@@ -2190,7 +2190,7 @@
 
           <div class="min-w-0 flex-1 space-y-4">
             <!-- Workspace Header: Compact Heading + Contextual Task Actions -->
-            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-0.5">
+            <div class="flex min-h-8.5 flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-0.5">
               <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <div class="inline-flex min-w-0 max-w-full items-center gap-2">
                   <button
@@ -2305,6 +2305,7 @@
                 {#if !managedUser && section !== 'trash' && !isReadOnlyShared}
                   <button
                     type="button"
+                    in:fade={{ duration: 150 }}
                     onclick={() => (urlUploadOpen = true)}
                     class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
                   >
@@ -2313,6 +2314,7 @@
                   </button>
                   <button
                     type="button"
+                    in:fade={{ duration: 150 }}
                     onclick={() => (noteOpen = true)}
                     class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
                   >
@@ -2375,7 +2377,7 @@
             class={`flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 transition-all cursor-pointer ${
               dragActive
                 ? 'border-foreground bg-accent py-6'
-                : 'border-border/80 bg-card/50 py-2.5 hover:border-foreground/30 hover:bg-card'
+                : 'border-border bg-transparent py-2.5 hover:border-muted-foreground/50 hover:bg-card'
             }`}
           >
             <div class="flex min-w-0 items-center gap-2.5">

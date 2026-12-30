@@ -215,6 +215,19 @@
     active?.scrollIntoView?.({ block: 'nearest' });
   });
 
+  // Lock background page scroll while the palette is open to stop trackpad/wheel scroll chaining.
+  $effect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const prevHtml = document.documentElement.style.overflow;
+    const prevBody = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = prevHtml;
+      document.body.style.overflow = prevBody;
+    };
+  });
+
   function onKeydown(e: KeyboardEvent) {
     if (!open) return;
     if (e.key === 'Escape') {
@@ -249,7 +262,7 @@
     role="presentation"
     transition:fade={{ duration: 140 }}
     onclick={onClose}
-    class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 px-3 pt-[calc(1rem+env(safe-area-inset-top,0px))] sm:p-6 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 px-3 pt-[calc(1rem+env(safe-area-inset-top,0px))] sm:p-6 backdrop-blur-sm overscroll-contain"
   >
     <div
       role="dialog"
@@ -291,7 +304,7 @@
         bind:this={listEl}
         id="cmd-palette-listbox"
         role="listbox"
-        class="max-h-[min(60vh,460px)] overflow-y-auto p-2"
+        class="max-h-[min(60vh,460px)] overflow-y-auto overscroll-contain p-2"
       >
         {#if items.length === 0}
           <p class="px-3 py-10 text-center text-xs text-muted-foreground">{t('cmd.noResults')}</p>

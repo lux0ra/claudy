@@ -194,6 +194,8 @@ export const ru: TranslationDict = {
   'nav.viewPerm': 'Чтение',
   'nav.library': 'Библиотека',
   'nav.storageLabel': 'Хранилище',
+  'nav.storageSsd': 'SSD',
+  'nav.storageCloud': 'Облако',
 
   // File Manager & Workspace
   'files.upload': 'Загрузить',

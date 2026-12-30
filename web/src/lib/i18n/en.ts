@@ -174,6 +174,8 @@ export const en = {
   'nav.viewPerm': 'View',
   'nav.library': 'Library',
   'nav.storageLabel': 'Storage',
+  'nav.storageSsd': 'SSD',
+  'nav.storageCloud': 'Cloud',
 
   // File Manager & Workspace
   'files.upload': 'Upload',

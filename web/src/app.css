@@ -132,16 +132,25 @@ html, body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   color-scheme: light;
   overflow-x: clip;
-  scrollbar-width: thin;
   touch-action: manipulation;
-  scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent;
+}
+
+/* Keep standard scrollbar props Firefox-only so Chromium/WebKit honors ::-webkit-scrollbar width */
+@supports not selector(::-webkit-scrollbar) {
+  html, body {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {

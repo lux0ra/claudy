@@ -2,6 +2,17 @@
 
 All notable changes to Claudy are documented in this file.
 
+## [2.9.1] — 2026-12-30
+
+### Changed
+- **Admin Sidebar Storage Summary (`FileSidebar.svelte`):** Replaced the "Unlimited account quota" footer for admins without a personal quota cap (including in multi-user mode) with real server storage metrics — showing Local SSD usage, capacity bar, and remaining space in Local mode, a clean SSD + Cloud split in Hybrid mode, and Object Storage totals in Object-only mode while preserving quota privacy for regular users.
+- **Refined Scrollbar Styling (`app.css`):** Scoped standard `scrollbar-width`/`scrollbar-color` rules to Firefox (`@supports not selector(::-webkit-scrollbar)`) so Chromium/WebKit browsers render our clean `6px` rounded `::-webkit-scrollbar` instead of overriding it with the thicker native thin scrollbar.
+
+### Fixed
+- **Zero-Jump Files → Trash Collapse (`Admin.svelte`, `content-motion.ts`):** Added `min-h-8.5` to the workspace header row (preventing a 9px vertical snap when action buttons hide in empty Trash) and tuned the `smoothSlide` opacity fade curve (`t^1.55`) so the upload dropzone dissolves smoothly before reaching 0px height.
+- **Command Palette Scroll Locking (`CommandPalette.svelte`):** Added `overscroll-contain` on the backdrop and results list plus root scroll locking while `⌘K` Search is open so wheel/trackpad scrolling past the end of results never scrolls the underlying page.
+- **Upload Dropzone Neutral Monochrome (`Admin.svelte`):** Replaced Tailwind v4 `oklab` alpha-mixed `bg-card/50` + `border-border/80` on the upload dropzone with pure `bg-transparent` + `border-border` (`hover:bg-card`) to eliminate the faint purple tint on dark/OLED displays.
+
 ## [2.9.0] — 2026-12-30
 
 ### Added

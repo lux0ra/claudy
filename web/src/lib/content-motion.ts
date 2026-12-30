@@ -54,7 +54,7 @@ export function smoothSlide(
       `overflow: hidden;` +
       `min-height: 0;` +
       `box-sizing: border-box;` +
-      `opacity: ${Math.min(t * 1.45, 1) * opacity};` +
+      `opacity: ${Math.pow(t, 1.55) * opacity};` +
       `height: ${t * height}px;` +
       `padding-top: ${t * paddingTop}px;` +
       `padding-bottom: ${t * paddingBottom}px;` +

@@ -418,8 +418,13 @@
     {#if stats?.personal}
       {@const p = stats.personal}
       {@const hasQuota = p.quota_bytes > 0}
+      {@const isGlobalAdmin = currentUser?.role === 'admin' && stats.scope === 'global'}
+      {@const st = stats.storage}
+      {@const hasLocalLimit = st.local_limit_bytes > 0}
+      {@const showCloudSplit = isGlobalAdmin && st.oci_enabled && st.oci_physical_bytes > 0}
       {@const qPct = hasQuota ? Math.min(100, Math.round((p.quota_used_bytes / p.quota_bytes) * 100)) : 0}
-      {@const diskPct = stats.storage.local_limit_bytes > 0 ? Math.min(100, Math.round((stats.storage.local_physical_bytes / stats.storage.local_limit_bytes) * 100)) : 0}
+      {@const diskPct = hasLocalLimit ? Math.min(100, Math.round((st.local_physical_bytes / st.local_limit_bytes) * 100)) : 0}
+      {@const localFree = hasLocalLimit ? Math.max(0, st.local_limit_bytes - st.local_physical_bytes) : 0}
       <div class="mt-4 pt-3 px-1.5 space-y-2 text-xs lg:text-[11px] text-muted-foreground">
         <div class="space-y-1.5 lg:space-y-1">
           <div class="flex items-center justify-between gap-1">
@@ -428,7 +433,15 @@
               <span>{hasQuota ? t('analytics.colQuota') : t('nav.storageLabel')}</span>
             </span>
             <span class="font-mono text-[11px] lg:text-[10px] text-foreground">
-              {formatBytes(p.quota_used_bytes)}{#if hasQuota} / {formatBytes(p.quota_bytes)}{/if}
+              {#if hasQuota}
+                {formatBytes(p.quota_used_bytes)} / {formatBytes(p.quota_bytes)}
+              {:else if isGlobalAdmin && !showCloudSplit && hasLocalLimit}
+                {formatBytes(st.local_physical_bytes)} / {formatBytes(st.local_limit_bytes)}
+              {:else if isGlobalAdmin}
+                {formatBytes(st.total_physical_bytes)}
+              {:else}
+                {formatBytes(p.quota_used_bytes)}
+              {/if}
             </span>
           </div>
           {#if hasQuota}
@@ -438,15 +451,38 @@
             <div class="text-[11px] lg:text-[10px] text-muted-foreground/70 font-mono">
               {t('analytics.remaining', { size: formatBytes(p.quota_remaining_bytes) })}
             </div>
-          {:else}
-            <div class="text-[11px] lg:text-[10px] text-muted-foreground/70">
-              {multiUserEnabled || currentUser?.role === 'user' ? t('analytics.unlimitedQuota') : `${formatBytes(stats.storage.local_physical_bytes)} / ${formatBytes(stats.storage.local_limit_bytes)}`}
-            </div>
-            {#if !multiUserEnabled && stats.storage.local_limit_bytes > 0}
+          {:else if isGlobalAdmin}
+            {#if hasLocalLimit}
               <div class="h-1.5 lg:h-1 w-full overflow-hidden rounded-full bg-foreground/10">
-                <div class="h-full rounded-full bg-foreground/80 transition-all" style={`width: ${diskPct}%`}></div>
+                <div class={`h-full rounded-full transition-all ${diskPct >= 90 ? 'bg-destructive' : 'bg-foreground/80'}`} style={`width: ${diskPct}%`}></div>
               </div>
             {/if}
+            {#if showCloudSplit}
+              <div class="space-y-0.5 text-[11px] lg:text-[10px] text-muted-foreground/70 font-mono">
+                {#if hasLocalLimit || st.local_physical_bytes > 0}
+                  <div class="flex items-center justify-between gap-1">
+                    <span>{t('nav.storageSsd')}</span>
+                    <span>{formatBytes(st.local_physical_bytes)}{#if hasLocalLimit} / {formatBytes(st.local_limit_bytes)}{/if}</span>
+                  </div>
+                {/if}
+                <div class="flex items-center justify-between gap-1">
+                  <span>{t('nav.storageCloud')}</span>
+                  <span>{formatBytes(st.oci_physical_bytes)}</span>
+                </div>
+              </div>
+            {:else if hasLocalLimit}
+              <div class="text-[11px] lg:text-[10px] text-muted-foreground/70 font-mono">
+                {t('analytics.remaining', { size: formatBytes(localFree) })}
+              </div>
+            {:else if st.oci_enabled}
+              <div class="text-[11px] lg:text-[10px] text-muted-foreground/70">
+                {t('analytics.objectStorage')}
+              </div>
+            {/if}
+          {:else}
+            <div class="text-[11px] lg:text-[10px] text-muted-foreground/70">
+              {t('analytics.unlimitedQuota')}
+            </div>
           {/if}
         </div>
       </div>
